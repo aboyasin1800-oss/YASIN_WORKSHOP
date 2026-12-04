@@ -346,22 +346,6 @@ public partial class InitialCoreFoundation : Migration
             columns: new[] { "UserId", "RoleId" },
             unique: true);
 
-        migrationBuilder.CreateTable(
-            name: "__EFMigrationsHistory",
-            columns: table => new
-            {
-                MigrationId = table.Column<string>(type: "nvarchar(150)", maxLength: 150, nullable: false),
-                ProductVersion = table.Column<string>(type: "nvarchar(32)", maxLength: 32, nullable: false)
-            },
-            constraints: table =>
-            {
-                table.PrimaryKey("PK___EFMigrationsHistory", x => x.MigrationId);
-            });
-
-        migrationBuilder.InsertData(
-            table: "__EFMigrationsHistory",
-            columns: new[] { "MigrationId", "ProductVersion" },
-            values: new object[] { "20261104000000_InitialCoreFoundation", "10.0.0" });
     }
 
     protected override void Down(MigrationBuilder migrationBuilder)

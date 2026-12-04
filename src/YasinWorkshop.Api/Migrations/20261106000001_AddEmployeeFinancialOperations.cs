@@ -1,9 +1,13 @@
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
+using YasinWorkshop.Api.Data;
 
 #nullable disable
 
 namespace YasinWorkshop.Api.Migrations;
 
+[DbContext(typeof(YasinWorkshopDbContext))]
+[Migration("20261106000001_AddEmployeeFinancialOperations")]
 public partial class AddEmployeeFinancialOperations : Migration
 {
     protected override void Up(MigrationBuilder migrationBuilder)
@@ -164,7 +168,7 @@ public partial class AddEmployeeFinancialOperations : Migration
                     column: x => x.EmployeeId,
                     principalTable: "employees",
                     principalColumn: "Id",
-                    onDelete: ReferentialAction.Cascade);
+                    onDelete: ReferentialAction.NoAction);
             });
 
         migrationBuilder.CreateIndex(
@@ -238,7 +242,7 @@ public partial class AddEmployeeFinancialOperations : Migration
                     column: x => x.EmployeeId,
                     principalTable: "employees",
                     principalColumn: "Id",
-                    onDelete: ReferentialAction.Cascade);
+                    onDelete: ReferentialAction.NoAction);
             });
 
         migrationBuilder.CreateIndex(

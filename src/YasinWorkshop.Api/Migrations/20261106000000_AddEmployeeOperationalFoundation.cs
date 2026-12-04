@@ -1,9 +1,13 @@
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
+using YasinWorkshop.Api.Data;
 
 #nullable disable
 
 namespace YasinWorkshop.Api.Migrations;
 
+[DbContext(typeof(YasinWorkshopDbContext))]
+[Migration("20261106000000_AddEmployeeOperationalFoundation")]
 public partial class AddEmployeeOperationalFoundation : Migration
 {
     protected override void Up(MigrationBuilder migrationBuilder)
