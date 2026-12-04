@@ -32,6 +32,7 @@ public sealed record CreateEmployeeProductionRequest
     public decimal ResolvedUnitRate { get; init; }
     public string CreatedBy { get; init; } = "system";
     public string? Notes { get; init; }
+    public string? IdempotencyKey { get; init; }
 }
 
 public sealed record CreateEmployeeExpenseRequest
@@ -41,6 +42,7 @@ public sealed record CreateEmployeeExpenseRequest
     public decimal Amount { get; init; }
     public string CreatedBy { get; init; } = "system";
     public string? Notes { get; init; }
+    public string? IdempotencyKey { get; init; }
 }
 
 public sealed record UpdateEmployeeExpenseRequest
@@ -213,6 +215,21 @@ public sealed class EmployeeFinancialService
             return new EmployeeFinancialActionResult { IsSuccess = false, Message = "Resolved unit rate cannot be negative." };
         }
 
+        var normalizedIdempotencyKey = string.IsNullOrWhiteSpace(request.IdempotencyKey) ? null : request.IdempotencyKey.Trim();
+        if (!string.IsNullOrWhiteSpace(normalizedIdempotencyKey))
+        {
+            var replay = await TryGetProductionReplayAsync(normalizedIdempotencyKey);
+            if (replay is not null)
+            {
+                return new EmployeeFinancialActionResult
+                {
+                    IsSuccess = true,
+                    Message = "replay",
+                    Production = replay
+                };
+            }
+        }
+
         var contract = await GetEffectiveCompensationAsync(employee.Id, request.OperationDate.Year, request.OperationDate.Month);
         if (contract is null)
         {
@@ -238,6 +255,11 @@ public sealed class EmployeeFinancialService
         _dbContext.EmployeeProductionEntries.Add(production);
         await _dbContext.SaveChangesAsync();
 
+        if (!string.IsNullOrWhiteSpace(normalizedIdempotencyKey))
+        {
+            await SaveIdempotencyRecordAsync("employee-production", normalizedIdempotencyKey, production.Id.ToString());
+        }
+
         await RecoverOpenDebtAsync(employee.Id, "production", production.CalculatedAmount, production.CreatedBy, production.Id, production.OperationDate.Year, production.OperationDate.Month);
 
         return new EmployeeFinancialActionResult
@@ -261,6 +283,21 @@ public sealed class EmployeeFinancialService
             return new EmployeeFinancialActionResult { IsSuccess = false, Message = "Amount cannot be negative." };
         }
 
+        var normalizedIdempotencyKey = string.IsNullOrWhiteSpace(request.IdempotencyKey) ? null : request.IdempotencyKey.Trim();
+        if (!string.IsNullOrWhiteSpace(normalizedIdempotencyKey))
+        {
+            var replay = await TryGetExpenseReplayAsync(normalizedIdempotencyKey);
+            if (replay is not null)
+            {
+                return new EmployeeFinancialActionResult
+                {
+                    IsSuccess = true,
+                    Message = "replay",
+                    Expense = replay
+                };
+            }
+        }
+
         var now = _clock.UtcNow;
         var expense = new EmployeeExpense
         {
@@ -278,12 +315,81 @@ public sealed class EmployeeFinancialService
         _dbContext.EmployeeExpenses.Add(expense);
         await _dbContext.SaveChangesAsync();
 
+        if (!string.IsNullOrWhiteSpace(normalizedIdempotencyKey))
+        {
+            await SaveIdempotencyRecordAsync("employee-expense", normalizedIdempotencyKey, expense.Id.ToString());
+        }
+
         return new EmployeeFinancialActionResult
         {
             IsSuccess = true,
             Message = "Expense recorded successfully.",
             Expense = expense
         };
+    }
+
+    private async Task SaveIdempotencyRecordAsync(string operationScope, string idempotencyKey, string responsePayload)
+    {
+        var existing = await _dbContext.IdempotencyKeys
+            .FirstOrDefaultAsync(x => x.OperationScope == operationScope && x.IdempotencyKeyValue == idempotencyKey);
+
+        if (existing is not null)
+        {
+            existing.Status = "success";
+            existing.ResponsePayload = responsePayload;
+            existing.CreatedAt = existing.CreatedAt == default ? _clock.UtcNow : existing.CreatedAt;
+            await _dbContext.SaveChangesAsync();
+            return;
+        }
+
+        _dbContext.IdempotencyKeys.Add(new IdempotencyKey
+        {
+            Id = Guid.NewGuid(),
+            OperationScope = operationScope,
+            IdempotencyKeyValue = idempotencyKey,
+            Status = "success",
+            RequestHash = null,
+            ResponsePayload = responsePayload,
+            CreatedAt = _clock.UtcNow
+        });
+
+        await _dbContext.SaveChangesAsync();
+    }
+
+    private async Task<EmployeeProductionEntry?> TryGetProductionReplayAsync(string idempotencyKey)
+    {
+        var record = await _dbContext.IdempotencyKeys
+            .FirstOrDefaultAsync(x => x.OperationScope == "employee-production" && x.IdempotencyKeyValue == idempotencyKey);
+
+        if (record is null || string.IsNullOrWhiteSpace(record.ResponsePayload))
+        {
+            return null;
+        }
+
+        if (!Guid.TryParse(record.ResponsePayload, out var productionId))
+        {
+            return null;
+        }
+
+        return await _dbContext.EmployeeProductionEntries.FirstOrDefaultAsync(x => x.Id == productionId);
+    }
+
+    private async Task<EmployeeExpense?> TryGetExpenseReplayAsync(string idempotencyKey)
+    {
+        var record = await _dbContext.IdempotencyKeys
+            .FirstOrDefaultAsync(x => x.OperationScope == "employee-expense" && x.IdempotencyKeyValue == idempotencyKey);
+
+        if (record is null || string.IsNullOrWhiteSpace(record.ResponsePayload))
+        {
+            return null;
+        }
+
+        if (!Guid.TryParse(record.ResponsePayload, out var expenseId))
+        {
+            return null;
+        }
+
+        return await _dbContext.EmployeeExpenses.FirstOrDefaultAsync(x => x.Id == expenseId);
     }
 
     public async Task<EmployeeFinancialActionResult> UpdateExpenseAsync(UpdateEmployeeExpenseRequest request)

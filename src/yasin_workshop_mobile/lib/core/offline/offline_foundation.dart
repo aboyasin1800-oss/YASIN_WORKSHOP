@@ -124,7 +124,7 @@ class OfflineFoundation {
     DateTime createdAt,
   ) {
     final suffix = createdAt.microsecondsSinceEpoch.toString();
-    return '${entityType}-${entityId}-${operationType}-${suffix}';
+    return '$entityType-$entityId-$operationType-$suffix';
   }
 
   static String _encodePayload(Map<String, dynamic> payload, String? baseVersion) {

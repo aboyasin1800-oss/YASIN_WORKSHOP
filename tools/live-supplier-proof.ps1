@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 
 $server = 'YASIN-YASIN\SQLEXPRESS'
 $dbName = 'YASIN_WORKSHOP_ES_VALIDATION'
-$baseUrl = 'http://127.0.0.1:5090'
+$baseUrl = 'http://127.0.0.1:5200'
 
 Write-Host '=== LIVE SUPPLIER PROOF ==='
 $identityQuery = @'

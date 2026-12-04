@@ -98,6 +98,77 @@ public static class OperationalFoundationEndpoints
             });
         });
 
+        app.MapPatch("/api/users/{userId:guid}", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid userId, UpdateUserRequest request, CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "users.write", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            var result = await userSecurityService.UpdateUserAsync(userId, request, auth.UserName);
+            if (!result.IsSuccess)
+            {
+                return Results.BadRequest(new { result.Message });
+            }
+
+            return Results.Ok(new
+            {
+                result.User!.Id,
+                result.User.UserName,
+                result.User.DisplayName,
+                result.User.Email,
+                result.User.IsActive,
+                result.Message
+            });
+        });
+
+        app.MapPost("/api/users/{userId:guid}/status", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid userId, ToggleUserStatusRequest request, CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "users.write", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            var result = await userSecurityService.ToggleUserStatusAsync(userId, request.IsActive, auth.UserName);
+            if (!result.IsSuccess)
+            {
+                return Results.BadRequest(new { result.Message });
+            }
+
+            return Results.Ok(new
+            {
+                result.User!.Id,
+                result.User.UserName,
+                result.User.DisplayName,
+                result.User.IsActive,
+                result.Message
+            });
+        });
+
+        app.MapPost("/api/users/{userId:guid}/roles", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid userId, AssignRoleRequest request, CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "users.write", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            if (!Guid.TryParse(request.RoleId, out var roleId))
+            {
+                return Results.BadRequest(new { message = "The roleId field must be a valid GUID string." });
+            }
+
+            var result = await userSecurityService.AssignRoleToUserAsync(userId, roleId, auth.UserName);
+            if (!result.IsSuccess)
+            {
+                return Results.BadRequest(new { result.Message });
+            }
+
+            return Results.Ok(result);
+        });
+
         app.MapGet("/api/roles", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, CancellationToken cancellationToken) =>
         {
             var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "roles.read", cancellationToken);
@@ -148,6 +219,28 @@ public static class OperationalFoundationEndpoints
                 role.IsActive,
                 role.CreatedAt
             });
+        });
+
+        app.MapPost("/api/roles/{roleId:guid}/permissions", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid roleId, AssignPermissionRequest request, CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "roles.write", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            if (!Guid.TryParse(request.PermissionId, out var permissionId))
+            {
+                return Results.BadRequest(new { message = "The permissionId field must be a valid GUID string." });
+            }
+
+            var result = await userSecurityService.AssignPermissionToRoleAsync(roleId, permissionId, auth.UserName);
+            if (!result.IsSuccess)
+            {
+                return Results.BadRequest(new { result.Message });
+            }
+
+            return Results.Ok(result);
         });
 
         app.MapGet("/api/permissions", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, CancellationToken cancellationToken) =>
@@ -438,5 +531,20 @@ public static class OperationalFoundationEndpoints
         public string Key { get; init; } = string.Empty;
         public string? Value { get; init; }
         public string ValueType { get; init; } = "string";
+    }
+
+    private sealed record ToggleUserStatusRequest
+    {
+        public bool IsActive { get; init; }
+    }
+
+    private sealed record AssignRoleRequest
+    {
+        public string RoleId { get; init; } = string.Empty;
+    }
+
+    private sealed record AssignPermissionRequest
+    {
+        public string PermissionId { get; init; } = string.Empty;
     }
 }

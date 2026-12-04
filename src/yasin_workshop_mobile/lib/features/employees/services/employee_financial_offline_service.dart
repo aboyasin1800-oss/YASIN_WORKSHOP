@@ -64,7 +64,7 @@ class EmployeeProductionLocalRecord {
       resolvedUnitRate: _doubleValue(json['resolvedUnitRate'] ?? json['resolved_unit_rate']),
       calculatedAmount: _doubleValue(json['calculatedAmount'] ?? json['calculated_amount']),
       createdBy: (json['createdBy'] ?? json['created_by'] ?? 'system').toString(),
-      notes: json['notes'] == null ? null : json['notes'].toString(),
+      notes: json['notes']?.toString(),
       firstSavedAt: firstSavedAt,
       createdAt: createdAt,
       updatedAt: updatedAt,
@@ -150,7 +150,7 @@ class EmployeeExpenseLocalRecord {
       operationDate: operationDate,
       amount: _doubleValue(json['amount']),
       createdBy: (json['createdBy'] ?? json['created_by'] ?? 'system').toString(),
-      notes: json['notes'] == null ? null : json['notes'].toString(),
+      notes: json['notes']?.toString(),
       firstSavedAt: firstSavedAt,
       createdAt: createdAt,
       updatedAt: updatedAt,
@@ -204,7 +204,7 @@ class EmployeeFinancialOfflineService {
   }) async {
     final now = DateTime.now().toUtc();
     final safeFirstSavedAt = (firstSavedAt ?? now).toUtc();
-    final id = 'employee-production-${employeeId}-${now.microsecondsSinceEpoch}';
+    final id = 'employee-production-$employeeId-${now.microsecondsSinceEpoch}';
     final payload = {
       'id': id,
       'employeeId': employeeId,
@@ -265,7 +265,7 @@ class EmployeeFinancialOfflineService {
   }) async {
     final now = DateTime.now().toUtc();
     final safeFirstSavedAt = (firstSavedAt ?? now).toUtc();
-    final id = 'employee-expense-${employeeId}-${now.microsecondsSinceEpoch}';
+    final id = 'employee-expense-$employeeId-${now.microsecondsSinceEpoch}';
     final payload = {
       'id': id,
       'employeeId': employeeId,

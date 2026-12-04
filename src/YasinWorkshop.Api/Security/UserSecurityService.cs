@@ -47,6 +47,45 @@ public sealed record WriteAuditRequest
     public string? AfterJson { get; init; }
 }
 
+public sealed record UpdateUserRequest
+{
+    public string? UserName { get; init; }
+    public string? DisplayName { get; init; }
+    public string? Email { get; init; }
+    public string? Password { get; init; }
+    public bool? IsActive { get; init; }
+}
+
+public sealed record UpdateUserResult
+{
+    public bool IsSuccess { get; init; }
+    public string Message { get; init; } = string.Empty;
+    public User? User { get; init; }
+}
+
+public sealed record AssignRoleToUserResult
+{
+    public bool IsSuccess { get; init; }
+    public bool IsDuplicate { get; init; }
+    public string Message { get; init; } = string.Empty;
+    public UserRole? UserRole { get; init; }
+}
+
+public sealed record ToggleUserStatusResult
+{
+    public bool IsSuccess { get; init; }
+    public string Message { get; init; } = string.Empty;
+    public User? User { get; init; }
+}
+
+public sealed record AssignPermissionToRoleResult
+{
+    public bool IsSuccess { get; init; }
+    public bool IsDuplicate { get; init; }
+    public string Message { get; init; } = string.Empty;
+    public RolePermission? RolePermission { get; init; }
+}
+
 public sealed class UserSecurityService
 {
     private readonly YasinWorkshopDbContext _dbContext;
@@ -158,42 +197,204 @@ public sealed class UserSecurityService
         return permission;
     }
 
-    public async Task AssignRoleToUserAsync(Guid userId, Guid roleId)
+    public async Task<AssignRoleToUserResult> AssignRoleToUserAsync(Guid userId, Guid roleId, string? actorUserName = null)
     {
-        var existing = await _dbContext.UserRoles.AnyAsync(x => x.UserId == userId && x.RoleId == roleId);
-        if (existing)
+        var user = await _dbContext.Users.FirstOrDefaultAsync(x => x.Id == userId);
+        if (user is null)
         {
-            return;
+            return new AssignRoleToUserResult { IsSuccess = false, IsDuplicate = false, Message = "User was not found." };
         }
 
-        _dbContext.UserRoles.Add(new UserRole
+        var role = await _dbContext.Roles.FirstOrDefaultAsync(x => x.Id == roleId);
+        if (role is null)
+        {
+            return new AssignRoleToUserResult { IsSuccess = false, IsDuplicate = false, Message = "Role was not found." };
+        }
+
+        var existing = await _dbContext.UserRoles.FirstOrDefaultAsync(x => x.UserId == userId && x.RoleId == roleId);
+        if (existing is not null)
+        {
+            return new AssignRoleToUserResult
+            {
+                IsSuccess = true,
+                IsDuplicate = false,
+                Message = "Role assignment already exists.",
+                UserRole = existing
+            };
+        }
+
+        var userRole = new UserRole
         {
             Id = Guid.NewGuid(),
             UserId = userId,
             RoleId = roleId,
             CreatedAt = DateTime.UtcNow
+        };
+
+        _dbContext.UserRoles.Add(userRole);
+        await _dbContext.SaveChangesAsync();
+
+        await WriteAuditAsync(new WriteAuditRequest
+        {
+            EntityName = "user_roles",
+            EntityId = userRole.Id.ToString(),
+            Action = "assign",
+            ActorUserName = actorUserName,
+            Reason = "Assigned role to user.",
+            AfterJson = $"{{\"userId\":\"{userId}\",\"roleId\":\"{roleId}\"}}"
         });
 
-        await _dbContext.SaveChangesAsync();
+        return new AssignRoleToUserResult
+        {
+            IsSuccess = true,
+            IsDuplicate = false,
+            Message = "Role assigned successfully.",
+            UserRole = userRole
+        };
     }
 
-    public async Task AssignPermissionToRoleAsync(Guid roleId, Guid permissionId)
+    public async Task<UpdateUserResult> UpdateUserAsync(Guid userId, UpdateUserRequest request, string? actorUserName = null)
     {
-        var existing = await _dbContext.RolePermissions.AnyAsync(x => x.RoleId == roleId && x.PermissionId == permissionId);
-        if (existing)
+        if (request is null)
         {
-            return;
+            return new UpdateUserResult { IsSuccess = false, Message = "Update request is required." };
         }
 
-        _dbContext.RolePermissions.Add(new RolePermission
+        var user = await _dbContext.Users.FirstOrDefaultAsync(x => x.Id == userId);
+        if (user is null)
+        {
+            return new UpdateUserResult { IsSuccess = false, Message = "User was not found." };
+        }
+
+        var beforeJson = $"{{\"displayName\":\"{user.DisplayName}\",\"email\":\"{user.Email ?? string.Empty}\",\"isActive\":{user.IsActive.ToString().ToLowerInvariant()}}}";
+
+        if (!string.IsNullOrWhiteSpace(request.UserName) && !string.Equals(user.UserName, request.UserName.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            var duplicateUserName = await _dbContext.Users.AnyAsync(x => x.UserName == request.UserName.Trim() && x.Id != userId);
+            if (duplicateUserName)
+            {
+                return new UpdateUserResult { IsSuccess = false, Message = "User name is already in use." };
+            }
+
+            user.UserName = request.UserName.Trim();
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.DisplayName))
+        {
+            user.DisplayName = request.DisplayName.Trim();
+        }
+
+        if (request.Email is not null)
+        {
+            user.Email = string.IsNullOrWhiteSpace(request.Email) ? null : request.Email.Trim();
+        }
+
+        if (request.IsActive.HasValue)
+        {
+            user.IsActive = request.IsActive.Value;
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.Password))
+        {
+            user.PasswordHash = HashPassword(request.Password);
+        }
+
+        user.UpdatedAt = DateTime.UtcNow;
+        await _dbContext.SaveChangesAsync();
+
+        await WriteAuditAsync(new WriteAuditRequest
+        {
+            EntityName = "users",
+            EntityId = user.Id.ToString(),
+            Action = "update",
+            ActorUserName = actorUserName,
+            Reason = "Updated user administrative record.",
+            BeforeJson = beforeJson,
+            AfterJson = $"{{\"displayName\":\"{user.DisplayName}\",\"email\":\"{user.Email ?? string.Empty}\",\"isActive\":{user.IsActive.ToString().ToLowerInvariant()}}}"
+        });
+
+        return new UpdateUserResult
+        {
+            IsSuccess = true,
+            Message = "User updated successfully.",
+            User = user
+        };
+    }
+
+    public async Task<ToggleUserStatusResult> ToggleUserStatusAsync(Guid userId, bool isActive, string? actorUserName = null)
+    {
+        var user = await _dbContext.Users.FirstOrDefaultAsync(x => x.Id == userId);
+        if (user is null)
+        {
+            return new ToggleUserStatusResult { IsSuccess = false, Message = "User was not found." };
+        }
+
+        var beforeJson = $"{{\"isActive\":{user.IsActive.ToString().ToLowerInvariant()}}}";
+        user.IsActive = isActive;
+        user.UpdatedAt = DateTime.UtcNow;
+        await _dbContext.SaveChangesAsync();
+
+        await WriteAuditAsync(new WriteAuditRequest
+        {
+            EntityName = "users",
+            EntityId = user.Id.ToString(),
+            Action = "toggle_status",
+            ActorUserName = actorUserName,
+            Reason = "Toggled user active status.",
+            BeforeJson = beforeJson,
+            AfterJson = $"{{\"isActive\":{user.IsActive.ToString().ToLowerInvariant()}}}"
+        });
+
+        return new ToggleUserStatusResult
+        {
+            IsSuccess = true,
+            Message = isActive ? "User enabled successfully." : "User disabled successfully.",
+            User = user
+        };
+    }
+
+    public async Task<AssignPermissionToRoleResult> AssignPermissionToRoleAsync(Guid roleId, Guid permissionId, string? actorUserName = null)
+    {
+        var existing = await _dbContext.RolePermissions.FirstOrDefaultAsync(x => x.RoleId == roleId && x.PermissionId == permissionId);
+        if (existing is not null)
+        {
+            return new AssignPermissionToRoleResult
+            {
+                IsSuccess = true,
+                IsDuplicate = false,
+                Message = "Permission assignment already exists.",
+                RolePermission = existing
+            };
+        }
+
+        var rolePermission = new RolePermission
         {
             Id = Guid.NewGuid(),
             RoleId = roleId,
             PermissionId = permissionId,
             CreatedAt = DateTime.UtcNow
+        };
+
+        _dbContext.RolePermissions.Add(rolePermission);
+        await _dbContext.SaveChangesAsync();
+
+        await WriteAuditAsync(new WriteAuditRequest
+        {
+            EntityName = "role_permissions",
+            EntityId = rolePermission.Id.ToString(),
+            Action = "assign",
+            ActorUserName = actorUserName,
+            Reason = "Assigned permission to role.",
+            AfterJson = $"{{\"roleId\":\"{roleId}\",\"permissionId\":\"{permissionId}\"}}"
         });
 
-        await _dbContext.SaveChangesAsync();
+        return new AssignPermissionToRoleResult
+        {
+            IsSuccess = true,
+            IsDuplicate = false,
+            Message = "Permission assigned successfully.",
+            RolePermission = rolePermission
+        };
     }
 
     public async Task<bool> HasPermissionAsync(Guid userId, string permissionCode)

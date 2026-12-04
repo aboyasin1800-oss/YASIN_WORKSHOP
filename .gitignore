@@ -4,7 +4,10 @@ obj/
 .vs/
 .vscode/
 TestResults/
+TestResults*/
 coverage/
+artifacts/
+publish/
 logs/
 *.log
 *.tmp
@@ -16,6 +19,50 @@ logs/
 *.snupkg
 packages/
 
+# Build systems and generated caches
+build/
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.cache/
+.packages-offline/
+.verification/
+node_modules/
+dist/
+
+# Local databases and runtime state
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.sqlite3-journal
+*.mdf
+*.ldf
+*.bacpac
+*.dacpac
+*.dump
+*.backup
+
+# IDE and editor metadata
+.idea/
+*.iml
+
+# Generated verification reports and local diagnostic output
+**/buildlog.txt
+**/probe.txt
+**/employee-tests.txt
+**/supplier_backend_tests.txt
+**/build-output.txt
+**/test-output.txt
+**/verify_analyze.txt
+**/flutter_analyze_output.txt
+**/flutter_analyze_real.txt
+**/flutter_analyze_real.err
+**/flutter_analyze_exit.txt
+**/flutter_test_output.txt
+**/flutter_test_exit.txt
+
 # Environment and secrets
 .env
 .env.*
@@ -24,6 +71,12 @@ secrets.json
 *.secrets.json
 appsettings.Local.json
 appsettings.*.Local.json
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
 
 # OS files
 Thumbs.db

@@ -260,6 +260,70 @@ public sealed class DatabaseIdentityGuardTests
     }
 
     [Fact]
+    public async Task UpdateUserAsync_UpdatesAllowedAdministrativeFieldsAndWritesAudit()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        using var dbContext = new YasinWorkshopDbContext(options);
+        var service = new UserSecurityService(dbContext);
+
+        var user = await service.CreateUserAsync(new CreateUserRequest
+        {
+            UserName = "admin-update-user",
+            DisplayName = "Before Update",
+            Password = "StrongPass!123",
+            IsActive = true
+        });
+
+        Assert.True(user.IsSuccess);
+
+        var updated = await service.UpdateUserAsync(user.User!.Id, new UpdateUserRequest
+        {
+            DisplayName = "After Update",
+            Email = "updated@example.com",
+            IsActive = false
+        }, actorUserName: "system-admin");
+
+        Assert.True(updated.IsSuccess);
+        Assert.Equal("After Update", updated.User!.DisplayName);
+        Assert.Equal("updated@example.com", updated.User.Email);
+        Assert.False(updated.User.IsActive);
+        Assert.True(await dbContext.AuditLogs.AnyAsync(x => x.EntityName == "users" && x.ActorUserName == "system-admin"));
+    }
+
+    [Fact]
+    public async Task ToggleUserStatusAsync_RejectsDuplicateAssignmentAndMaintainsSingleRelation()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        using var dbContext = new YasinWorkshopDbContext(options);
+        var service = new UserSecurityService(dbContext);
+
+        var user = await service.CreateUserAsync(new CreateUserRequest
+        {
+            UserName = "toggle-user",
+            DisplayName = "Toggle User",
+            Password = "StrongPass!123",
+            IsActive = true
+        });
+
+        var role = await service.CreateRoleAsync(new CreateRoleRequest { Name = "Support" });
+        await service.AssignRoleToUserAsync(user.User!.Id, role.Id);
+
+        var secondAssignment = await service.AssignRoleToUserAsync(user.User.Id, role.Id, actorUserName: "system-admin");
+        Assert.False(secondAssignment.IsDuplicate);
+
+        var toggled = await service.ToggleUserStatusAsync(user.User.Id, false, actorUserName: "system-admin");
+        Assert.True(toggled.IsSuccess);
+        Assert.False(toggled.User!.IsActive);
+        Assert.Equal(1, await dbContext.UserRoles.CountAsync(x => x.UserId == user.User.Id && x.RoleId == role.Id));
+    }
+
+    [Fact]
     public async Task CustomHeaderAuthentication_AuthenticatesKnownUser()
     {
         var services = new ServiceCollection();

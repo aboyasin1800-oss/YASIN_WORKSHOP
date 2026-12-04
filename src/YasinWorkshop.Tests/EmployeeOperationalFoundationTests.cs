@@ -242,6 +242,89 @@ public sealed class EmployeeOperationalFoundationTests
     }
 
     [Fact]
+    public async Task Production_RequestWithSameIdempotencyKey_IsReplayedWithoutDuplicateRows()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        var employee = await CreateEmployeeAsync(dbContext, "EMP-5002", "Repeat Production Worker");
+        var service = new EmployeeFinancialService(dbContext, new FixedClock(new DateTime(2026, 5, 10, 8, 0, 0, DateTimeKind.Utc)));
+
+        var contract = await service.SetMonthlyCompensationAsync(employee.Id, 2026, 5, "Piece", 100m, "SAR");
+        Assert.True(contract.IsSuccess);
+
+        var first = await service.CreateProductionAsync(new CreateEmployeeProductionRequest
+        {
+            EmployeeId = employee.Id,
+            OperationDate = new DateTime(2026, 5, 12),
+            Quantity = 8,
+            ResolvedUnitRate = 15m,
+            CreatedBy = "ops-1",
+            Notes = "Same payload retry",
+            IdempotencyKey = "prod-dup-check"
+        });
+
+        Assert.True(first.IsSuccess);
+        Assert.Equal(1, await dbContext.EmployeeProductionEntries.CountAsync());
+
+        var replay = await service.CreateProductionAsync(new CreateEmployeeProductionRequest
+        {
+            EmployeeId = employee.Id,
+            OperationDate = new DateTime(2026, 5, 12),
+            Quantity = 8,
+            ResolvedUnitRate = 15m,
+            CreatedBy = "ops-1",
+            Notes = "Same payload retry",
+            IdempotencyKey = "prod-dup-check"
+        });
+
+        Assert.True(replay.IsSuccess);
+        Assert.Equal("replay", replay.Message, ignoreCase: true);
+        Assert.Equal(1, await dbContext.EmployeeProductionEntries.CountAsync());
+    }
+
+    [Fact]
+    public async Task Expense_RequestWithSameIdempotencyKey_IsReplayedWithoutDuplicateRows()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        var employee = await CreateEmployeeAsync(dbContext, "EMP-5003", "Repeat Expense Worker");
+        var service = new EmployeeFinancialService(dbContext, new FixedClock(new DateTime(2026, 6, 10, 8, 0, 0, DateTimeKind.Utc)));
+
+        var first = await service.CreateExpenseAsync(new CreateEmployeeExpenseRequest
+        {
+            EmployeeId = employee.Id,
+            OperationDate = new DateTime(2026, 6, 14),
+            Amount = 185.75m,
+            CreatedBy = "ops-1",
+            Notes = "Same payload retry",
+            IdempotencyKey = "expense-dup-check"
+        });
+
+        Assert.True(first.IsSuccess);
+        Assert.Equal(1, await dbContext.EmployeeExpenses.CountAsync());
+
+        var replay = await service.CreateExpenseAsync(new CreateEmployeeExpenseRequest
+        {
+            EmployeeId = employee.Id,
+            OperationDate = new DateTime(2026, 6, 14),
+            Amount = 185.75m,
+            CreatedBy = "ops-1",
+            Notes = "Same payload retry",
+            IdempotencyKey = "expense-dup-check"
+        });
+
+        Assert.True(replay.IsSuccess);
+        Assert.Equal("replay", replay.Message, ignoreCase: true);
+        Assert.Equal(1, await dbContext.EmployeeExpenses.CountAsync());
+    }
+
+    [Fact]
     public async Task Settlement_AllocatesOldestFirstAndCreatesDebtWhenNeeded()
     {
         var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()

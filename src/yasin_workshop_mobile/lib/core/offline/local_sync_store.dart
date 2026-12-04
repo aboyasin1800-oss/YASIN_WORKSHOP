@@ -355,7 +355,7 @@ class LocalSqliteStore {
     final db = await _open();
     final now = (updatedAt ?? DateTime.now().toUtc()).toUtc();
     final record = {
-      'id': id ?? '${entityType}-${entityKey}-${now.microsecondsSinceEpoch}',
+      'id': id ?? '$entityType-$entityKey-${now.microsecondsSinceEpoch}',
       'entity_type': entityType,
       'entity_key': entityKey,
       'payload': jsonEncode(payload),
