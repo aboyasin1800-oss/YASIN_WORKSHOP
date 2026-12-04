@@ -53,11 +53,6 @@ public sealed class SupplierOperationalService
             return new CreateSupplierResult { IsSuccess = false, Message = $"Supplier code '{normalizedCode}' already exists." };
         }
 
-        if (await _dbContext.Suppliers.AnyAsync(x => x.Name == normalizedName))
-        {
-            return new CreateSupplierResult { IsSuccess = false, Message = $"Supplier '{normalizedName}' already exists." };
-        }
-
         var supplier = new Supplier
         {
             Id = Guid.NewGuid(),

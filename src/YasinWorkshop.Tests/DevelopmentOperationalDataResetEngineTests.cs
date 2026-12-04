@@ -48,6 +48,28 @@ public sealed class DevelopmentOperationalDataResetEngineTests
     }
 
     [Fact]
+    public async Task PreviewAsync_IncludesSupplierOperationalTablesAndProtectsRbac()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        var engine = new DevelopmentOperationalDataResetEngine(
+            dbContext,
+            new DatabaseIdentityGuard(Options.Create(new DatabaseIdentityOptions())));
+
+        var preview = await engine.PreviewAsync("YASIN_WORKSHOP_ES_VALIDATION");
+
+        Assert.Contains(preview.Tables, x => x.TableName == "supplier_invoices" && x.IsResettable);
+        Assert.Contains(preview.Tables, x => x.TableName == "supplier_invoice_lines" && x.IsResettable);
+        Assert.Contains(preview.Tables, x => x.TableName == "supplier_payments" && x.IsResettable);
+        Assert.Contains(preview.Tables, x => x.TableName == "supplier_payment_allocations" && x.IsResettable);
+        Assert.Contains(preview.Tables, x => x.TableName == "role_permissions" && !x.IsResettable);
+        Assert.Contains(preview.Tables, x => x.TableName == "user_roles" && !x.IsResettable);
+    }
+
+    [Fact]
     public async Task ExecuteAsync_RejectsMissingConfirmationToken()
     {
         var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()

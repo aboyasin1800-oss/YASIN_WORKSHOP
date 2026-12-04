@@ -38,6 +38,7 @@ builder.Services.AddAuthorization();
 builder.Services.AddScoped<UserSecurityService>();
 builder.Services.AddScoped<DevelopmentOperationalDataResetEngine>();
 builder.Services.AddScoped<EmployeeFinancialService>();
+builder.Services.AddScoped<SupplierFinancialService>();
 builder.Services.AddScoped<MessageOperationalService>();
 builder.Services.AddScoped<StatementOperationalService>();
 builder.Services.AddSingleton<ILocalWhatsAppGateway, LocalWhatsAppGateway>();

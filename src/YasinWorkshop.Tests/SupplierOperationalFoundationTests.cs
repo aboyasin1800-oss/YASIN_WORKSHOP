@@ -45,6 +45,34 @@ public sealed class SupplierOperationalFoundationTests
     }
 
     [Fact]
+    public async Task CreateSupplier_SameNameDifferentCode_IsAllowed()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        var service = new SupplierOperationalService(dbContext);
+
+        var first = await service.CreateSupplierAsync(new CreateSupplierRequest
+        {
+            SupplierCode = "SUP-SAME-1",
+            Name = "Repeated Supplier Name",
+            Status = "Active"
+        });
+        var second = await service.CreateSupplierAsync(new CreateSupplierRequest
+        {
+            SupplierCode = "SUP-SAME-2",
+            Name = "Repeated Supplier Name",
+            Status = "Active"
+        });
+
+        Assert.True(first.IsSuccess);
+        Assert.True(second.IsSuccess);
+        Assert.Equal(2, await dbContext.Suppliers.CountAsync(x => x.Name == "Repeated Supplier Name"));
+    }
+
+    [Fact]
     public async Task ListSuppliers_FiltersByTypeAndStatus()
     {
         var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
@@ -81,7 +109,7 @@ public sealed class SupplierOperationalFoundationTests
     }
 
     [Fact]
-    public async Task SupplierSync_CreateSameNameDifferentCode_ReturnsValidationFailureInsteadOfThrowing()
+    public async Task SupplierSync_CreateSameNameDifferentCode_IsAllowed()
     {
         var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString())
@@ -114,10 +142,9 @@ public sealed class SupplierOperationalFoundationTests
             IdempotencyKey = "supp-sync-name-2"
         });
 
-        Assert.False(duplicateName.IsSuccess);
-        Assert.Equal("validation-failure", duplicateName.ResultCode, ignoreCase: true);
-        Assert.Contains("already exists", duplicateName.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Equal(1, await dbContext.Suppliers.CountAsync(x => x.Name == "Supplier One"));
+        Assert.True(duplicateName.IsSuccess);
+        Assert.Equal("success", duplicateName.ResultCode, ignoreCase: true);
+        Assert.Equal(2, await dbContext.Suppliers.CountAsync(x => x.Name == "Supplier One"));
     }
 
     [Fact]

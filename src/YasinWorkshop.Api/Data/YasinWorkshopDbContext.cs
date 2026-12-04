@@ -23,6 +23,10 @@ public sealed class YasinWorkshopDbContext : DbContext
     public DbSet<EmployeeDebt> EmployeeDebts => Set<EmployeeDebt>();
     public DbSet<EmployeeDebtRecovery> EmployeeDebtRecoveries => Set<EmployeeDebtRecovery>();
     public DbSet<Supplier> Suppliers => Set<Supplier>();
+    public DbSet<SupplierInvoice> SupplierInvoices => Set<SupplierInvoice>();
+    public DbSet<SupplierInvoiceLine> SupplierInvoiceLines => Set<SupplierInvoiceLine>();
+    public DbSet<SupplierPayment> SupplierPayments => Set<SupplierPayment>();
+    public DbSet<SupplierPaymentAllocation> SupplierPaymentAllocations => Set<SupplierPaymentAllocation>();
     public DbSet<CustomerMonthlyPrice> CustomerMonthlyPrices => Set<CustomerMonthlyPrice>();
     public DbSet<MessageTemplate> MessageTemplates => Set<MessageTemplate>();
     public DbSet<MessageOutboxEntry> MessageOutbox => Set<MessageOutboxEntry>();
@@ -371,9 +375,96 @@ public sealed class YasinWorkshopDbContext : DbContext
             entity.Property(x => x.CreatedAt).HasColumnType("datetime2").IsRequired();
             entity.Property(x => x.UpdatedAt).HasColumnType("datetime2");
             entity.HasIndex(x => x.SupplierCode).IsUnique();
-            entity.HasIndex(x => x.Name).IsUnique();
+            entity.HasIndex(x => x.Name);
             entity.HasIndex(x => x.Status);
             entity.HasIndex(x => x.SupplierType);
+        });
+
+        modelBuilder.Entity<SupplierInvoice>(entity =>
+        {
+            entity.ToTable("supplier_invoices");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.InvoiceNumber).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.OperationDate).HasColumnType("date").IsRequired();
+            entity.Property(x => x.Currency).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.TotalAmount).HasColumnType("decimal(18,4)").IsRequired();
+            entity.Property(x => x.Status).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.CreatedAt).HasColumnType("datetime2").IsRequired();
+            entity.Property(x => x.UpdatedAt).HasColumnType("datetime2");
+            entity.Property(x => x.CreatedBy).HasMaxLength(128).IsRequired();
+            entity.Property(x => x.Reference).HasMaxLength(128);
+            entity.Property(x => x.Notes).HasColumnType("nvarchar(max)");
+            entity.Property(x => x.ReversalReference).HasMaxLength(128);
+            entity.Property(x => x.ReversedAt).HasColumnType("datetime2");
+            entity.Property(x => x.ReversalReason).HasMaxLength(512);
+            entity.HasIndex(x => new { x.SupplierId, x.InvoiceNumber }).IsUnique();
+            entity.HasIndex(x => new { x.SupplierId, x.OperationDate });
+            entity.HasIndex(x => x.Status);
+            entity.HasOne(x => x.Supplier)
+                .WithMany(x => x.Invoices)
+                .HasForeignKey(x => x.SupplierId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<SupplierInvoiceLine>(entity =>
+        {
+            entity.ToTable("supplier_invoice_lines");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Description).HasMaxLength(512).IsRequired();
+            entity.Property(x => x.Quantity).HasColumnType("decimal(18,4)").IsRequired();
+            entity.Property(x => x.UnitPrice).HasColumnType("decimal(18,4)").IsRequired();
+            entity.Property(x => x.LineTotal).HasColumnType("decimal(18,4)").IsRequired();
+            entity.HasIndex(x => new { x.InvoiceId, x.LineNumber }).IsUnique();
+            entity.HasOne(x => x.Invoice)
+                .WithMany(x => x.Lines)
+                .HasForeignKey(x => x.InvoiceId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<SupplierPayment>(entity =>
+        {
+            entity.ToTable("supplier_payments");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.OperationDate).HasColumnType("date").IsRequired();
+            entity.Property(x => x.Currency).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.Amount).HasColumnType("decimal(18,4)").IsRequired();
+            entity.Property(x => x.Status).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.CreatedAt).HasColumnType("datetime2").IsRequired();
+            entity.Property(x => x.UpdatedAt).HasColumnType("datetime2");
+            entity.Property(x => x.CreatedBy).HasMaxLength(128).IsRequired();
+            entity.Property(x => x.Reference).HasMaxLength(128);
+            entity.Property(x => x.Notes).HasColumnType("nvarchar(max)");
+            entity.Property(x => x.ReversalReference).HasMaxLength(128);
+            entity.Property(x => x.ReversedAt).HasColumnType("datetime2");
+            entity.Property(x => x.ReversalReason).HasMaxLength(512);
+            entity.HasIndex(x => new { x.SupplierId, x.OperationDate });
+            entity.HasIndex(x => x.Status);
+            entity.HasOne(x => x.Supplier)
+                .WithMany(x => x.Payments)
+                .HasForeignKey(x => x.SupplierId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<SupplierPaymentAllocation>(entity =>
+        {
+            entity.ToTable("supplier_payment_allocations");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Amount).HasColumnType("decimal(18,4)").IsRequired();
+            entity.Property(x => x.AllocationDate).HasColumnType("date").IsRequired();
+            entity.Property(x => x.Status).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.CreatedAt).HasColumnType("datetime2").IsRequired();
+            entity.Property(x => x.CreatedBy).HasMaxLength(128).IsRequired();
+            entity.Property(x => x.Notes).HasColumnType("nvarchar(max)");
+            entity.HasIndex(x => new { x.PaymentId, x.InvoiceId }).IsUnique();
+            entity.HasIndex(x => new { x.InvoiceId, x.Status });
+            entity.HasOne(x => x.Payment)
+                .WithMany(x => x.Allocations)
+                .HasForeignKey(x => x.PaymentId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(x => x.Invoice)
+                .WithMany(x => x.Allocations)
+                .HasForeignKey(x => x.InvoiceId)
+                .OnDelete(DeleteBehavior.NoAction);
         });
 
         modelBuilder.Entity<CustomerMonthlyPrice>(entity =>
@@ -722,6 +813,77 @@ public sealed class Supplier
     public string? Notes { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime? UpdatedAt { get; set; }
+    public ICollection<SupplierInvoice> Invoices { get; set; } = new List<SupplierInvoice>();
+    public ICollection<SupplierPayment> Payments { get; set; } = new List<SupplierPayment>();
+}
+
+public sealed class SupplierInvoice
+{
+    public Guid Id { get; set; }
+    public Guid SupplierId { get; set; }
+    public string InvoiceNumber { get; set; } = string.Empty;
+    public DateTime OperationDate { get; set; }
+    public string Currency { get; set; } = "SAR";
+    public decimal TotalAmount { get; set; }
+    public string Status { get; set; } = "Posted";
+    public DateTime CreatedAt { get; set; }
+    public DateTime? UpdatedAt { get; set; }
+    public string CreatedBy { get; set; } = string.Empty;
+    public string? Reference { get; set; }
+    public string? Notes { get; set; }
+    public string? ReversalReference { get; set; }
+    public DateTime? ReversedAt { get; set; }
+    public string? ReversalReason { get; set; }
+    public Supplier Supplier { get; set; } = null!;
+    public ICollection<SupplierInvoiceLine> Lines { get; set; } = new List<SupplierInvoiceLine>();
+    public ICollection<SupplierPaymentAllocation> Allocations { get; set; } = new List<SupplierPaymentAllocation>();
+}
+
+public sealed class SupplierInvoiceLine
+{
+    public Guid Id { get; set; }
+    public Guid InvoiceId { get; set; }
+    public int LineNumber { get; set; }
+    public string Description { get; set; } = string.Empty;
+    public decimal Quantity { get; set; }
+    public decimal UnitPrice { get; set; }
+    public decimal LineTotal { get; set; }
+    public SupplierInvoice Invoice { get; set; } = null!;
+}
+
+public sealed class SupplierPayment
+{
+    public Guid Id { get; set; }
+    public Guid SupplierId { get; set; }
+    public DateTime OperationDate { get; set; }
+    public string Currency { get; set; } = "SAR";
+    public decimal Amount { get; set; }
+    public string Status { get; set; } = "Posted";
+    public DateTime CreatedAt { get; set; }
+    public DateTime? UpdatedAt { get; set; }
+    public string CreatedBy { get; set; } = string.Empty;
+    public string? Reference { get; set; }
+    public string? Notes { get; set; }
+    public string? ReversalReference { get; set; }
+    public DateTime? ReversedAt { get; set; }
+    public string? ReversalReason { get; set; }
+    public Supplier Supplier { get; set; } = null!;
+    public ICollection<SupplierPaymentAllocation> Allocations { get; set; } = new List<SupplierPaymentAllocation>();
+}
+
+public sealed class SupplierPaymentAllocation
+{
+    public Guid Id { get; set; }
+    public Guid PaymentId { get; set; }
+    public Guid InvoiceId { get; set; }
+    public decimal Amount { get; set; }
+    public DateTime AllocationDate { get; set; }
+    public string Status { get; set; } = "Allocated";
+    public DateTime CreatedAt { get; set; }
+    public string CreatedBy { get; set; } = string.Empty;
+    public string? Notes { get; set; }
+    public SupplierPayment Payment { get; set; } = null!;
+    public SupplierInvoice Invoice { get; set; } = null!;
 }
 
 public sealed class CustomerMonthlyPrice

@@ -12,6 +12,53 @@ public partial class AddCustomerOperationalFoundation : Migration
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
+        migrationBuilder.Sql(@"
+IF OBJECT_ID(N'[dbo].[customers]', N'U') IS NULL
+BEGIN
+    CREATE TABLE [dbo].[customers]
+    (
+        [Id] uniqueidentifier NOT NULL,
+        [Name] nvarchar(256) NOT NULL,
+        [ContactName] nvarchar(128) NULL,
+        [Phone] nvarchar(64) NULL,
+        [WhatsApp] nvarchar(64) NULL,
+        [Email] nvarchar(256) NULL,
+        [RelationshipType] nvarchar(64) NOT NULL,
+        [DeliveryLocation] nvarchar(512) NULL,
+        [Status] nvarchar(32) NOT NULL,
+        [IsArchived] bit NOT NULL,
+        [Notes] nvarchar(max) NULL,
+        [CreatedAt] datetime2 NOT NULL,
+        [UpdatedAt] datetime2 NULL,
+        CONSTRAINT [PK_customers] PRIMARY KEY ([Id])
+    );
+END;
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_customers_Name' AND object_id = OBJECT_ID(N'[dbo].[customers]', N'U'))
+    CREATE UNIQUE INDEX [IX_customers_Name] ON [dbo].[customers] ([Name]);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_customers_Status' AND object_id = OBJECT_ID(N'[dbo].[customers]', N'U'))
+    CREATE INDEX [IX_customers_Status] ON [dbo].[customers] ([Status]);
+
+IF OBJECT_ID(N'[dbo].[customer_monthly_prices]', N'U') IS NULL
+BEGIN
+    CREATE TABLE [dbo].[customer_monthly_prices]
+    (
+        [Id] uniqueidentifier NOT NULL,
+        [CustomerId] uniqueidentifier NOT NULL,
+        [Year] int NOT NULL,
+        [Month] int NOT NULL,
+        [MonthlyRate] decimal(18,4) NOT NULL,
+        [Currency] nvarchar(16) NOT NULL,
+        [IsCurrent] bit NOT NULL,
+        [CreatedAt] datetime2 NOT NULL,
+        [UpdatedAt] datetime2 NULL,
+        CONSTRAINT [PK_customer_monthly_prices] PRIMARY KEY ([Id]),
+        CONSTRAINT [FK_customer_monthly_prices_customers_CustomerId] FOREIGN KEY ([CustomerId]) REFERENCES [dbo].[customers] ([Id]) ON DELETE CASCADE
+    );
+END;
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_customer_monthly_prices_CustomerId_Year_Month' AND object_id = OBJECT_ID(N'[dbo].[customer_monthly_prices]', N'U'))
+    CREATE UNIQUE INDEX [IX_customer_monthly_prices_CustomerId_Year_Month] ON [dbo].[customer_monthly_prices] ([CustomerId], [Year], [Month]);
+");
+#if false
         migrationBuilder.CreateTable(
             name: "customers",
             columns: table => new
@@ -76,6 +123,7 @@ public partial class AddCustomerOperationalFoundation : Migration
             table: "customer_monthly_prices",
             columns: new[] { "CustomerId", "Year", "Month" },
             unique: true);
+#endif
     }
 
     protected override void Down(MigrationBuilder migrationBuilder)

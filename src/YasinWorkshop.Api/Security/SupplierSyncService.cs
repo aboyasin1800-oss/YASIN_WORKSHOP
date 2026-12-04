@@ -132,19 +132,6 @@ public sealed class SupplierSyncService
                 return await SaveIdempotencyAndReturnAsync(request, existingSupplierByCode, "success");
             }
 
-            var existingSupplierByName = await _dbContext.Suppliers.FirstOrDefaultAsync(x => x.Name == name.Trim());
-            if (existingSupplierByName is not null)
-            {
-                return new SupplierSyncResult
-                {
-                    IsSuccess = false,
-                    ResultCode = "validation-failure",
-                    Message = $"Supplier '{name.Trim()}' already exists.",
-                    ServerVersion = GetSupplierVersion(existingSupplierByName),
-                    Supplier = existingSupplierByName
-                };
-            }
-
             var supplier = new Supplier
             {
                 Id = Guid.NewGuid(),

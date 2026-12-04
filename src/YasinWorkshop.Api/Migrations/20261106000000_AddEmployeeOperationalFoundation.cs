@@ -12,6 +12,36 @@ public partial class AddEmployeeOperationalFoundation : Migration
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
+        migrationBuilder.Sql(@"
+IF OBJECT_ID(N'[dbo].[employees]', N'U') IS NULL
+BEGIN
+    CREATE TABLE [dbo].[employees]
+    (
+        [Id] uniqueidentifier NOT NULL,
+        [EmployeeCode] nvarchar(64) NOT NULL,
+        [Name] nvarchar(256) NOT NULL,
+        [Phone] nvarchar(64) NULL,
+        [WhatsApp] nvarchar(64) NULL,
+        [Email] nvarchar(256) NULL,
+        [EmployeeType] nvarchar(32) NOT NULL,
+        [Status] nvarchar(32) NOT NULL,
+        [IsArchived] bit NOT NULL,
+        [StartDate] date NULL,
+        [EndDate] date NULL,
+        [Notes] nvarchar(max) NULL,
+        [CreatedAt] datetime2 NOT NULL,
+        [UpdatedAt] datetime2 NULL,
+        CONSTRAINT [PK_employees] PRIMARY KEY ([Id])
+    );
+END;
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_employees_EmployeeCode' AND object_id = OBJECT_ID(N'[dbo].[employees]', N'U'))
+    CREATE UNIQUE INDEX [IX_employees_EmployeeCode] ON [dbo].[employees] ([EmployeeCode]);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_employees_Status' AND object_id = OBJECT_ID(N'[dbo].[employees]', N'U'))
+    CREATE INDEX [IX_employees_Status] ON [dbo].[employees] ([Status]);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_employees_EmployeeType' AND object_id = OBJECT_ID(N'[dbo].[employees]', N'U'))
+    CREATE INDEX [IX_employees_EmployeeType] ON [dbo].[employees] ([EmployeeType]);
+");
+#if false
         migrationBuilder.CreateTable(
             name: "employees",
             columns: table => new
@@ -51,6 +81,7 @@ public partial class AddEmployeeOperationalFoundation : Migration
             name: "IX_employees_EmployeeType",
             table: "employees",
             column: "EmployeeType");
+#endif
     }
 
     protected override void Down(MigrationBuilder migrationBuilder)

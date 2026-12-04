@@ -59,8 +59,8 @@ public sealed class DevelopmentOperationalDataResetEngine
             new DevelopmentOperationalResetTableDefinition("permissions", "BOOTSTRAP_PROTECTED", 0, false, "Permission catalog is the RBAC bootstrap layer and must survive a development reset so authorization can continue to work."),
             new DevelopmentOperationalResetTableDefinition("roles", "BOOTSTRAP_PROTECTED", 0, false, "Role catalog is the RBAC bootstrap layer and must survive a development reset so the reset operator remains authorized."),
             new DevelopmentOperationalResetTableDefinition("users", "BOOTSTRAP_PROTECTED", 0, false, "User identity data is the security bootstrap layer and must never be deleted by an operational reset."),
-            new DevelopmentOperationalResetTableDefinition("role_permissions", "OPERATIONAL_RESETTABLE", 1, true, "Join records between roles and permissions are operational-only and safe to clear."),
-            new DevelopmentOperationalResetTableDefinition("user_roles", "OPERATIONAL_RESETTABLE", 2, true, "User-to-role grants are operational state and can be reset safely."),
+            new DevelopmentOperationalResetTableDefinition("role_permissions", "RBAC_PROTECTED", 0, false, "Role-to-permission grants are protected RBAC configuration and must survive an operational reset."),
+            new DevelopmentOperationalResetTableDefinition("user_roles", "RBAC_PROTECTED", 0, false, "User-to-role grants are protected RBAC configuration and must survive an operational reset."),
             new DevelopmentOperationalResetTableDefinition("financial_postings", "OPERATIONAL_RESETTABLE", 3, true, "Financial postings are operational ledger activity and should be reset in development only."),
             new DevelopmentOperationalResetTableDefinition("customer_monthly_prices", "OPERATIONAL_RESETTABLE", 4, true, "Customer monthly price records are operational and should be cleared before a fresh development seed."),
             new DevelopmentOperationalResetTableDefinition("message_attempts", "OPERATIONAL_RESETTABLE", 5, true, "Delivery attempts are transient operational activity and can be safely reset."),
@@ -74,7 +74,11 @@ public sealed class DevelopmentOperationalDataResetEngine
             new DevelopmentOperationalResetTableDefinition("employee_settlement_allocations", "OPERATIONAL_RESETTABLE", 13, true, "Settlement allocations are operational tracking metadata and safe to clear."),
             new DevelopmentOperationalResetTableDefinition("employee_debts", "OPERATIONAL_RESETTABLE", 14, true, "Employee debt records are operational pass-through data and safe to clear."),
             new DevelopmentOperationalResetTableDefinition("employee_debt_recoveries", "OPERATIONAL_RESETTABLE", 15, true, "Employee debt recovery records are operational tracking metadata and safe to clear."),
-            new DevelopmentOperationalResetTableDefinition("suppliers", "OPERATIONAL_RESETTABLE", 16, true, "Supplier records are development operational state and safe to clear."),
+            new DevelopmentOperationalResetTableDefinition("supplier_payment_allocations", "OPERATIONAL_RESETTABLE", 17, true, "Supplier payment allocation rows are development operational data and safe to clear."),
+            new DevelopmentOperationalResetTableDefinition("supplier_invoice_lines", "OPERATIONAL_RESETTABLE", 18, true, "Supplier invoice lines are development operational data and safe to clear."),
+            new DevelopmentOperationalResetTableDefinition("supplier_payments", "OPERATIONAL_RESETTABLE", 19, true, "Supplier payments are development operational data and safe to clear."),
+            new DevelopmentOperationalResetTableDefinition("supplier_invoices", "OPERATIONAL_RESETTABLE", 20, true, "Supplier purchase invoices are development operational data and safe to clear."),
+            new DevelopmentOperationalResetTableDefinition("suppliers", "OPERATIONAL_RESETTABLE", 21, true, "Supplier records are development operational state and safe to clear."),
         };
     }
 
@@ -271,6 +275,10 @@ public sealed class DevelopmentOperationalDataResetEngine
             ["employee_settlement_allocations"] = await _dbContext.EmployeeSettlementAllocations.CountAsync(cancellationToken),
             ["employee_debts"] = await _dbContext.EmployeeDebts.CountAsync(cancellationToken),
             ["employee_debt_recoveries"] = await _dbContext.EmployeeDebtRecoveries.CountAsync(cancellationToken),
+            ["supplier_payment_allocations"] = await _dbContext.SupplierPaymentAllocations.CountAsync(cancellationToken),
+            ["supplier_invoice_lines"] = await _dbContext.SupplierInvoiceLines.CountAsync(cancellationToken),
+            ["supplier_payments"] = await _dbContext.SupplierPayments.CountAsync(cancellationToken),
+            ["supplier_invoices"] = await _dbContext.SupplierInvoices.CountAsync(cancellationToken),
             ["suppliers"] = await _dbContext.Suppliers.CountAsync(cancellationToken),
             ["permissions"] = await _dbContext.Permissions.CountAsync(cancellationToken),
             ["roles"] = await _dbContext.Roles.CountAsync(cancellationToken),
@@ -284,7 +292,9 @@ public sealed class DevelopmentOperationalDataResetEngine
     {
         if (string.Equals(tableName, "users", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(tableName, "roles", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(tableName, "permissions", StringComparison.OrdinalIgnoreCase))
+            string.Equals(tableName, "permissions", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(tableName, "role_permissions", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(tableName, "user_roles", StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException($"Protected bootstrap table '{tableName}' cannot be deleted by the operational reset engine.");
         }
@@ -380,6 +390,30 @@ public sealed class DevelopmentOperationalDataResetEngine
                 _dbContext.EmployeeDebtRecoveries.RemoveRange(recoveries);
                 await _dbContext.SaveChangesAsync(cancellationToken);
                 return recoveries.Count;
+
+            case "supplier_payment_allocations":
+                var supplierAllocations = await _dbContext.SupplierPaymentAllocations.ToListAsync(cancellationToken);
+                _dbContext.SupplierPaymentAllocations.RemoveRange(supplierAllocations);
+                await _dbContext.SaveChangesAsync(cancellationToken);
+                return supplierAllocations.Count;
+
+            case "supplier_invoice_lines":
+                var supplierInvoiceLines = await _dbContext.SupplierInvoiceLines.ToListAsync(cancellationToken);
+                _dbContext.SupplierInvoiceLines.RemoveRange(supplierInvoiceLines);
+                await _dbContext.SaveChangesAsync(cancellationToken);
+                return supplierInvoiceLines.Count;
+
+            case "supplier_payments":
+                var supplierPayments = await _dbContext.SupplierPayments.ToListAsync(cancellationToken);
+                _dbContext.SupplierPayments.RemoveRange(supplierPayments);
+                await _dbContext.SaveChangesAsync(cancellationToken);
+                return supplierPayments.Count;
+
+            case "supplier_invoices":
+                var supplierInvoices = await _dbContext.SupplierInvoices.ToListAsync(cancellationToken);
+                _dbContext.SupplierInvoices.RemoveRange(supplierInvoices);
+                await _dbContext.SaveChangesAsync(cancellationToken);
+                return supplierInvoices.Count;
 
             case "suppliers":
                 var suppliers = await _dbContext.Suppliers.ToListAsync(cancellationToken);

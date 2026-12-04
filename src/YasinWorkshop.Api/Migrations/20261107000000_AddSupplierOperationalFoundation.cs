@@ -12,6 +12,37 @@ public partial class AddSupplierOperationalFoundation : Migration
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
+        migrationBuilder.Sql(@"
+IF OBJECT_ID(N'[dbo].[suppliers]', N'U') IS NULL
+BEGIN
+    CREATE TABLE [dbo].[suppliers]
+    (
+        [Id] uniqueidentifier NOT NULL,
+        [SupplierCode] nvarchar(64) NOT NULL,
+        [Name] nvarchar(256) NOT NULL,
+        [ContactName] nvarchar(128) NULL,
+        [Phone] nvarchar(64) NULL,
+        [WhatsApp] nvarchar(64) NULL,
+        [Email] nvarchar(256) NULL,
+        [SupplierType] nvarchar(32) NOT NULL,
+        [Status] nvarchar(32) NOT NULL,
+        [IsArchived] bit NOT NULL,
+        [Notes] nvarchar(max) NULL,
+        [CreatedAt] datetime2 NOT NULL,
+        [UpdatedAt] datetime2 NULL,
+        CONSTRAINT [PK_suppliers] PRIMARY KEY ([Id])
+    );
+END;
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_suppliers_SupplierCode' AND object_id = OBJECT_ID(N'[dbo].[suppliers]', N'U'))
+    CREATE UNIQUE INDEX [IX_suppliers_SupplierCode] ON [dbo].[suppliers] ([SupplierCode]);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_suppliers_Name' AND object_id = OBJECT_ID(N'[dbo].[suppliers]', N'U'))
+    CREATE UNIQUE INDEX [IX_suppliers_Name] ON [dbo].[suppliers] ([Name]);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_suppliers_Status' AND object_id = OBJECT_ID(N'[dbo].[suppliers]', N'U'))
+    CREATE INDEX [IX_suppliers_Status] ON [dbo].[suppliers] ([Status]);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_suppliers_SupplierType' AND object_id = OBJECT_ID(N'[dbo].[suppliers]', N'U'))
+    CREATE INDEX [IX_suppliers_SupplierType] ON [dbo].[suppliers] ([SupplierType]);
+");
+#if false
         migrationBuilder.CreateTable(
             name: "suppliers",
             columns: table => new
@@ -56,6 +87,7 @@ public partial class AddSupplierOperationalFoundation : Migration
             name: "IX_suppliers_SupplierType",
             table: "suppliers",
             column: "SupplierType");
+#endif
     }
 
     protected override void Down(MigrationBuilder migrationBuilder)
