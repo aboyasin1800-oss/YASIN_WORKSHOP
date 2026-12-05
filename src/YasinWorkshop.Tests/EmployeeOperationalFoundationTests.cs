@@ -433,6 +433,73 @@ public sealed class EmployeeOperationalFoundationTests
         Assert.Contains("24", rejectedUpdate.Message, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public async Task EmployeeStatement_UsesOperationDateForProductionAndExpensePeriods()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        var employee = await CreateEmployeeAsync(dbContext, "EMP-STMT-1", "Statement Worker");
+
+        dbContext.EmployeeProductionEntries.AddRange(
+            new EmployeeProductionEntry
+            {
+                Id = Guid.NewGuid(),
+                EmployeeId = employee.Id,
+                OperationDate = new DateTime(2026, 2, 5),
+                Quantity = 10,
+                ResolvedUnitRate = 12m,
+                CalculatedAmount = 120m,
+                FirstSavedAt = DateTime.UtcNow,
+                CreatedAt = DateTime.UtcNow,
+                CreatedBy = "ops-1"
+            },
+            new EmployeeProductionEntry
+            {
+                Id = Guid.NewGuid(),
+                EmployeeId = employee.Id,
+                OperationDate = new DateTime(2026, 3, 5),
+                Quantity = 20,
+                ResolvedUnitRate = 12m,
+                CalculatedAmount = 240m,
+                FirstSavedAt = DateTime.UtcNow,
+                CreatedAt = DateTime.UtcNow,
+                CreatedBy = "ops-1"
+            });
+
+        dbContext.EmployeeExpenses.AddRange(
+            new EmployeeExpense
+            {
+                Id = Guid.NewGuid(),
+                EmployeeId = employee.Id,
+                OperationDate = new DateTime(2026, 2, 6),
+                Amount = 30m,
+                FirstSavedAt = DateTime.UtcNow,
+                CreatedAt = DateTime.UtcNow,
+                CreatedBy = "ops-1"
+            },
+            new EmployeeExpense
+            {
+                Id = Guid.NewGuid(),
+                EmployeeId = employee.Id,
+                OperationDate = new DateTime(2026, 3, 6),
+                Amount = 90m,
+                FirstSavedAt = DateTime.UtcNow,
+                CreatedAt = DateTime.UtcNow,
+                CreatedBy = "ops-1"
+            });
+        await dbContext.SaveChangesAsync();
+
+        var service = new EmployeeFinancialService(dbContext);
+        var february = await service.GetStatementAsync(employee.Id, 2026, 2);
+
+        Assert.NotNull(february);
+        Assert.Equal(120m, february!.ProductionEarnings);
+        Assert.Equal(30m, february.ExpenseTotal);
+    }
+
     public static async Task<Employee> CreateEmployeeAsync(YasinWorkshopDbContext dbContext, string employeeCode, string name)
     {
         var service = new EmployeeOperationalService(dbContext);

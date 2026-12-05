@@ -6,41 +6,75 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+. (Join-Path $PSScriptRoot 'ProjectOps.ps1')
+
+$root = Split-Path $PSScriptRoot -Parent
+$solution = Join-Path $root 'src\YasinWorkshop.slnx'
+$testProject = Join-Path $root 'src\YasinWorkshop.Tests\YasinWorkshop.Tests.csproj'
 $steps = [System.Collections.Generic.List[string]]::new()
 
 try {
-    $steps.Add('Doctor')
-    & (Join-Path $PSScriptRoot 'doctor.ps1')
-    if ($LASTEXITCODE -ne 0) { throw 'Doctor failed.' }
+    $steps.Add('Build')
+    & dotnet build $solution --nologo --no-restore -p:NuGetAudit=false
+    if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
 
-    $steps.Add('Restore')
-    & (Join-Path $PSScriptRoot 'restore.ps1')
-    if ($LASTEXITCODE -ne 0) { throw 'Restore failed.' }
-
-    $steps.Add('Build-fast')
-    & (Join-Path $PSScriptRoot 'build-fast.ps1') -Mode 'FAST'
-    if ($LASTEXITCODE -ne 0) { throw 'Build-fast failed.' }
-
-    $steps.Add('Test-fast')
-    & (Join-Path $PSScriptRoot 'test-fast.ps1') -NoBuild
-    if ($LASTEXITCODE -ne 0) { throw 'Test-fast failed.' }
+    $steps.Add('Test')
+    & dotnet test $testProject --nologo --logger 'console;verbosity=minimal' --no-restore --no-build -p:NuGetAudit=false
+    if ($LASTEXITCODE -ne 0) { throw 'Test failed.' }
 
     if ($Mode -eq 'FULL') {
         $steps.Add('Run-api')
-        & (Join-Path $PSScriptRoot 'run-api.ps1')
-        if ($LASTEXITCODE -ne 0) { throw 'API startup failed.' }
+        $staleStopped = Stop-TrackedProjectApi
+        if ($staleStopped) {
+            Write-Host 'Stopped stale project API process before full verify.'
+        }
+
+        $preferredPort = Get-PreferredPort
+        $port = $preferredPort
+        for ($i = 0; $i -lt 10; $i++) {
+            if (Test-PortAvailable -Port $port) { break }
+            $port++
+        }
+
+        if (-not (Test-PortAvailable -Port $port)) {
+            throw 'No free backend port was available for full verify.'
+        }
+
+        Start-ProjectApi -Port $port -LogPrefix 'verify-full' | Out-Null
+        if (-not (Wait-ForHealth -Port $port -TimeoutSeconds 60)) {
+            throw 'Backend did not become healthy within the timeout window.'
+        }
+        Write-Host ('Backend ready: PASS PORT=' + $port)
 
         $steps.Add('Smoke')
-        & (Join-Path $PSScriptRoot 'smoke.ps1')
-        if ($LASTEXITCODE -ne 0) { throw 'Smoke verification failed.' }
+        $health = Invoke-RestMethod -Uri ('http://127.0.0.1:{0}/health' -f $port) -Method Get -TimeoutSec 20
+        if ($health -ne 'Healthy') {
+            throw 'Health endpoint did not return Healthy.'
+        }
+
+        $identity = Invoke-RestMethod -Uri ('http://127.0.0.1:{0}/api/identity' -f $port) -Method Get -TimeoutSec 20
+        if (-not $identity.isAllowed -or $identity.databaseName -ne 'YASIN_WORKSHOP_ES_VALIDATION') {
+            throw 'Identity endpoint did not confirm YASIN_WORKSHOP_ES_VALIDATION.'
+        }
+        Write-Host ('Smoke result: PASS PORT=' + $port)
 
         $steps.Add('Db-verify')
-        & (Join-Path $PSScriptRoot 'db-verify.ps1')
-        if ($LASTEXITCODE -ne 0) { throw 'Database verification failed.' }
+        $identitySummary = Get-ProjectIdentitySummary
+        if ($identitySummary.Database -ne $identitySummary.ExpectedDatabase) {
+            throw 'Database identity mismatch.'
+        }
+        if (Get-Command sqlcmd -ErrorAction SilentlyContinue) {
+            $dbCheck = & sqlcmd -S $identitySummary.Server -d $identitySummary.Database -Q 'SELECT DB_NAME();' -h -1 -W 2>$null
+            if ($LASTEXITCODE -ne 0) { throw 'sqlcmd database check failed.' }
+        }
+        Write-Host 'DB_VERIFY: PASS'
 
         $steps.Add('Stop-api')
-        & (Join-Path $PSScriptRoot 'stop-api.ps1')
-        if ($LASTEXITCODE -ne 0) { throw 'Stop-api failed.' }
+        $stopped = Stop-TrackedProjectApi
+        if (-not $stopped) {
+            throw 'Project API process could not be stopped safely.'
+        }
+        Write-Host 'BACKEND_PROCESS_STOPPED_SAFELY=YES'
     }
 
     Write-Host ('VERIFY_MODE={0}' -f $Mode)
@@ -48,9 +82,12 @@ try {
     foreach ($step in $steps) {
         Write-Host ("- {0}" -f $step)
     }
-    exit 0
 }
 catch {
+    if (Get-Command Stop-TrackedProjectApi -ErrorAction SilentlyContinue) {
+        Stop-TrackedProjectApi | Out-Null
+    }
+
     Write-Host ('VERIFY_MODE={0}' -f $Mode)
     Write-Host 'FAIL'
     Write-Host ('FIRST_BROKEN_LINK={0}' -f $_.Exception.Message)

@@ -311,6 +311,11 @@ public static class EmployeeOperationalEndpoints
 
             var service = new EmployeeFinancialService(dbContext);
             var summary = await service.GetStatementAsync(employeeId, year, month);
+            if (summary is null)
+            {
+                return Results.NotFound();
+            }
+
             return Results.Ok(summary);
         });
 

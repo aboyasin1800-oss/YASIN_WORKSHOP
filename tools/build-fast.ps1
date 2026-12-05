@@ -36,4 +36,3 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Write-Host "Build passed in $Mode mode."
-exit 0

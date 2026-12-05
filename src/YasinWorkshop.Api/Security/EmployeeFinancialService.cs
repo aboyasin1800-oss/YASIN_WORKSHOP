@@ -530,8 +530,21 @@ public sealed class EmployeeFinancialService
         };
     }
 
-    public async Task<EmployeeStatementSummary> GetStatementAsync(Guid employeeId, int year, int month)
+    public async Task<EmployeeStatementSummary?> GetStatementAsync(Guid employeeId, int year, int month)
     {
+        if (year < 1900 || month is < 1 or > 12)
+        {
+            return null;
+        }
+
+        var employeeExists = await _dbContext.Employees
+            .AsNoTracking()
+            .AnyAsync(x => x.Id == employeeId && !x.IsArchived);
+        if (!employeeExists)
+        {
+            return null;
+        }
+
         var production = await _dbContext.EmployeeProductionEntries
             .Where(x => x.EmployeeId == employeeId && x.OperationDate.Year == year && x.OperationDate.Month == month)
             .SumAsync(x => (decimal?)x.CalculatedAmount) ?? 0m;

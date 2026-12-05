@@ -1,3 +1,7 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using YasinWorkshop.Api.Data;
 
@@ -5,92 +9,292 @@ namespace YasinWorkshop.Api.Security;
 
 public sealed record EnqueueMessageRequest
 {
+    public string IdempotencyKey { get; init; } = string.Empty;
     public string MessageKey { get; init; } = string.Empty;
     public string TemplateCode { get; init; } = string.Empty;
-    public string Provider { get; init; } = "LocalWhatsApp";
+    public string Provider { get; init; } = "WhatsApp";
+    public string Channel { get; init; } = "WhatsApp";
     public string RecipientType { get; init; } = "Customer";
     public string RecipientReference { get; init; } = string.Empty;
     public string MessageType { get; init; } = "Notification";
-    public string Payload { get; init; } = string.Empty;
+    public string Payload { get; init; } = "{}";
+    public string? CorrelationId { get; init; }
+}
+
+public sealed record StatementMessageQueueRequest
+{
+    public string? IdempotencyKey { get; init; }
+    public string? TemplateCode { get; init; }
+    public int? Year { get; init; }
+    public int? Month { get; init; }
+    public DateTime? From { get; init; }
+    public DateTime? To { get; init; }
     public string? CorrelationId { get; init; }
 }
 
 public sealed record MessageQueueResult
 {
     public bool IsSuccess { get; init; }
+    public bool IsReplay { get; init; }
     public string Message { get; init; } = string.Empty;
     public MessageOutboxEntry? OutboxEntry { get; init; }
 }
 
-public sealed record LocalWhatsAppSendRequest
+public sealed record CreateMessageTemplateRequest
 {
     public string TemplateCode { get; init; } = string.Empty;
-    public string Provider { get; init; } = "LocalWhatsApp";
+    public string TemplateName { get; init; } = string.Empty;
+    public string? Subject { get; init; }
+    public string Channel { get; init; } = "WhatsApp";
+    public string BodyTemplate { get; init; } = string.Empty;
+    public bool IsActive { get; init; } = true;
+}
+
+public sealed record UpdateMessageTemplateRequest
+{
+    public string? TemplateName { get; init; }
+    public string? Subject { get; init; }
+    public string? Channel { get; init; }
+    public string? BodyTemplate { get; init; }
+    public bool? IsActive { get; init; }
+}
+
+public sealed record MessageTemplateResult
+{
+    public bool IsSuccess { get; init; }
+    public string Message { get; init; } = string.Empty;
+    public MessageTemplate? Template { get; init; }
+}
+
+public sealed record MessageRetryResult
+{
+    public bool IsSuccess { get; init; }
+    public string Message { get; init; } = string.Empty;
+    public MessageOutboxEntry? OutboxEntry { get; init; }
+}
+
+public sealed record MessageTransportRequest
+{
+    public string TemplateCode { get; init; } = string.Empty;
+    public string Provider { get; init; } = "WhatsApp";
+    public string Channel { get; init; } = "WhatsApp";
     public string RecipientType { get; init; } = "Customer";
     public string RecipientReference { get; init; } = string.Empty;
+    public string? Destination { get; init; }
     public string MessageType { get; init; } = "Notification";
-    public string Payload { get; init; } = string.Empty;
+    public string RenderedContent { get; init; } = string.Empty;
     public string? CorrelationId { get; init; }
 }
 
-public sealed record LocalWhatsAppSendResult
+public sealed record MessageTransportResult
 {
     public bool IsSuccess { get; init; }
     public string? ProviderReference { get; init; }
     public string? ErrorMessage { get; init; }
 }
 
-public interface ILocalWhatsAppGateway
+public interface IMessageTransport
 {
-    Task<LocalWhatsAppSendResult> SendAsync(LocalWhatsAppSendRequest request, CancellationToken cancellationToken = default);
+    Task<MessageTransportResult> SendAsync(MessageTransportRequest request, CancellationToken cancellationToken = default);
 }
 
-public sealed class LocalWhatsAppGateway : ILocalWhatsAppGateway
+public sealed class NoExternalWhatsAppTransport : IMessageTransport
 {
-    public Task<LocalWhatsAppSendResult> SendAsync(LocalWhatsAppSendRequest request, CancellationToken cancellationToken = default)
+    public Task<MessageTransportResult> SendAsync(MessageTransportRequest request, CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(request.TemplateCode))
+        return Task.FromResult(new MessageTransportResult
         {
-            return Task.FromResult(new LocalWhatsAppSendResult
-            {
-                IsSuccess = false,
-                ErrorMessage = "Template code is required for Local WhatsApp delivery."
-            });
-        }
-
-        if (string.IsNullOrWhiteSpace(request.RecipientReference))
-        {
-            return Task.FromResult(new LocalWhatsAppSendResult
-            {
-                IsSuccess = false,
-                ErrorMessage = "Recipient reference is required for Local WhatsApp delivery."
-            });
-        }
-
-        return Task.FromResult(new LocalWhatsAppSendResult
-        {
-            IsSuccess = true,
-            ProviderReference = $"wa-local-{Guid.NewGuid():N}"
+            IsSuccess = false,
+            ErrorMessage = "WhatsApp external provider is not configured."
         });
     }
 }
 
 public sealed class MessageOperationalService
 {
-    private readonly YasinWorkshopDbContext _dbContext;
-    private readonly ILocalWhatsAppGateway _localWhatsAppGateway;
+    private static readonly HashSet<string> AllowedTemplateVariables = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "templateCode",
+        "channel",
+        "recipientType",
+        "recipientReference",
+        "correlationId",
+        "recipientName",
+        "customerName",
+        "employeeName",
+        "supplierName",
+        "year",
+        "month",
+        "statementPeriod",
+        "currency",
+        "outstandingBalance",
+        "derivedBalance",
+        "invoiceNumber",
+        "paymentAmount",
+        "settlementAmount",
+        "debtAmount"
+    };
 
-    public MessageOperationalService(YasinWorkshopDbContext dbContext, ILocalWhatsAppGateway localWhatsAppGateway)
+    private static readonly Regex TemplateVariableRegex = new(
+        @"{{\s*([A-Za-z][A-Za-z0-9_]*)\s*}}",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly SemaphoreSlim ClaimSemaphore = new(1, 1);
+
+    private readonly YasinWorkshopDbContext _dbContext;
+    private readonly IMessageTransport _messageTransport;
+    private readonly int _maxAttempts;
+    private readonly int _baseRetryDelaySeconds;
+
+    public MessageOperationalService(
+        YasinWorkshopDbContext dbContext,
+        IMessageTransport messageTransport,
+        Microsoft.Extensions.Configuration.IConfiguration? configuration = null)
     {
         _dbContext = dbContext;
-        _localWhatsAppGateway = localWhatsAppGateway;
+        _messageTransport = messageTransport;
+
+        _maxAttempts = Math.Clamp(
+            configuration?.GetValue<int>("Messaging:MaxAttempts") is int configuredMax && configuredMax > 0
+                ? configuredMax
+                : 5,
+            1,
+            10);
+
+        _baseRetryDelaySeconds = Math.Clamp(
+            configuration?.GetValue<int>("Messaging:BaseRetryDelaySeconds") is int configuredDelay && configuredDelay > 0
+                ? configuredDelay
+                : 30,
+            1,
+            86400);
     }
 
-    public async Task<MessageQueueResult> QueueMessageAsync(EnqueueMessageRequest request)
+    public async Task<MessageTemplateResult> CreateTemplateAsync(CreateMessageTemplateRequest request, CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(request.MessageKey))
+        var code = request.TemplateCode?.Trim() ?? string.Empty;
+        var name = request.TemplateName?.Trim() ?? string.Empty;
+        var body = request.BodyTemplate?.Trim() ?? string.Empty;
+        var channel = request.Channel?.Trim() ?? "WhatsApp";
+
+        if (string.IsNullOrWhiteSpace(code) || string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(body))
         {
-            return new MessageQueueResult { IsSuccess = false, Message = "Message key is required." };
+            return new MessageTemplateResult { IsSuccess = false, Message = "Template code, name, and body are required." };
+        }
+
+        if (!IsSupportedChannel(channel))
+        {
+            return new MessageTemplateResult { IsSuccess = false, Message = "Only the approved WhatsApp channel is supported." };
+        }
+
+        var variableValidation = ValidateTemplateVariables(body);
+        if (!variableValidation.IsSuccess)
+        {
+            return new MessageTemplateResult { IsSuccess = false, Message = variableValidation.Message };
+        }
+
+        if (await _dbContext.MessageTemplates.AnyAsync(x => x.TemplateCode == code, cancellationToken))
+        {
+            return new MessageTemplateResult { IsSuccess = false, Message = "Template code already exists." };
+        }
+
+        var now = DateTime.UtcNow;
+        var template = new MessageTemplate
+        {
+            Id = Guid.NewGuid(),
+            TemplateCode = code,
+            TemplateName = name,
+            Subject = string.IsNullOrWhiteSpace(request.Subject) ? null : request.Subject.Trim(),
+            Channel = channel,
+            BodyTemplate = body,
+            IsActive = request.IsActive,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+
+        _dbContext.MessageTemplates.Add(template);
+        await _dbContext.SaveChangesAsync(cancellationToken);
+
+        return new MessageTemplateResult { IsSuccess = true, Message = "Template saved successfully.", Template = template };
+    }
+
+    public async Task<MessageTemplateResult> UpdateTemplateAsync(Guid templateId, UpdateMessageTemplateRequest request, CancellationToken cancellationToken = default)
+    {
+        var template = await _dbContext.MessageTemplates.FirstOrDefaultAsync(x => x.Id == templateId, cancellationToken);
+        if (template is null)
+        {
+            return new MessageTemplateResult { IsSuccess = false, Message = "Template was not found." };
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.TemplateName))
+        {
+            template.TemplateName = request.TemplateName.Trim();
+        }
+
+        if (request.Subject is not null)
+        {
+            template.Subject = string.IsNullOrWhiteSpace(request.Subject) ? null : request.Subject.Trim();
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.Channel))
+        {
+            if (!IsSupportedChannel(request.Channel))
+            {
+                return new MessageTemplateResult { IsSuccess = false, Message = "Only the approved WhatsApp channel is supported." };
+            }
+
+            template.Channel = request.Channel.Trim();
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.BodyTemplate))
+        {
+            var variableValidation = ValidateTemplateVariables(request.BodyTemplate);
+            if (!variableValidation.IsSuccess)
+            {
+                return new MessageTemplateResult { IsSuccess = false, Message = variableValidation.Message };
+            }
+
+            template.BodyTemplate = request.BodyTemplate.Trim();
+        }
+
+        if (request.IsActive.HasValue)
+        {
+            template.IsActive = request.IsActive.Value;
+        }
+
+        template.UpdatedAt = DateTime.UtcNow;
+        await _dbContext.SaveChangesAsync(cancellationToken);
+
+        return new MessageTemplateResult { IsSuccess = true, Message = "Template updated successfully.", Template = template };
+    }
+
+    public async Task<List<MessageTemplate>> GetTemplatesAsync(CancellationToken cancellationToken = default)
+    {
+        return await _dbContext.MessageTemplates
+            .AsNoTracking()
+            .OrderBy(x => x.TemplateCode)
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<MessageTemplate?> GetTemplateAsync(Guid templateId, CancellationToken cancellationToken = default)
+    {
+        return await _dbContext.MessageTemplates
+            .AsNoTracking()
+            .FirstOrDefaultAsync(x => x.Id == templateId, cancellationToken);
+    }
+
+    public async Task<MessageQueueResult> QueueMessageAsync(EnqueueMessageRequest request, CancellationToken cancellationToken = default)
+    {
+        var idempotencyKey = !string.IsNullOrWhiteSpace(request.IdempotencyKey)
+            ? request.IdempotencyKey.Trim()
+            : request.MessageKey.Trim();
+
+        var messageKey = !string.IsNullOrWhiteSpace(request.MessageKey)
+            ? request.MessageKey.Trim()
+            : idempotencyKey;
+
+        if (string.IsNullOrWhiteSpace(idempotencyKey) || string.IsNullOrWhiteSpace(messageKey))
+        {
+            return new MessageQueueResult { IsSuccess = false, Message = "Message key or idempotency key is required." };
         }
 
         if (string.IsNullOrWhiteSpace(request.TemplateCode))
@@ -103,13 +307,108 @@ public sealed class MessageOperationalService
             return new MessageQueueResult { IsSuccess = false, Message = "Recipient reference is required." };
         }
 
-        var exists = await _dbContext.MessageOutbox.AnyAsync(x => x.MessageKey == request.MessageKey.Trim());
-        if (exists)
+        var recipientType = NormalizeRecipientType(request.RecipientType);
+        if (recipientType is null)
+        {
+            return new MessageQueueResult { IsSuccess = false, Message = "Recipient type must be Customer, Employee, or Supplier." };
+        }
+
+        if (!Guid.TryParse(request.RecipientReference.Trim(), out var recipientId))
+        {
+            return new MessageQueueResult { IsSuccess = false, Message = "Recipient reference must be a valid entity ID." };
+        }
+
+        var recipientExists = await RecipientExistsAsync(recipientType, recipientId, cancellationToken);
+        if (!recipientExists)
+        {
+            return new MessageQueueResult { IsSuccess = false, Message = "Recipient entity was not found or is inactive." };
+        }
+
+        var channel = string.IsNullOrWhiteSpace(request.Channel) ? "WhatsApp" : request.Channel.Trim();
+        if (!IsSupportedChannel(channel))
+        {
+            return new MessageQueueResult { IsSuccess = false, Message = "Only the approved WhatsApp channel is supported." };
+        }
+
+        var provider = string.IsNullOrWhiteSpace(request.Provider) ? "WhatsApp" : request.Provider.Trim();
+        if (!string.Equals(provider, "WhatsApp", StringComparison.OrdinalIgnoreCase))
+        {
+            return new MessageQueueResult { IsSuccess = false, Message = "Only the approved WhatsApp provider boundary is supported." };
+        }
+
+        var templateCode = request.TemplateCode.Trim();
+        var template = await _dbContext.MessageTemplates
+            .FirstOrDefaultAsync(x => x.TemplateCode == templateCode, cancellationToken);
+
+        if (template is null)
+        {
+            return new MessageQueueResult { IsSuccess = false, Message = "Message template was not found." };
+        }
+
+        if (!template.IsActive)
+        {
+            return new MessageQueueResult { IsSuccess = false, Message = "Disabled message templates cannot generate messages." };
+        }
+
+        if (!IsSupportedChannel(template.Channel))
+        {
+            return new MessageQueueResult { IsSuccess = false, Message = "Template channel is not approved for delivery." };
+        }
+
+        var renderResult = await RenderTemplateAsync(template, recipientType, recipientId, request, cancellationToken);
+        if (!renderResult.IsSuccess)
+        {
+            return new MessageQueueResult { IsSuccess = false, Message = renderResult.Message };
+        }
+
+        var requestHash = ComputeRequestHash(
+            templateCode,
+            recipientType,
+            recipientId.ToString("D"),
+            request.Payload,
+            request.CorrelationId);
+
+        var existingIdempotency = await _dbContext.IdempotencyKeys
+            .AsNoTracking()
+            .FirstOrDefaultAsync(x =>
+                x.OperationScope == "message-queue" &&
+                x.IdempotencyKeyValue == idempotencyKey,
+                cancellationToken);
+
+        if (existingIdempotency is not null)
+        {
+            if (!string.Equals(existingIdempotency.RequestHash, requestHash, StringComparison.OrdinalIgnoreCase))
+            {
+                return new MessageQueueResult { IsSuccess = false, Message = "Idempotency key was already used with a different message request." };
+            }
+
+            var replayEntry = await _dbContext.MessageOutbox
+                .AsNoTracking()
+                .FirstOrDefaultAsync(x => x.IdempotencyKey == idempotencyKey, cancellationToken);
+
+            return replayEntry is null
+                ? new MessageQueueResult { IsSuccess = false, Message = "The idempotency replay record exists but its outbox message was not found." }
+                : new MessageQueueResult
+                {
+                    IsSuccess = true,
+                    IsReplay = true,
+                    Message = "Replay ignored; the original message remains queued once.",
+                    OutboxEntry = replayEntry
+                };
+        }
+
+        var existingEntry = await _dbContext.MessageOutbox
+            .AsNoTracking()
+            .FirstOrDefaultAsync(x => x.IdempotencyKey == idempotencyKey || x.MessageKey == messageKey, cancellationToken);
+
+        if (existingEntry is not null)
         {
             return new MessageQueueResult
             {
-                IsSuccess = false,
-                Message = $"Message '{request.MessageKey.Trim()}' already exists in the outbox."
+                IsSuccess = true,
+                IsReplay = true,
+                Message = "Replay ignored; the original message remains queued once.",
+                OutboxEntry = existingEntry
             };
         }
 
@@ -117,94 +416,511 @@ public sealed class MessageOperationalService
         var entry = new MessageOutboxEntry
         {
             Id = Guid.NewGuid(),
-            MessageKey = request.MessageKey.Trim(),
-            TemplateCode = request.TemplateCode.Trim(),
-            Provider = string.IsNullOrWhiteSpace(request.Provider) ? "LocalWhatsApp" : request.Provider.Trim(),
-            RecipientType = string.IsNullOrWhiteSpace(request.RecipientType) ? "Customer" : request.RecipientType.Trim(),
-            RecipientReference = request.RecipientReference.Trim(),
+            MessageKey = messageKey,
+            IdempotencyKey = idempotencyKey,
+            TemplateCode = templateCode,
+            Provider = provider,
+            Channel = channel,
+            RecipientType = recipientType,
+            RecipientReference = recipientId.ToString("D"),
             MessageType = string.IsNullOrWhiteSpace(request.MessageType) ? "Notification" : request.MessageType.Trim(),
             Status = "Queued",
-            MessagePayload = request.Payload,
+            AttemptCount = 0,
+            MaxAttempts = _maxAttempts,
+            AvailableAt = now,
+            MessagePayload = string.IsNullOrWhiteSpace(request.Payload) ? "{}" : request.Payload,
+            RenderedContent = renderResult.RenderedContent,
+            RequestHash = requestHash,
             CreatedAt = now,
             UpdatedAt = now
         };
 
+        var idempotency = new IdempotencyKey
+        {
+            Id = Guid.NewGuid(),
+            OperationScope = "message-queue",
+            IdempotencyKeyValue = idempotencyKey,
+            Status = "Committed",
+            RequestHash = requestHash,
+            ResponsePayload = entry.Id.ToString("D"),
+            CreatedAt = now
+        };
+
         _dbContext.MessageOutbox.Add(entry);
-        await _dbContext.SaveChangesAsync();
+        _dbContext.IdempotencyKeys.Add(idempotency);
+
+        try
+        {
+            await _dbContext.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException)
+        {
+            _dbContext.ChangeTracker.Clear();
+            var replay = await _dbContext.MessageOutbox
+                .AsNoTracking()
+                .FirstOrDefaultAsync(x => x.IdempotencyKey == idempotencyKey, cancellationToken);
+            if (replay is not null)
+            {
+                return new MessageQueueResult
+                {
+                    IsSuccess = true,
+                    IsReplay = true,
+                    Message = "Concurrent replay ignored; the original message remains queued once.",
+                    OutboxEntry = replay
+                };
+            }
+
+            throw;
+        }
 
         return new MessageQueueResult
         {
             IsSuccess = true,
-            Message = "Message queued successfully for Local WhatsApp processing.",
+            Message = "Message queued successfully for approved delivery processing.",
             OutboxEntry = entry
         };
     }
 
     public async Task<List<MessageOutboxEntry>> GetPendingMessagesAsync(CancellationToken cancellationToken = default)
     {
+        var now = DateTime.UtcNow;
         return await _dbContext.MessageOutbox
             .AsNoTracking()
-            .Where(x => x.Status == "Queued")
-            .OrderBy(x => x.CreatedAt)
+            .Where(x =>
+                (x.Status == "Queued" || (x.Status == "RetryScheduled" && x.AvailableAt <= now)) &&
+                x.AvailableAt <= now)
+            .OrderBy(x => x.AvailableAt)
+            .ThenBy(x => x.CreatedAt)
             .ToListAsync(cancellationToken);
     }
 
     public async Task<List<MessageOutboxEntry>> ProcessPendingMessagesAsync(CancellationToken cancellationToken = default)
     {
-        var pending = await _dbContext.MessageOutbox
-            .Where(x => x.Status == "Queued")
-            .OrderBy(x => x.CreatedAt)
-            .ToListAsync(cancellationToken);
+        var claimed = await ClaimPendingMessagesAsync(cancellationToken);
+        var processed = new List<MessageOutboxEntry>();
 
-        foreach (var entry in pending)
+        foreach (var entry in claimed)
         {
-            var deliveryRequest = new LocalWhatsAppSendRequest
-            {
-                TemplateCode = entry.TemplateCode,
-                Provider = entry.Provider,
-                RecipientType = entry.RecipientType,
-                RecipientReference = entry.RecipientReference,
-                MessageType = entry.MessageType,
-                Payload = entry.MessagePayload,
-                CorrelationId = entry.MessageKey
-            };
+            var now = DateTime.UtcNow;
+            entry.AttemptCount += 1;
+            entry.LastAttemptAt = now;
+            entry.UpdatedAt = now;
 
-            var result = await _localWhatsAppGateway.SendAsync(deliveryRequest, cancellationToken);
+            var attemptNumber = entry.AttemptCount;
             var attempt = new MessageAttempt
             {
                 Id = Guid.NewGuid(),
                 MessageOutboxId = entry.Id,
-                Status = result.IsSuccess ? "Succeeded" : "Failed",
-                ProviderReference = result.ProviderReference,
-                ErrorMessage = result.ErrorMessage,
-                CreatedAt = DateTime.UtcNow
+                AttemptNumber = attemptNumber,
+                Status = "Started",
+                StartedAt = now,
+                CompletedAt = now,
+                CreatedAt = now
             };
 
             _dbContext.MessageAttempts.Add(attempt);
-            entry.AttemptCount += 1;
-            entry.LastAttemptAt = attempt.CreatedAt;
-            entry.UpdatedAt = attempt.CreatedAt;
+            await _dbContext.SaveChangesAsync(cancellationToken);
 
-            if (result.IsSuccess)
+            var destination = await ResolveDestinationAsync(entry, cancellationToken);
+            var transportResult = destination.IsSuccess
+                ? await _messageTransport.SendAsync(new MessageTransportRequest
+                {
+                    TemplateCode = entry.TemplateCode,
+                    Provider = entry.Provider,
+                    Channel = entry.Channel,
+                    RecipientType = entry.RecipientType,
+                    RecipientReference = entry.RecipientReference,
+                    Destination = destination.Destination,
+                    MessageType = entry.MessageType,
+                    RenderedContent = entry.RenderedContent,
+                    CorrelationId = entry.MessageKey
+                }, cancellationToken)
+                : new MessageTransportResult { IsSuccess = false, ErrorMessage = destination.Message };
+
+            var completedAt = DateTime.UtcNow;
+            attempt.CompletedAt = completedAt;
+
+            if (transportResult.IsSuccess)
             {
+                attempt.Status = "Succeeded";
+                attempt.ProviderReference = transportResult.ProviderReference;
+                attempt.ErrorMessage = null;
+
                 entry.Status = "Sent";
-                entry.SentAt = attempt.CreatedAt;
+                entry.SentAt = completedAt;
+                entry.CompletedAt = completedAt;
                 entry.FailureMessage = null;
+                entry.NextAttemptAt = null;
+                entry.ClaimToken = null;
+                entry.ClaimedAt = null;
+                entry.UpdatedAt = completedAt;
             }
             else
             {
-                entry.Status = "Failed";
-                entry.FailureMessage = result.ErrorMessage;
+                attempt.Status = "Failed";
+                attempt.ProviderReference = null;
+                attempt.ErrorMessage = SanitizeError(transportResult.ErrorMessage);
+
+                entry.FailureMessage = attempt.ErrorMessage;
+                entry.UpdatedAt = completedAt;
+
+                if (entry.AttemptCount >= entry.MaxAttempts)
+                {
+                    entry.Status = "Failed";
+                    entry.CompletedAt = completedAt;
+                    entry.NextAttemptAt = null;
+                    entry.AvailableAt = completedAt;
+                    entry.ClaimToken = null;
+                    entry.ClaimedAt = null;
+                }
+                else
+                {
+                    var retryDelaySeconds = _baseRetryDelaySeconds * (1 << Math.Min(entry.AttemptCount - 1, 8));
+                    var nextAttemptAt = completedAt.AddSeconds(retryDelaySeconds);
+                    entry.Status = "RetryScheduled";
+                    entry.NextAttemptAt = nextAttemptAt;
+                    entry.AvailableAt = nextAttemptAt;
+                    entry.CompletedAt = null;
+                    entry.ClaimToken = null;
+                    entry.ClaimedAt = null;
+                }
+            }
+
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            processed.Add(entry);
+        }
+
+        return processed;
+    }
+
+    public async Task<MessageRetryResult> RetryMessageAsync(Guid messageId, CancellationToken cancellationToken = default)
+    {
+        var entry = await _dbContext.MessageOutbox.FirstOrDefaultAsync(x => x.Id == messageId, cancellationToken);
+        if (entry is null)
+        {
+            return new MessageRetryResult { IsSuccess = false, Message = "Outbox message was not found." };
+        }
+
+        if (entry.Status == "Sent")
+        {
+            return new MessageRetryResult { IsSuccess = false, Message = "A sent message cannot be sent again by manual retry." };
+        }
+
+        if (entry.AttemptCount >= entry.MaxAttempts && entry.Status == "Failed")
+        {
+            return new MessageRetryResult { IsSuccess = false, Message = "The message is at its final failed state and cannot be retried." };
+        }
+
+        var now = DateTime.UtcNow;
+        entry.Status = "Queued";
+        entry.AvailableAt = now;
+        entry.NextAttemptAt = null;
+        entry.ClaimToken = null;
+        entry.ClaimedAt = null;
+        entry.CompletedAt = null;
+        entry.FailureMessage = null;
+        entry.UpdatedAt = now;
+
+        await _dbContext.SaveChangesAsync(cancellationToken);
+        return new MessageRetryResult { IsSuccess = true, Message = "Message queued for retry.", OutboxEntry = entry };
+    }
+
+    private async Task<List<MessageOutboxEntry>> ClaimPendingMessagesAsync(CancellationToken cancellationToken)
+    {
+        var claimed = new List<MessageOutboxEntry>();
+        var now = DateTime.UtcNow;
+
+        if (_dbContext.Database.IsRelational())
+        {
+            for (var index = 0; index < 20; index++)
+            {
+                var claimToken = Guid.NewGuid().ToString("N");
+                var affected = await _dbContext.Database.ExecuteSqlInterpolatedAsync($@"
+UPDATE TOP (1) o
+SET o.[Status] = 'Processing',
+    o.[ClaimToken] = {claimToken},
+    o.[ClaimedAt] = {now},
+    o.[UpdatedAt] = {now}
+FROM [message_outbox] AS o WITH (UPDLOCK, READPAST)
+WHERE o.[Status] IN ('Queued', 'RetryScheduled')
+  AND o.[AvailableAt] <= {now}
+  AND o.[ClaimToken] IS NULL", cancellationToken);
+
+                if (affected == 0)
+                {
+                    break;
+                }
+
+                var entry = await _dbContext.MessageOutbox
+                    .FirstOrDefaultAsync(x => x.ClaimToken == claimToken, cancellationToken);
+                if (entry is not null)
+                {
+                    claimed.Add(entry);
+                }
+            }
+
+            return claimed;
+        }
+
+        await ClaimSemaphore.WaitAsync(cancellationToken);
+        try
+        {
+            for (var index = 0; index < 20; index++)
+            {
+                var entry = await _dbContext.MessageOutbox
+                    .FirstOrDefaultAsync(x =>
+                        (x.Status == "Queued" || x.Status == "RetryScheduled") &&
+                        x.AvailableAt <= now &&
+                        x.ClaimToken == null,
+                        cancellationToken);
+
+                if (entry is null)
+                {
+                    break;
+                }
+
+                entry.Status = "Processing";
+                entry.ClaimToken = Guid.NewGuid().ToString("N");
+                entry.ClaimedAt = now;
+                entry.UpdatedAt = now;
+                await _dbContext.SaveChangesAsync(cancellationToken);
+                claimed.Add(entry);
+            }
+        }
+        finally
+        {
+            ClaimSemaphore.Release();
+        }
+
+        return claimed;
+    }
+
+    private async Task<(bool IsSuccess, string Message, string? Destination)> ResolveDestinationAsync(MessageOutboxEntry entry, CancellationToken cancellationToken)
+    {
+        if (!Guid.TryParse(entry.RecipientReference, out var recipientId))
+        {
+            return (false, "Recipient reference is invalid.", null);
+        }
+
+        string? destination = entry.RecipientType switch
+        {
+            "Customer" => (await _dbContext.Customers.AsNoTracking().FirstOrDefaultAsync(x => x.Id == recipientId, cancellationToken))?.WhatsApp,
+            "Employee" => (await _dbContext.Employees.AsNoTracking().FirstOrDefaultAsync(x => x.Id == recipientId, cancellationToken))?.WhatsApp,
+            "Supplier" => (await _dbContext.Suppliers.AsNoTracking().FirstOrDefaultAsync(x => x.Id == recipientId, cancellationToken))?.WhatsApp,
+            _ => null
+        };
+
+        if (string.IsNullOrWhiteSpace(destination))
+        {
+            return (false, "Recipient has no approved WhatsApp destination.", null);
+        }
+
+        var normalized = NormalizeDestination(destination);
+        if (normalized is null)
+        {
+            return (false, "Recipient WhatsApp destination is not in the approved normalized format.", null);
+        }
+
+        return (true, "Destination resolved.", normalized);
+    }
+
+    private async Task<bool> RecipientExistsAsync(string recipientType, Guid recipientId, CancellationToken cancellationToken)
+    {
+        return recipientType switch
+        {
+            "Customer" => await _dbContext.Customers.AsNoTracking().AnyAsync(x => x.Id == recipientId && !x.IsArchived && x.Status == "Active", cancellationToken),
+            "Employee" => await _dbContext.Employees.AsNoTracking().AnyAsync(x => x.Id == recipientId && !x.IsArchived && x.Status == "Active", cancellationToken),
+            "Supplier" => await _dbContext.Suppliers.AsNoTracking().AnyAsync(x => x.Id == recipientId && !x.IsArchived && x.Status == "Active", cancellationToken),
+            _ => false
+        };
+    }
+
+    private async Task<(bool IsSuccess, string Message, string RenderedContent)> RenderTemplateAsync(
+        MessageTemplate template,
+        string recipientType,
+        Guid recipientId,
+        EnqueueMessageRequest request,
+        CancellationToken cancellationToken)
+    {
+        var variableValidation = ValidateTemplateVariables(template.BodyTemplate);
+        if (!variableValidation.IsSuccess)
+        {
+            return (false, variableValidation.Message, string.Empty);
+        }
+
+        Dictionary<string, JsonElement> payloadVariables;
+        try
+        {
+            var deserialized = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(string.IsNullOrWhiteSpace(request.Payload) ? "{}" : request.Payload);
+            payloadVariables = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+            if (deserialized is not null)
+            {
+                foreach (var pair in deserialized)
+                {
+                    payloadVariables[pair.Key] = pair.Value;
+                }
+            }
+        }
+        catch (JsonException)
+        {
+            return (false, "Message payload must be a valid JSON object.", string.Empty);
+        }
+
+        var recipientName = await ResolveRecipientNameAsync(recipientType, recipientId, cancellationToken);
+        payloadVariables.TryAdd("templateCode", JsonSerializer.SerializeToElement(template.TemplateCode));
+        payloadVariables.TryAdd("channel", JsonSerializer.SerializeToElement(template.Channel));
+        payloadVariables.TryAdd("recipientType", JsonSerializer.SerializeToElement(recipientType));
+        payloadVariables.TryAdd("recipientReference", JsonSerializer.SerializeToElement(recipientId.ToString("D")));
+        if (!string.IsNullOrWhiteSpace(request.CorrelationId))
+        {
+            payloadVariables.TryAdd("correlationId", JsonSerializer.SerializeToElement(request.CorrelationId));
+        }
+
+        if (!string.IsNullOrWhiteSpace(recipientName))
+        {
+            payloadVariables.TryAdd("recipientName", JsonSerializer.SerializeToElement(recipientName));
+            payloadVariables.TryAdd(recipientType == "Customer" ? "customerName" : recipientType == "Employee" ? "employeeName" : "supplierName", JsonSerializer.SerializeToElement(recipientName));
+        }
+
+        var rendered = template.BodyTemplate;
+        foreach (Match match in TemplateVariableRegex.Matches(template.BodyTemplate))
+        {
+            var variableName = match.Groups[1].Value;
+            if (!AllowedTemplateVariables.Contains(variableName))
+            {
+                return (false, $"Unknown template variable '{{{{{variableName}}}}}'.", string.Empty);
+            }
+
+            if (!payloadVariables.TryGetValue(variableName, out var value) || IsJsonNullOrWhitespace(value))
+            {
+                return (false, $"Required template variable '{variableName}' was not provided.", string.Empty);
+            }
+
+            rendered = rendered.Replace(match.Value, FormatJsonValue(value), StringComparison.Ordinal);
+        }
+
+        return (true, "Template rendered successfully.", rendered);
+    }
+
+    private async Task<string?> ResolveRecipientNameAsync(string recipientType, Guid recipientId, CancellationToken cancellationToken)
+    {
+        return recipientType switch
+        {
+            "Customer" => (await _dbContext.Customers.AsNoTracking().FirstOrDefaultAsync(x => x.Id == recipientId, cancellationToken))?.Name,
+            "Employee" => (await _dbContext.Employees.AsNoTracking().FirstOrDefaultAsync(x => x.Id == recipientId, cancellationToken))?.Name,
+            "Supplier" => (await _dbContext.Suppliers.AsNoTracking().FirstOrDefaultAsync(x => x.Id == recipientId, cancellationToken))?.Name,
+            _ => null
+        };
+    }
+
+    private static MessageTemplateResult ValidateTemplateVariables(string bodyTemplate)
+    {
+        foreach (Match match in TemplateVariableRegex.Matches(bodyTemplate))
+        {
+            var variableName = match.Groups[1].Value;
+            if (!AllowedTemplateVariables.Contains(variableName))
+            {
+                return new MessageTemplateResult
+                {
+                    IsSuccess = false,
+                    Message = $"Unknown template variable '{{{{{variableName}}}}}'."
+                };
             }
         }
 
-        if (pending.Count > 0)
+        return new MessageTemplateResult { IsSuccess = true, Message = "Template variables are approved." };
+    }
+
+    private static string? NormalizeDestination(string destination)
+    {
+        var normalized = destination.Trim();
+        if (normalized.StartsWith("+", StringComparison.Ordinal))
         {
-            await _dbContext.SaveChangesAsync(cancellationToken);
+            normalized = normalized[1..];
         }
 
-        return pending;
+        if (normalized.Length is < 7 or > 15 || !normalized.All(char.IsDigit))
+        {
+            return null;
+        }
+
+        return $"+{normalized}";
     }
+
+    private static string NormalizeRecipientType(string recipientType)
+    {
+        return recipientType?.Trim().ToLowerInvariant() switch
+        {
+            "customer" => "Customer",
+            "employee" => "Employee",
+            "supplier" => "Supplier",
+            _ => null!
+        };
+    }
+
+    private static bool IsSupportedChannel(string channel)
+    {
+        return string.Equals(channel?.Trim(), "WhatsApp", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsJsonNullOrWhitespace(JsonElement value)
+    {
+        return value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined ||
+            (value.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(value.GetString()));
+    }
+
+    private static string FormatJsonValue(JsonElement value)
+    {
+        return value.ValueKind switch
+        {
+            JsonValueKind.String => value.GetString() ?? string.Empty,
+            JsonValueKind.Number => value.GetRawText(),
+            JsonValueKind.True => "true",
+            JsonValueKind.False => "false",
+            _ => string.Empty
+        };
+    }
+
+    private static string ComputeRequestHash(string templateCode, string recipientType, string recipientReference, string? payload, string? correlationId)
+    {
+        var canonical = string.Join("\n",
+            templateCode.Trim(),
+            recipientType.Trim(),
+            recipientReference.Trim(),
+            payload?.Trim() ?? "{}",
+            correlationId?.Trim() ?? string.Empty);
+        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(canonical));
+        return Convert.ToHexString(bytes);
+    }
+
+    private static string SanitizeError(string? errorMessage)
+    {
+        if (string.IsNullOrWhiteSpace(errorMessage))
+        {
+            return "Delivery provider returned an unspecified failure.";
+        }
+
+        var safe = errorMessage
+            .Replace('\r', ' ')
+            .Replace('\n', ' ')
+            .Trim();
+
+        return safe.Length <= 1024 ? safe : safe[..1024];
+    }
+}
+
+public sealed record CustomerStatementSummary
+{
+    public Guid CustomerId { get; init; }
+    public int Year { get; init; }
+    public int Month { get; init; }
+    public decimal? MonthlyRate { get; init; }
+    public string Currency { get; init; } = "SAR";
+    public decimal TotalDebits { get; init; }
+    public decimal TotalCredits { get; init; }
+    public decimal? DerivedBalance { get; init; }
+    public int EntryCount { get; init; }
+    public bool HasFinancialLedger { get; init; }
 }
 
 public sealed record StatementSummary
@@ -227,6 +943,56 @@ public sealed class StatementOperationalService
     public StatementOperationalService(YasinWorkshopDbContext dbContext)
     {
         _dbContext = dbContext;
+    }
+
+    public async Task<CustomerStatementSummary?> GetCustomerStatementAsync(Guid customerId, int year, int month)
+    {
+        if (year < 1900 || month is < 1 or > 12)
+        {
+            return null;
+        }
+
+        var customer = await _dbContext.Customers
+            .AsNoTracking()
+            .FirstOrDefaultAsync(x => x.Id == customerId && !x.IsArchived);
+        if (customer is null)
+        {
+            return null;
+        }
+
+        var monthlyPrice = await _dbContext.CustomerMonthlyPrices
+            .AsNoTracking()
+            .FirstOrDefaultAsync(x => x.CustomerId == customerId && x.Year == year && x.Month == month);
+
+        var postings = await _dbContext.FinancialPostings
+            .AsNoTracking()
+            .Where(x => x.SourceType == "Customer" &&
+                x.SourceReference == customerId.ToString("D") &&
+                x.Year == year &&
+                x.Month == month &&
+                x.Status == "Posted")
+            .ToListAsync();
+
+        var totalDebits = postings
+            .Where(x => x.Direction.Equals("Debit", StringComparison.OrdinalIgnoreCase))
+            .Sum(x => x.Amount);
+        var totalCredits = postings
+            .Where(x => x.Direction.Equals("Credit", StringComparison.OrdinalIgnoreCase))
+            .Sum(x => x.Amount);
+
+        return new CustomerStatementSummary
+        {
+            CustomerId = customerId,
+            Year = year,
+            Month = month,
+            MonthlyRate = monthlyPrice?.MonthlyRate,
+            Currency = monthlyPrice?.Currency ?? "SAR",
+            TotalDebits = totalDebits,
+            TotalCredits = totalCredits,
+            DerivedBalance = postings.Count == 0 ? null : totalDebits - totalCredits,
+            EntryCount = postings.Count,
+            HasFinancialLedger = postings.Count > 0
+        };
     }
 
     public async Task<StatementSummary?> GetStatementSummaryAsync(string sourceType, string sourceReference, int year, int month)

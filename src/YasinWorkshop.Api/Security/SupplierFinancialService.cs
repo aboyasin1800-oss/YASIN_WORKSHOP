@@ -120,6 +120,8 @@ public sealed record SupplierStatementSummary
     public IReadOnlyList<SupplierStatementInvoice> Invoices { get; init; } = Array.Empty<SupplierStatementInvoice>();
     public IReadOnlyList<SupplierStatementPayment> Payments { get; init; } = Array.Empty<SupplierStatementPayment>();
     public IReadOnlyList<SupplierStatementAllocation> Allocations { get; init; } = Array.Empty<SupplierStatementAllocation>();
+    public DateTime? FromOperationDate { get; init; }
+    public DateTime? ToOperationDate { get; init; }
 }
 
 public sealed class SupplierFinancialService
@@ -476,6 +478,16 @@ public sealed class SupplierFinancialService
 
     public async Task<SupplierStatementSummary?> GetSupplierStatementAsync(Guid supplierId)
     {
+        return await GetSupplierStatementAsync(supplierId, null, null);
+    }
+
+    public async Task<SupplierStatementSummary?> GetSupplierStatementAsync(Guid supplierId, DateTime? fromOperationDate, DateTime? toOperationDate)
+    {
+        if (fromOperationDate.HasValue && toOperationDate.HasValue && fromOperationDate.Value > toOperationDate.Value)
+        {
+            return null;
+        }
+
         var supplier = await _dbContext.Suppliers
             .AsNoTracking()
             .FirstOrDefaultAsync(x => x.Id == supplierId);
@@ -484,15 +496,25 @@ public sealed class SupplierFinancialService
             return null;
         }
 
-        var invoices = await _dbContext.SupplierInvoices
+        var allInvoices = await _dbContext.SupplierInvoices
             .AsNoTracking()
             .Where(x => x.SupplierId == supplierId)
             .ToListAsync();
 
-        var payments = await _dbContext.SupplierPayments
+        var allPayments = await _dbContext.SupplierPayments
             .AsNoTracking()
             .Where(x => x.SupplierId == supplierId)
             .ToListAsync();
+
+        var invoices = allInvoices
+            .Where(x => !fromOperationDate.HasValue || x.OperationDate >= fromOperationDate.Value)
+            .Where(x => !toOperationDate.HasValue || x.OperationDate <= toOperationDate.Value)
+            .ToList();
+
+        var payments = allPayments
+            .Where(x => !fromOperationDate.HasValue || x.OperationDate >= fromOperationDate.Value)
+            .Where(x => !toOperationDate.HasValue || x.OperationDate <= toOperationDate.Value)
+            .ToList();
 
         var allocations = await _dbContext.SupplierPaymentAllocations
             .AsNoTracking()
@@ -510,8 +532,18 @@ public sealed class SupplierFinancialService
 
         var totalAllocated = RoundMoney(allocations.Sum(x => (decimal?)x.Amount) ?? 0m);
         var derivedBalance = RoundMoney(totalInvoiced - totalPayments);
-        var outstandingBalance = RoundMoney(derivedBalance > 0m ? derivedBalance : 0m);
-        var supplierCredit = RoundMoney(derivedBalance < 0m ? -derivedBalance : 0m);
+
+        var outstandingSourceInvoices = allInvoices
+            .Where(x => x.Status == "Posted")
+            .Where(x => !toOperationDate.HasValue || x.OperationDate <= toOperationDate.Value)
+            .Sum(x => (decimal?)x.TotalAmount) ?? 0m;
+        var outstandingSourcePayments = allPayments
+            .Where(x => x.Status == "Posted")
+            .Where(x => !toOperationDate.HasValue || x.OperationDate <= toOperationDate.Value)
+            .Sum(x => (decimal?)x.Amount) ?? 0m;
+        var outstandingDerivedBalance = RoundMoney(outstandingSourceInvoices - outstandingSourcePayments);
+        var outstandingBalance = RoundMoney(outstandingDerivedBalance > 0m ? outstandingDerivedBalance : 0m);
+        var supplierCredit = RoundMoney(outstandingDerivedBalance < 0m ? -outstandingDerivedBalance : 0m);
 
         var movementLines = new List<SupplierStatementLine>();
         foreach (var invoice in invoices)
@@ -602,6 +634,8 @@ public sealed class SupplierFinancialService
             OutstandingBalance = outstandingBalance,
             SupplierCredit = supplierCredit,
             DerivedBalance = derivedBalance,
+            FromOperationDate = fromOperationDate,
+            ToOperationDate = toOperationDate,
             Lines = orderedLines,
             Invoices = invoices.Select(x => new SupplierStatementInvoice
             {

@@ -7,77 +7,221 @@ namespace YasinWorkshop.Tests;
 public sealed class MessagingOperationalFoundationTests
 {
     [Fact]
-    public async Task QueueMessage_StoresOutboxEntryAndRejectsDuplicateMessageKey()
+    public async Task QueueMessage_StoresOutboxOnceAndReplayUsesSameIdempotency()
     {
         var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString())
             .Options;
 
         await using var dbContext = new YasinWorkshopDbContext(options);
-        var gateway = new FakeLocalWhatsAppGateway();
-        var service = new MessageOperationalService(dbContext, gateway);
-
-        var queued = await service.QueueMessageAsync(new EnqueueMessageRequest
+        var customerId = Guid.NewGuid();
+        dbContext.Customers.Add(new Customer
         {
-            MessageKey = "customer-1001-reminder-1",
-            TemplateCode = "customer_reminder",
-            Provider = "LocalWhatsApp",
-            RecipientType = "Customer",
-            RecipientReference = "customer-1001",
-            MessageType = "Reminder",
-            Payload = "{{\"customerName\":\"Al Noor Textile\"}}"
+            Id = customerId,
+            Name = "Al Noor Textile",
+            WhatsApp = "0501111111",
+            Status = "Active",
+            IsArchived = false,
+            CreatedAt = DateTime.UtcNow
         });
+        dbContext.MessageTemplates.Add(new MessageTemplate
+        {
+            Id = Guid.NewGuid(),
+            TemplateCode = "customer_statement",
+            TemplateName = "Customer Statement",
+            Channel = "WhatsApp",
+            BodyTemplate = "Statement for {{customerName}}: {{derivedBalance}} {{currency}}",
+            IsActive = true,
+            CreatedAt = DateTime.UtcNow
+        });
+        await dbContext.SaveChangesAsync();
+
+        var transport = new FakeMessageTransport();
+        var service = new MessageOperationalService(dbContext, transport);
+        var request = new EnqueueMessageRequest
+        {
+            IdempotencyKey = "customer-statement-1001",
+            MessageKey = "customer-statement-1001",
+            TemplateCode = "customer_statement",
+            Provider = "WhatsApp",
+            Channel = "WhatsApp",
+            RecipientType = "Customer",
+            RecipientReference = customerId.ToString("D"),
+            MessageType = "Statement",
+            Payload = "{\"customerName\":\"Al Noor Textile\",\"derivedBalance\":1250,\"currency\":\"SAR\"}",
+            CorrelationId = "statement-customer-1001"
+        };
+
+        var queued = await service.QueueMessageAsync(request);
+        var replay = await service.QueueMessageAsync(request);
 
         Assert.True(queued.IsSuccess);
-        Assert.NotNull(queued.OutboxEntry);
+        Assert.True(replay.IsSuccess);
+        Assert.True(replay.IsReplay);
         Assert.Equal("Queued", queued.OutboxEntry!.Status);
-
-        var duplicate = await service.QueueMessageAsync(new EnqueueMessageRequest
-        {
-            MessageKey = "customer-1001-reminder-1",
-            TemplateCode = "customer_reminder",
-            Provider = "LocalWhatsApp",
-            RecipientType = "Customer",
-            RecipientReference = "customer-1001",
-            MessageType = "Reminder",
-            Payload = "{{\"customerName\":\"Al Noor Textile\"}}"
-        });
-
-        Assert.False(duplicate.IsSuccess);
-        Assert.Contains("already exists", duplicate.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, await dbContext.MessageOutbox.CountAsync());
+        Assert.Equal(1, await dbContext.IdempotencyKeys.CountAsync(x => x.OperationScope == "message-queue"));
     }
 
     [Fact]
-    public async Task ProcessPendingMessages_UsesGatewayAndTracksFailuresWithoutCancellingBusinessOperation()
+    public async Task DisabledTemplateAndUnknownVariableCannotGenerateMessages()
     {
         var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString())
             .Options;
 
         await using var dbContext = new YasinWorkshopDbContext(options);
-        var gateway = new FakeLocalWhatsAppGateway { ShouldFail = true };
-        var service = new MessageOperationalService(dbContext, gateway);
+        var customerId = Guid.NewGuid();
+        dbContext.Customers.Add(new Customer
+        {
+            Id = customerId,
+            Name = "Al Noor Textile",
+            WhatsApp = "0501111111",
+            Status = "Active",
+            IsArchived = false,
+            CreatedAt = DateTime.UtcNow
+        });
+        dbContext.MessageTemplates.Add(new MessageTemplate
+        {
+            Id = Guid.NewGuid(),
+            TemplateCode = "disabled_template",
+            TemplateName = "Disabled",
+            Channel = "WhatsApp",
+            BodyTemplate = "Disabled {{customerName}}",
+            IsActive = false,
+            CreatedAt = DateTime.UtcNow
+        });
+        await dbContext.SaveChangesAsync();
 
+        var service = new MessageOperationalService(dbContext, new FakeMessageTransport());
+        var disabled = await service.QueueMessageAsync(new EnqueueMessageRequest
+        {
+            IdempotencyKey = "disabled-1",
+            TemplateCode = "disabled_template",
+            RecipientType = "Customer",
+            RecipientReference = customerId.ToString("D"),
+            Payload = "{\"customerName\":\"Al Noor Textile\"}"
+        });
+
+        Assert.False(disabled.IsSuccess);
+        Assert.Contains("Disabled", disabled.Message, StringComparison.OrdinalIgnoreCase);
+
+        var unknownTemplate = await service.CreateTemplateAsync(new CreateMessageTemplateRequest
+        {
+            TemplateCode = "unknown_template",
+            TemplateName = "Unknown",
+            Channel = "WhatsApp",
+            BodyTemplate = "{{secretValue}}"
+        });
+
+        Assert.False(unknownTemplate.IsSuccess);
+        Assert.Contains("Unknown", unknownTemplate.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task ProviderFailureKeepsBusinessRecordAndRetriesToFinalFailedState()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        var customerId = Guid.NewGuid();
+        dbContext.Customers.Add(new Customer
+        {
+            Id = customerId,
+            Name = "Al Noor Textile",
+            WhatsApp = "0501111111",
+            Status = "Active",
+            IsArchived = false,
+            CreatedAt = DateTime.UtcNow
+        });
+        dbContext.MessageTemplates.Add(new MessageTemplate
+        {
+            Id = Guid.NewGuid(),
+            TemplateCode = "customer_statement",
+            TemplateName = "Customer Statement",
+            Channel = "WhatsApp",
+            BodyTemplate = "Statement for {{customerName}}",
+            IsActive = true,
+            CreatedAt = DateTime.UtcNow
+        });
+        await dbContext.SaveChangesAsync();
+
+        var service = new MessageOperationalService(dbContext, new FakeMessageTransport { ShouldFail = true });
         var queued = await service.QueueMessageAsync(new EnqueueMessageRequest
         {
-            MessageKey = "supplier-2001-alert",
-            TemplateCode = "supplier_alert",
-            Provider = "LocalWhatsApp",
-            RecipientType = "Supplier",
-            RecipientReference = "supplier-2001",
-            MessageType = "Alert",
-            Payload = "{{\"supplierName\":\"Al Hamad Trading\"}}"
+            IdempotencyKey = "provider-failure-1",
+            TemplateCode = "customer_statement",
+            RecipientType = "Customer",
+            RecipientReference = customerId.ToString("D"),
+            Payload = "{\"customerName\":\"Al Noor Textile\"}"
         });
 
         Assert.True(queued.IsSuccess);
+        var entry = await dbContext.MessageOutbox.FirstAsync(x => x.Id == queued.OutboxEntry!.Id);
+        entry.MaxAttempts = 1;
+        await dbContext.SaveChangesAsync();
 
         var processed = await service.ProcessPendingMessagesAsync();
 
         Assert.True(processed.Any());
-        var entry = await dbContext.MessageOutbox.FirstAsync(x => x.MessageKey == "supplier-2001-alert");
         Assert.Equal("Failed", entry.Status);
         Assert.Equal(1, entry.AttemptCount);
-        Assert.NotNull(entry.LastAttemptAt);
+        Assert.Equal(1, await dbContext.MessageAttempts.CountAsync(x => x.MessageOutboxId == entry.Id));
+        Assert.True(await dbContext.Customers.AnyAsync(x => x.Id == customerId));
+
+        var manualRetry = await service.RetryMessageAsync(entry.Id);
+        Assert.False(manualRetry.IsSuccess);
+    }
+
+    [Fact]
+    public async Task ConcurrentProcessClaimsPreventDoubleDelivery()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        var customerId = Guid.NewGuid();
+        dbContext.Customers.Add(new Customer
+        {
+            Id = customerId,
+            Name = "Al Noor Textile",
+            WhatsApp = "0501111111",
+            Status = "Active",
+            IsArchived = false,
+            CreatedAt = DateTime.UtcNow
+        });
+        dbContext.MessageTemplates.Add(new MessageTemplate
+        {
+            Id = Guid.NewGuid(),
+            TemplateCode = "customer_statement",
+            TemplateName = "Customer Statement",
+            Channel = "WhatsApp",
+            BodyTemplate = "Statement for {{customerName}}",
+            IsActive = true,
+            CreatedAt = DateTime.UtcNow
+        });
+        await dbContext.SaveChangesAsync();
+
+        var transport = new FakeMessageTransport();
+        var service = new MessageOperationalService(dbContext, transport);
+        var queued = await service.QueueMessageAsync(new EnqueueMessageRequest
+        {
+            IdempotencyKey = "concurrent-1",
+            TemplateCode = "customer_statement",
+            RecipientType = "Customer",
+            RecipientReference = customerId.ToString("D"),
+            Payload = "{\"customerName\":\"Al Noor Textile\"}"
+        });
+
+        var first = await service.ProcessPendingMessagesAsync();
+        var second = await service.ProcessPendingMessagesAsync();
+
+        Assert.Single(first);
+        Assert.Empty(second);
+        Assert.Equal(1, await dbContext.MessageAttempts.CountAsync(x => x.MessageOutboxId == queued.OutboxEntry!.Id));
     }
 
     [Fact]
@@ -131,25 +275,25 @@ public sealed class MessagingOperationalFoundationTests
         Assert.Equal(2000m, summary.NetAmount);
     }
 
-    private sealed class FakeLocalWhatsAppGateway : ILocalWhatsAppGateway
+    private sealed class FakeMessageTransport : IMessageTransport
     {
         public bool ShouldFail { get; set; }
 
-        public Task<LocalWhatsAppSendResult> SendAsync(LocalWhatsAppSendRequest request, CancellationToken cancellationToken = default)
+        public Task<MessageTransportResult> SendAsync(MessageTransportRequest request, CancellationToken cancellationToken = default)
         {
             if (ShouldFail)
             {
-                return Task.FromResult(new LocalWhatsAppSendResult
+                return Task.FromResult(new MessageTransportResult
                 {
                     IsSuccess = false,
-                    ErrorMessage = "Local gateway unavailable."
+                    ErrorMessage = "Transport unavailable."
                 });
             }
 
-            return Task.FromResult(new LocalWhatsAppSendResult
+            return Task.FromResult(new MessageTransportResult
             {
                 IsSuccess = true,
-                ProviderReference = "wa-local-123"
+                ProviderReference = "wa-test-123"
             });
         }
     }

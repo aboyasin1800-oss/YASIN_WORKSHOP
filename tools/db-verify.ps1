@@ -25,9 +25,8 @@ try {
     $out = ($result | Out-String)
     Write-Host $out
     Write-Host 'DB_VERIFY: PASS'
-    exit 0
 }
 catch {
     Write-Host ('DB_VERIFY: FAIL - {0}' -f $_.Exception.Message)
-    exit 1
+    throw 'DB verification failed.'
 }

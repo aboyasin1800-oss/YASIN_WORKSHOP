@@ -539,7 +539,7 @@ public static class SupplierOperationalEndpoints
             });
         });
 
-        app.MapGet("/api/suppliers/{supplierId:guid}/statement", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid supplierId, CancellationToken cancellationToken) =>
+        app.MapGet("/api/suppliers/{supplierId:guid}/statement", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid supplierId, [FromQuery] DateTime? from, [FromQuery] DateTime? to, CancellationToken cancellationToken) =>
         {
             var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "supplier_invoices.read", cancellationToken);
             if (!auth.IsAuthorized)
@@ -548,7 +548,7 @@ public static class SupplierOperationalEndpoints
             }
 
             var service = new SupplierFinancialService(dbContext);
-            var statement = await service.GetSupplierStatementAsync(supplierId);
+            var statement = await service.GetSupplierStatementAsync(supplierId, from, to);
             if (statement is null)
             {
                 return Results.NotFound();

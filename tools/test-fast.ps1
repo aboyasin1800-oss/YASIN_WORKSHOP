@@ -38,4 +38,3 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Write-Host 'Focused tests passed.'
-exit 0

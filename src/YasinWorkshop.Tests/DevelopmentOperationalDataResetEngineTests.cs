@@ -65,6 +65,9 @@ public sealed class DevelopmentOperationalDataResetEngineTests
         Assert.Contains(preview.Tables, x => x.TableName == "supplier_invoice_lines" && x.IsResettable);
         Assert.Contains(preview.Tables, x => x.TableName == "supplier_payments" && x.IsResettable);
         Assert.Contains(preview.Tables, x => x.TableName == "supplier_payment_allocations" && x.IsResettable);
+        Assert.Contains(preview.Tables, x => x.TableName == "message_outbox" && x.IsResettable);
+        Assert.Contains(preview.Tables, x => x.TableName == "message_attempts" && x.IsResettable);
+        Assert.Contains(preview.Tables, x => x.TableName == "message_templates" && !x.IsResettable);
         Assert.Contains(preview.Tables, x => x.TableName == "role_permissions" && !x.IsResettable);
         Assert.Contains(preview.Tables, x => x.TableName == "user_roles" && !x.IsResettable);
     }

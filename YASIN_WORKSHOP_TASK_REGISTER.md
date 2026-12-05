@@ -675,3 +675,16 @@ BLOCKED_REASON=Backlog intentionally deferred.
 UNBLOCK_REQUIREMENT=Owner authorization for future scope.
 LAST_UPDATED=2026-11-03
 NOTES=Future features remain outside the active implementation scope.
+
+TASK_ID=TASK-10-MESSAGING-STATEMENTS
+ROADMAP_REF=PHASE 28-34
+TITLE=Messaging, statements, templates, outbox, retry, and WhatsApp-ready operational foundation
+STATUS=CLOSED
+DEPENDENCIES=TASK-023, TASK-024, TASK-025, Employee Operational and Financial Foundation
+OWNER_DECISION_REQUIRED=No
+ACCEPTANCE_CRITERIA=Employee and supplier statements are verified; customer statement scope is limited to supported monthly price and existing posted financial postings; template activation and safe variables are enforced; outbox, attempts, retry, idempotency, concurrency claims, authorization, audit, reset manifest, clean rebuild, and a non-external WhatsApp-ready transport boundary are verified.
+VERIFICATION_EVIDENCE=Migration 20261205000000_AddMessagingStatementsOperationalFoundation applied to YASIN_WORKSHOP_ES_VALIDATION; clean candidate YASIN_WORKSHOP_TASK10_CANDIDATE_20261205_001 reached migration history 9/9; DB verify PASS with 0 orphans; full xUnit suite passed 55/55; live proof passed on port 5200 for employee, supplier, and customer statement reads, template read/create/update and unknown/disabled rejection, queue and replay, provider-failure retry attempts, unauthorized rejection, audit, and reset preview.
+BLOCKED_REASON=No blocking issue in Task 10 scope. Live external WhatsApp remains intentionally not executed and no owner credentials or provider authorization were added.
+UNBLOCK_REQUIREMENT=None.
+LAST_UPDATED=2026-12-05
+NOTES=GOLDEN_DATABASE_MODIFIED=NO. LUMAR_TOUCHED=NO. FLUTTER_MODIFIED=NO. Database impact is limited to YASIN_WORKSHOP_ES_VALIDATION and the temporary clean-rebuild candidate. Golden baseline promotion is required only after owner authorization, and remains not allowed in this task.

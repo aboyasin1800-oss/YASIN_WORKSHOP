@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using YasinWorkshop.Api.Data;
 using YasinWorkshop.Api.Security;
@@ -196,6 +197,24 @@ public static class CustomerOperationalEndpoints
                 result.Price.IsCurrent,
                 result.Message
             });
+        });
+
+        app.MapGet("/api/customers/{id:guid}/statement", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid id, [FromQuery] int year, [FromQuery] int month, CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "customers.read", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            var service = new StatementOperationalService(dbContext);
+            var summary = await service.GetCustomerStatementAsync(id, year, month);
+            if (summary is null)
+            {
+                return Results.NotFound();
+            }
+
+            return Results.Ok(summary);
         });
 
         app.MapGet("/api/customers/{id:guid}/monthly-prices", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid id, CancellationToken cancellationToken) =>

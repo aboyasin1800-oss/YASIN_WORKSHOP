@@ -30,8 +30,7 @@ foreach ($route in $routes) {
 
 if ($failures -gt 0) {
     Write-Host 'Smoke result: FAIL'
-    exit 1
+    throw 'One or more smoke checks failed.'
 }
 
 Write-Host 'Smoke result: PASS'
-exit 0

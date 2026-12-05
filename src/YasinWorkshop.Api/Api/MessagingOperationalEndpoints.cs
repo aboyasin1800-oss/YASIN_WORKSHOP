@@ -1,4 +1,6 @@
+using System.Text.Json;
 using Microsoft.AspNetCore.Http;
+using Microsoft.EntityFrameworkCore;
 using YasinWorkshop.Api.Data;
 using YasinWorkshop.Api.Security;
 
@@ -8,34 +10,78 @@ public static class MessagingOperationalEndpoints
 {
     public static WebApplication MapMessagingOperationalEndpoints(this WebApplication app)
     {
-        app.MapPost("/api/messages/outbox/queue", async (YasinWorkshopDbContext dbContext, ILocalWhatsAppGateway localWhatsAppGateway, EnqueueMessageRequest request, CancellationToken cancellationToken) =>
+        app.MapPost("/api/messages/outbox/queue", async (
+            HttpContext httpContext,
+            YasinWorkshopDbContext dbContext,
+            UserSecurityService userSecurityService,
+            MessageOperationalService service,
+            EnqueueMessageRequest request,
+            CancellationToken cancellationToken) =>
         {
-            var service = new MessageOperationalService(dbContext, localWhatsAppGateway);
-            var result = await service.QueueMessageAsync(request);
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "messages.queue", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
 
+            var headerKey = httpContext.Request.Headers["Idempotency-Key"].FirstOrDefault();
+            var queueRequest = request with
+            {
+                IdempotencyKey = string.IsNullOrWhiteSpace(request.IdempotencyKey)
+                    ? headerKey?.Trim() ?? string.Empty
+                    : request.IdempotencyKey.Trim()
+            };
+
+            var result = await service.QueueMessageAsync(queueRequest, cancellationToken);
             if (!result.IsSuccess)
             {
                 return Results.BadRequest(new { result.Message });
+            }
+
+            if (!result.IsReplay)
+            {
+                await userSecurityService.WriteAuditAsync(new WriteAuditRequest
+                {
+                    EntityName = "MessageOutbox",
+                    EntityId = result.OutboxEntry!.Id.ToString("D"),
+                    Action = "Queued",
+                    ActorUserName = auth.UserName,
+                    CorrelationId = request.CorrelationId,
+                    AfterJson = $"{{\"templateCode\":\"{result.OutboxEntry.TemplateCode}\",\"recipientType\":\"{result.OutboxEntry.RecipientType}\",\"recipientReference\":\"{result.OutboxEntry.RecipientReference}\",\"status\":\"Queued\"}}"
+                });
             }
 
             return Results.Ok(new
             {
                 result.OutboxEntry!.Id,
                 result.OutboxEntry.MessageKey,
+                result.OutboxEntry.IdempotencyKey,
                 result.OutboxEntry.TemplateCode,
                 result.OutboxEntry.Provider,
+                result.OutboxEntry.Channel,
                 result.OutboxEntry.RecipientType,
                 result.OutboxEntry.RecipientReference,
                 result.OutboxEntry.MessageType,
                 result.OutboxEntry.Status,
+                result.IsReplay,
                 result.Message,
                 result.OutboxEntry.CreatedAt
             });
         });
 
-        app.MapGet("/api/messages/outbox/pending", async (YasinWorkshopDbContext dbContext, ILocalWhatsAppGateway localWhatsAppGateway, CancellationToken cancellationToken) =>
+        app.MapGet("/api/messages/outbox/pending", async (
+            HttpContext httpContext,
+            YasinWorkshopDbContext dbContext,
+            UserSecurityService userSecurityService,
+            MessageOperationalService service,
+            CancellationToken cancellationToken) =>
         {
-            var service = new MessageOperationalService(dbContext, localWhatsAppGateway);
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "messages.read", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
             var entries = await service.GetPendingMessagesAsync(cancellationToken);
             return Results.Ok(entries.Select(x => new
             {
@@ -43,19 +89,33 @@ public static class MessagingOperationalEndpoints
                 x.MessageKey,
                 x.TemplateCode,
                 x.Provider,
+                x.Channel,
                 x.RecipientType,
                 x.RecipientReference,
                 x.MessageType,
                 x.Status,
                 x.AttemptCount,
+                x.MaxAttempts,
+                x.AvailableAt,
+                x.NextAttemptAt,
                 x.LastAttemptAt,
                 x.CreatedAt
             }));
         });
 
-        app.MapPost("/api/messages/outbox/process", async (YasinWorkshopDbContext dbContext, ILocalWhatsAppGateway localWhatsAppGateway, CancellationToken cancellationToken) =>
+        app.MapPost("/api/messages/outbox/process", async (
+            HttpContext httpContext,
+            YasinWorkshopDbContext dbContext,
+            UserSecurityService userSecurityService,
+            MessageOperationalService service,
+            CancellationToken cancellationToken) =>
         {
-            var service = new MessageOperationalService(dbContext, localWhatsAppGateway);
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "messages.retry", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
             var processed = await service.ProcessPendingMessagesAsync(cancellationToken);
             return Results.Ok(processed.Select(x => new
             {
@@ -65,15 +125,343 @@ public static class MessagingOperationalEndpoints
                 x.Provider,
                 x.Status,
                 x.AttemptCount,
+                x.MaxAttempts,
+                x.AvailableAt,
                 x.LastAttemptAt,
                 x.FailureMessage,
                 x.SentAt
             }));
         });
 
-        app.MapGet("/api/messages/statements/{sourceType}/{sourceReference}", async (YasinWorkshopDbContext dbContext, string sourceType, string sourceReference, int year, int month, CancellationToken cancellationToken) =>
+        app.MapPost("/api/messages/outbox/{messageId:guid}/retry", async (
+            HttpContext httpContext,
+            YasinWorkshopDbContext dbContext,
+            UserSecurityService userSecurityService,
+            MessageOperationalService service,
+            Guid messageId,
+            CancellationToken cancellationToken) =>
         {
-            var service = new StatementOperationalService(dbContext);
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "messages.retry", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            var result = await service.RetryMessageAsync(messageId, cancellationToken);
+            if (!result.IsSuccess)
+            {
+                return Results.BadRequest(new { result.Message });
+            }
+
+            await userSecurityService.WriteAuditAsync(new WriteAuditRequest
+            {
+                EntityName = "MessageOutbox",
+                EntityId = messageId.ToString("D"),
+                Action = "ManualRetry",
+                ActorUserName = auth.UserName,
+                Reason = "Operator requested manual retry"
+            });
+
+            return Results.Ok(new
+            {
+                result.OutboxEntry!.Id,
+                result.OutboxEntry.Status,
+                result.OutboxEntry.AttemptCount,
+                result.OutboxEntry.MaxAttempts,
+                result.OutboxEntry.AvailableAt,
+                result.Message
+            });
+        });
+
+        app.MapGet("/api/messages/templates", async (
+            HttpContext httpContext,
+            YasinWorkshopDbContext dbContext,
+            UserSecurityService userSecurityService,
+            MessageOperationalService service,
+            CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "templates.read", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            return Results.Ok(await service.GetTemplatesAsync(cancellationToken));
+        });
+
+        app.MapGet("/api/messages/templates/{templateId:guid}", async (
+            HttpContext httpContext,
+            YasinWorkshopDbContext dbContext,
+            UserSecurityService userSecurityService,
+            MessageOperationalService service,
+            Guid templateId,
+            CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "templates.read", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            var template = await service.GetTemplateAsync(templateId, cancellationToken);
+            return template is null ? Results.NotFound() : Results.Ok(template);
+        });
+
+        app.MapPost("/api/messages/templates", async (
+            HttpContext httpContext,
+            YasinWorkshopDbContext dbContext,
+            UserSecurityService userSecurityService,
+            MessageOperationalService service,
+            CreateMessageTemplateRequest request,
+            CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "templates.update", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            var result = await service.CreateTemplateAsync(request, cancellationToken);
+            if (!result.IsSuccess)
+            {
+                return Results.BadRequest(new { result.Message });
+            }
+
+            await userSecurityService.WriteAuditAsync(new WriteAuditRequest
+            {
+                EntityName = "MessageTemplate",
+                EntityId = result.Template!.Id.ToString("D"),
+                Action = "Created",
+                ActorUserName = auth.UserName,
+                AfterJson = $"{{\"templateCode\":\"{result.Template.TemplateCode}\",\"isActive\":{result.Template.IsActive.ToString().ToLowerInvariant()},\"channel\":\"{result.Template.Channel}\"}}"
+            });
+
+            return Results.Ok(result.Template);
+        });
+
+        app.MapPatch("/api/messages/templates/{templateId:guid}", async (
+            HttpContext httpContext,
+            YasinWorkshopDbContext dbContext,
+            UserSecurityService userSecurityService,
+            MessageOperationalService service,
+            Guid templateId,
+            UpdateMessageTemplateRequest request,
+            CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "templates.update", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            var existing = await service.GetTemplateAsync(templateId, cancellationToken);
+            if (existing is null)
+            {
+                return Results.NotFound();
+            }
+
+            var result = await service.UpdateTemplateAsync(templateId, request, cancellationToken);
+            if (!result.IsSuccess)
+            {
+                return Results.BadRequest(new { result.Message });
+            }
+
+            await userSecurityService.WriteAuditAsync(new WriteAuditRequest
+            {
+                EntityName = "MessageTemplate",
+                EntityId = templateId.ToString("D"),
+                Action = "Updated",
+                ActorUserName = auth.UserName,
+                BeforeJson = $"{{\"isActive\":{existing.IsActive.ToString().ToLowerInvariant()},\"channel\":\"{existing.Channel}\"}}",
+                AfterJson = $"{{\"isActive\":{result.Template!.IsActive.ToString().ToLowerInvariant()},\"channel\":\"{result.Template.Channel}\"}}"
+            });
+
+            return Results.Ok(result.Template);
+        });
+
+        app.MapPost("/api/messages/statements/{sourceType}/{sourceReference}/queue", async (
+            HttpContext httpContext,
+            YasinWorkshopDbContext dbContext,
+            UserSecurityService userSecurityService,
+            MessageOperationalService messageService,
+            string sourceType,
+            string sourceReference,
+            StatementMessageQueueRequest request,
+            CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "messages.queue", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            var normalizedType = sourceType?.Trim().ToLowerInvariant();
+            if (normalizedType is not ("customer" or "employee" or "supplier") || !Guid.TryParse(sourceReference, out var entityId))
+            {
+                return Results.BadRequest(new { Message = "Statement source type must be customer, employee, or supplier with a valid entity ID." });
+            }
+
+            var templateCode = string.IsNullOrWhiteSpace(request.TemplateCode)
+                ? $"{normalizedType}_statement"
+                : request.TemplateCode.Trim();
+
+            var payload = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+            string recipientName;
+            string recipientType;
+
+            if (normalizedType == "customer")
+            {
+                if (!request.Year.HasValue || !request.Month.HasValue)
+                {
+                    return Results.BadRequest(new { Message = "Customer statements require year and month." });
+                }
+
+                var statementService = new StatementOperationalService(dbContext);
+                var statement = await statementService.GetCustomerStatementAsync(entityId, request.Year.Value, request.Month.Value);
+                if (statement is null)
+                {
+                    return Results.NotFound();
+                }
+
+                if (!statement.DerivedBalance.HasValue)
+                {
+                    return Results.BadRequest(new { Message = "Customer statement has no supported financial ledger movement for this period." });
+                }
+
+                var customer = await dbContext.Customers.AsNoTracking().FirstOrDefaultAsync(x => x.Id == entityId, cancellationToken);
+                if (customer is null)
+                {
+                    return Results.NotFound();
+                }
+
+                recipientName = customer.Name;
+                recipientType = "Customer";
+                payload["customerName"] = recipientName;
+                payload["year"] = statement.Year;
+                payload["month"] = statement.Month;
+                payload["currency"] = statement.Currency;
+                payload["derivedBalance"] = statement.DerivedBalance.Value;
+                payload["outstandingBalance"] = statement.DerivedBalance.Value;
+            }
+            else if (normalizedType == "employee")
+            {
+                if (!request.Year.HasValue || !request.Month.HasValue)
+                {
+                    return Results.BadRequest(new { Message = "Employee statements require year and month." });
+                }
+
+                var employeeService = new EmployeeFinancialService(dbContext);
+                var statement = await employeeService.GetStatementAsync(entityId, request.Year.Value, request.Month.Value);
+                if (statement is null)
+                {
+                    return Results.NotFound();
+                }
+
+                var employee = await dbContext.Employees.AsNoTracking().FirstOrDefaultAsync(x => x.Id == entityId, cancellationToken);
+                if (employee is null)
+                {
+                    return Results.NotFound();
+                }
+
+                recipientName = employee.Name;
+                recipientType = "Employee";
+                payload["employeeName"] = recipientName;
+                payload["year"] = statement.Year;
+                payload["month"] = statement.Month;
+                payload["currency"] = "SAR";
+                payload["derivedBalance"] = statement.DerivedBalance;
+                payload["outstandingBalance"] = statement.OutstandingDebt;
+            }
+            else
+            {
+                var supplierService = new SupplierFinancialService(dbContext);
+                var statement = await supplierService.GetSupplierStatementAsync(entityId, request.From, request.To);
+                if (statement is null)
+                {
+                    return Results.NotFound();
+                }
+
+                recipientName = statement.SupplierName;
+                recipientType = "Supplier";
+                payload["supplierName"] = recipientName;
+                payload["year"] = request.Year ?? statement.FromOperationDate?.Year ?? DateTime.UtcNow.Year;
+                payload["month"] = request.Month ?? statement.FromOperationDate?.Month ?? DateTime.UtcNow.Month;
+                payload["currency"] = statement.Currency;
+                payload["derivedBalance"] = statement.DerivedBalance;
+                payload["outstandingBalance"] = statement.OutstandingBalance;
+            }
+
+            payload["recipientName"] = recipientName;
+            payload["recipientReference"] = entityId.ToString("D");
+
+            var headerKey = httpContext.Request.Headers["Idempotency-Key"].FirstOrDefault();
+            var idempotencyKey = !string.IsNullOrWhiteSpace(request.IdempotencyKey)
+                ? request.IdempotencyKey.Trim()
+                : !string.IsNullOrWhiteSpace(headerKey)
+                    ? headerKey.Trim()
+                    : $"statement-{normalizedType}-{entityId:D}-{request.Year?.ToString() ?? request.From?.ToString("yyyyMMdd")}-{request.Month?.ToString("00") ?? request.To?.ToString("yyyyMMdd")}";
+
+            var queueRequest = new EnqueueMessageRequest
+            {
+                IdempotencyKey = idempotencyKey,
+                MessageKey = idempotencyKey,
+                TemplateCode = templateCode,
+                Provider = "WhatsApp",
+                Channel = "WhatsApp",
+                RecipientType = recipientType,
+                RecipientReference = entityId.ToString("D"),
+                MessageType = "Statement",
+                Payload = JsonSerializer.Serialize(payload),
+                CorrelationId = request.CorrelationId
+            };
+
+            var queueResult = await messageService.QueueMessageAsync(queueRequest, cancellationToken);
+            if (!queueResult.IsSuccess)
+            {
+                return Results.BadRequest(new { queueResult.Message });
+            }
+
+            if (!queueResult.IsReplay)
+            {
+                await userSecurityService.WriteAuditAsync(new WriteAuditRequest
+                {
+                    EntityName = "MessageOutbox",
+                    Action = "StatementQueued",
+                    EntityId = queueResult.OutboxEntry!.Id.ToString("D"),
+                    ActorUserName = auth.UserName,
+                    CorrelationId = request.CorrelationId,
+                    AfterJson = $"{{\"sourceType\":\"{recipientType}\",\"sourceReference\":\"{entityId:D}\",\"templateCode\":\"{templateCode}\",\"status\":\"Queued\"}}"
+                });
+            }
+
+            return Results.Ok(new
+            {
+                queueResult.OutboxEntry!.Id,
+                queueResult.OutboxEntry.MessageKey,
+                queueResult.OutboxEntry.TemplateCode,
+                queueResult.OutboxEntry.Status,
+                queueResult.IsReplay,
+                queueResult.Message
+            });
+        });
+
+        app.MapGet("/api/messages/statements/{sourceType}/{sourceReference}", async (
+            HttpContext httpContext,
+            YasinWorkshopDbContext dbContext,
+            UserSecurityService userSecurityService,
+            StatementOperationalService service,
+            string sourceType,
+            string sourceReference,
+            int year,
+            int month,
+            CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "statements.read", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
             var summary = await service.GetStatementSummaryAsync(sourceType, sourceReference, year, month);
             if (summary is null)
             {
@@ -84,5 +472,28 @@ public static class MessagingOperationalEndpoints
         });
 
         return app;
+    }
+
+    private static async Task<(bool IsAuthorized, string UserName)> AuthorizeAsync(
+        HttpContext httpContext,
+        YasinWorkshopDbContext dbContext,
+        UserSecurityService userSecurityService,
+        string requiredPermission,
+        CancellationToken cancellationToken)
+    {
+        var actorUserName = httpContext.Request.Headers["X-User-Name"].FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(actorUserName))
+        {
+            return (false, string.Empty);
+        }
+
+        var user = await dbContext.Users.FirstOrDefaultAsync(x => x.UserName == actorUserName.Trim(), cancellationToken);
+        if (user is null || !user.IsActive)
+        {
+            return (false, string.Empty);
+        }
+
+        var isAuthorized = await userSecurityService.HasPermissionAsync(user.Id, requiredPermission);
+        return isAuthorized ? (true, user.UserName) : (false, string.Empty);
     }
 }

@@ -281,6 +281,54 @@ public sealed class SupplierFinancialFoundationTests
     }
 
     [Fact]
+    public async Task SupplierStatement_FiltersInvoicesByOperationDatePeriod()
+    {
+        await using var dbContext = CreateDbContext();
+        var supplier = await CreateSupplierAsync(dbContext, "SUP-STMT-1001", "Period Supplier");
+
+        dbContext.SupplierInvoices.AddRange(
+            new SupplierInvoice
+            {
+                Id = Guid.NewGuid(),
+                SupplierId = supplier.Id,
+                InvoiceNumber = "PINV-SEPTEMBER",
+                OperationDate = new DateTime(2026, 9, 10),
+                Currency = "SAR",
+                TotalAmount = 100m,
+                Status = "Posted",
+                CreatedAt = DateTime.UtcNow,
+                CreatedBy = "ops-1"
+            },
+            new SupplierInvoice
+            {
+                Id = Guid.NewGuid(),
+                SupplierId = supplier.Id,
+                InvoiceNumber = "PINV-OCTOBER",
+                OperationDate = new DateTime(2026, 10, 10),
+                Currency = "SAR",
+                TotalAmount = 200m,
+                Status = "Posted",
+                CreatedAt = DateTime.UtcNow,
+                CreatedBy = "ops-1"
+            });
+        await dbContext.SaveChangesAsync();
+
+        var service = new SupplierFinancialService(dbContext);
+        var statement = await service.GetSupplierStatementAsync(
+            supplier.Id,
+            new DateTime(2026, 9, 1),
+            new DateTime(2026, 9, 30));
+
+        Assert.NotNull(statement);
+        Assert.Equal(100m, statement!.TotalInvoiced);
+        Assert.Equal(100m, statement.DerivedBalance);
+        Assert.Equal(100m, statement.OutstandingBalance);
+        Assert.Single(statement.Invoices);
+        Assert.Equal(new DateTime(2026, 9, 1), statement.FromOperationDate);
+        Assert.Equal(new DateTime(2026, 9, 30), statement.ToOperationDate);
+    }
+
+    [Fact]
     public async Task SupplierReadWritePermissions_AreDistinctAndEnforcedByRoleMembership()
     {
         await using var dbContext = CreateDbContext();

@@ -41,7 +41,7 @@ builder.Services.AddScoped<EmployeeFinancialService>();
 builder.Services.AddScoped<SupplierFinancialService>();
 builder.Services.AddScoped<MessageOperationalService>();
 builder.Services.AddScoped<StatementOperationalService>();
-builder.Services.AddSingleton<ILocalWhatsAppGateway, LocalWhatsAppGateway>();
+builder.Services.AddSingleton<IMessageTransport, NoExternalWhatsAppTransport>();
 
 var app = builder.Build();
 

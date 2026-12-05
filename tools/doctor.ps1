@@ -130,8 +130,7 @@ foreach ($check in $checks) {
 
 if ($failures.Count -gt 0) {
     Write-Host 'Doctor result: FAIL'
-    exit 1
+    throw 'Doctor found one or more failed checks.'
 }
 
 Write-Host 'Doctor result: PASS'
-exit 0

@@ -28,4 +28,3 @@ if (-not $ready) {
 
 Write-Host "Backend ready: PASS"
 Write-Host "PORT=$port"
-exit 0

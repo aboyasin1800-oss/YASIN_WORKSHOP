@@ -491,11 +491,14 @@ public sealed class YasinWorkshopDbContext : DbContext
             entity.HasKey(x => x.Id);
             entity.Property(x => x.TemplateCode).HasMaxLength(128).IsRequired();
             entity.Property(x => x.TemplateName).HasMaxLength(128).IsRequired();
+            entity.Property(x => x.Subject).HasMaxLength(256);
+            entity.Property(x => x.Channel).HasMaxLength(32).HasDefaultValue("WhatsApp").IsRequired();
             entity.Property(x => x.BodyTemplate).HasColumnType("nvarchar(max)").IsRequired();
             entity.Property(x => x.IsActive).IsRequired();
             entity.Property(x => x.CreatedAt).HasColumnType("datetime2").IsRequired();
             entity.Property(x => x.UpdatedAt).HasColumnType("datetime2");
             entity.HasIndex(x => x.TemplateCode).IsUnique();
+            entity.HasIndex(x => new { x.Channel, x.IsActive });
         });
 
         modelBuilder.Entity<MessageOutboxEntry>(entity =>
@@ -503,30 +506,47 @@ public sealed class YasinWorkshopDbContext : DbContext
             entity.ToTable("message_outbox");
             entity.HasKey(x => x.Id);
             entity.Property(x => x.MessageKey).HasMaxLength(128).IsRequired();
+            entity.Property(x => x.IdempotencyKey).HasMaxLength(128).IsRequired();
             entity.Property(x => x.TemplateCode).HasMaxLength(128).IsRequired();
             entity.Property(x => x.Provider).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.Channel).HasMaxLength(32).HasDefaultValue("WhatsApp").IsRequired();
             entity.Property(x => x.RecipientType).HasMaxLength(64).IsRequired();
             entity.Property(x => x.RecipientReference).HasMaxLength(128).IsRequired();
             entity.Property(x => x.MessageType).HasMaxLength(64).IsRequired();
             entity.Property(x => x.Status).HasMaxLength(32).IsRequired();
             entity.Property(x => x.MessagePayload).HasColumnType("nvarchar(max)").IsRequired();
+            entity.Property(x => x.RenderedContent).HasColumnType("nvarchar(max)").IsRequired();
+            entity.Property(x => x.RequestHash).HasMaxLength(512);
             entity.Property(x => x.FailureMessage).HasMaxLength(1024);
+            entity.Property(x => x.ClaimToken).HasMaxLength(64);
             entity.Property(x => x.CreatedAt).HasColumnType("datetime2").IsRequired();
             entity.Property(x => x.UpdatedAt).HasColumnType("datetime2");
+            entity.Property(x => x.AvailableAt).HasColumnType("datetime2").HasDefaultValueSql("SYSUTCDATETIME()").IsRequired();
+            entity.Property(x => x.NextAttemptAt).HasColumnType("datetime2");
             entity.Property(x => x.LastAttemptAt).HasColumnType("datetime2");
+            entity.Property(x => x.ClaimedAt).HasColumnType("datetime2");
+            entity.Property(x => x.CompletedAt).HasColumnType("datetime2");
             entity.Property(x => x.SentAt).HasColumnType("datetime2");
+            entity.Property(x => x.MaxAttempts).HasDefaultValue(5).IsRequired();
             entity.HasIndex(x => x.MessageKey).IsUnique();
+            entity.HasIndex(x => x.IdempotencyKey).IsUnique();
             entity.HasIndex(x => x.Status);
+            entity.HasIndex(x => new { x.Status, x.AvailableAt });
+            entity.HasIndex(x => x.ClaimToken).IsUnique().HasFilter("[ClaimToken] IS NOT NULL");
         });
 
         modelBuilder.Entity<MessageAttempt>(entity =>
         {
             entity.ToTable("message_attempts");
             entity.HasKey(x => x.Id);
+            entity.Property(x => x.AttemptNumber).IsRequired();
             entity.Property(x => x.Status).HasMaxLength(32).IsRequired();
             entity.Property(x => x.ProviderReference).HasMaxLength(256);
             entity.Property(x => x.ErrorMessage).HasMaxLength(1024);
+            entity.Property(x => x.StartedAt).HasColumnType("datetime2").IsRequired();
+            entity.Property(x => x.CompletedAt).HasColumnType("datetime2").IsRequired();
             entity.Property(x => x.CreatedAt).HasColumnType("datetime2").IsRequired();
+            entity.HasIndex(x => new { x.MessageOutboxId, x.AttemptNumber }).IsUnique();
             entity.HasOne(x => x.MessageOutboxEntry)
                 .WithMany(x => x.Attempts)
                 .HasForeignKey(x => x.MessageOutboxId)
@@ -905,6 +925,8 @@ public sealed class MessageTemplate
     public Guid Id { get; set; }
     public string TemplateCode { get; set; } = string.Empty;
     public string TemplateName { get; set; } = string.Empty;
+    public string? Subject { get; set; }
+    public string Channel { get; set; } = "WhatsApp";
     public string BodyTemplate { get; set; } = string.Empty;
     public bool IsActive { get; set; }
     public DateTime CreatedAt { get; set; }
@@ -915,17 +937,27 @@ public sealed class MessageOutboxEntry
 {
     public Guid Id { get; set; }
     public string MessageKey { get; set; } = string.Empty;
+    public string IdempotencyKey { get; set; } = string.Empty;
     public string TemplateCode { get; set; } = string.Empty;
-    public string Provider { get; set; } = "default";
+    public string Provider { get; set; } = "WhatsApp";
+    public string Channel { get; set; } = "WhatsApp";
     public string RecipientType { get; set; } = "Customer";
     public string RecipientReference { get; set; } = string.Empty;
     public string MessageType { get; set; } = "Notification";
     public string Status { get; set; } = "Queued";
     public int AttemptCount { get; set; }
+    public int MaxAttempts { get; set; } = 5;
+    public DateTime AvailableAt { get; set; } = DateTime.UtcNow;
+    public DateTime? NextAttemptAt { get; set; }
+    public string? ClaimToken { get; set; }
+    public DateTime? ClaimedAt { get; set; }
     public DateTime? LastAttemptAt { get; set; }
     public DateTime? SentAt { get; set; }
+    public DateTime? CompletedAt { get; set; }
     public string? FailureMessage { get; set; }
     public string MessagePayload { get; set; } = string.Empty;
+    public string RenderedContent { get; set; } = string.Empty;
+    public string? RequestHash { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime? UpdatedAt { get; set; }
     public ICollection<MessageAttempt> Attempts { get; set; } = new List<MessageAttempt>();
@@ -935,9 +967,12 @@ public sealed class MessageAttempt
 {
     public Guid Id { get; set; }
     public Guid MessageOutboxId { get; set; }
+    public int AttemptNumber { get; set; } = 1;
     public string Status { get; set; } = "Pending";
     public string? ProviderReference { get; set; }
     public string? ErrorMessage { get; set; }
+    public DateTime StartedAt { get; set; }
+    public DateTime CompletedAt { get; set; }
     public DateTime CreatedAt { get; set; }
     public MessageOutboxEntry MessageOutboxEntry { get; set; } = null!;
 }

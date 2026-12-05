@@ -6,8 +6,7 @@ $ErrorActionPreference = 'Stop'
 $stopped = Stop-TrackedProjectApi
 if ($stopped) {
     Write-Host 'Project API process stopped safely.'
-    exit 0
+    return
 }
 
 Write-Host 'No tracked project API process was found.'
-exit 0
