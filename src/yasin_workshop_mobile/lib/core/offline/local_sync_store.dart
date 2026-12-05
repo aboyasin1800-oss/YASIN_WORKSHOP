@@ -134,6 +134,14 @@ class LocalSqliteStore {
       onUpgrade: _upgradeSchema,
     );
 
+    await _database!.execute('''
+      CREATE TABLE IF NOT EXISTS app_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+    ''');
+
     return _database!;
   }
 
@@ -409,6 +417,42 @@ class LocalSqliteStore {
     final rows = await db.query('local_customers', orderBy: 'updated_at DESC');
 
     return rows.map(LocalCustomerRecord.fromMap).toList(growable: false);
+  }
+
+  Future<void> saveAppSetting(String key, String value) async {
+    final db = await _open();
+    await db.insert(
+      'app_settings',
+      {
+        'key': key,
+        'value': value,
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<String?> readAppSetting(String key) async {
+    final db = await _open();
+    final rows = await db.query(
+      'app_settings',
+      where: 'key = ?',
+      whereArgs: [key],
+      limit: 1,
+    );
+    if (rows.isEmpty) {
+      return null;
+    }
+    return rows.first['value'] as String?;
+  }
+
+  Future<void> deleteAppSetting(String key) async {
+    final db = await _open();
+    await db.delete(
+      'app_settings',
+      where: 'key = ?',
+      whereArgs: [key],
+    );
   }
 
   Future<void> deleteAll() async {

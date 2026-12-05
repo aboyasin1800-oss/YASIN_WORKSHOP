@@ -122,7 +122,6 @@ class CustomerMonthlyPriceOfflineService {
       );
 
       if (response.statusCode >= 200 && response.statusCode < 300) {
-        final updated = record;
         await _store.updateCustomerMonthlyPriceState(record.idempotencyKey, SyncState.synced);
         count += 1;
       } else {

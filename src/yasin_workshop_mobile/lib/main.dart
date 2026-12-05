@@ -2,20 +2,68 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'core/app_config.dart';
+import 'core/auth/auth_session.dart';
 import 'core/offline/local_sync_store.dart';
+import 'features/auth/login_screen.dart';
 import 'features/customers/models/customer.dart';
 import 'features/customers/services/customer_api_service.dart';
 import 'features/customers/services/customer_offline_service.dart';
 import 'features/employees/models/employee.dart';
 import 'features/employees/services/employee_api_service.dart';
+import 'features/employees/services/employee_financial_api_service.dart';
+import 'features/employees/employee_financial_dialogs.dart';
+import 'features/suppliers/services/supplier_api_service.dart';
+import 'features/suppliers/supplier_module.dart';
+import 'features/statements/statements_api_service.dart';
+import 'features/statements/statement_module.dart';
+import 'features/messaging/messaging_api_service.dart';
+import 'features/messaging/messaging_module.dart';
+import 'features/settings/settings_api_service.dart';
+import 'features/settings/settings_module.dart';
 
 void main() {
   configureSqliteForDesktop();
   runApp(const YasinWorkshopApp());
 }
 
-class YasinWorkshopApp extends StatelessWidget {
-  const YasinWorkshopApp({super.key});
+class YasinWorkshopApp extends StatefulWidget {
+  const YasinWorkshopApp({
+    super.key,
+    this.authController,
+  });
+
+  final AuthController? authController;
+
+  @override
+  State<YasinWorkshopApp> createState() => _YasinWorkshopAppState();
+}
+
+class _YasinWorkshopAppState extends State<YasinWorkshopApp> {
+  late final AuthController _authController;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.authController != null) {
+      _authController = widget.authController!;
+    } else {
+      final sessionStore = LocalSessionStore();
+      _authController = AuthController(
+        loginService: AuthApiService(
+          config: const AppConfig(),
+        ),
+        sessionStore: sessionStore,
+      );
+      _authController.restoreSession();
+    }
+  }
+
+  @override
+  void dispose() {
+    _authController.sessionStore.close();
+    _authController.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -45,13 +93,42 @@ class YasinWorkshopApp extends StatelessWidget {
         textTheme: ThemeData.dark().textTheme.apply(fontFamily: 'Roboto'),
       ),
       themeMode: ThemeMode.system,
-      home: const FoundationHomeScreen(),
+      home: AnimatedBuilder(
+        animation: _authController,
+        builder: (context, _) {
+          if (_authController.isRestoring) {
+            return const Scaffold(
+              body: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    CircularProgressIndicator(),
+                    SizedBox(height: 16),
+                    Text('جارٍ استعادة الجلسة...'),
+                  ],
+                ),
+              ),
+            );
+          }
+
+          if (_authController.currentUser == null) {
+            return LoginScreen(authController: _authController);
+          }
+
+          return FoundationHomeScreen(authController: _authController);
+        },
+      ),
     );
   }
 }
 
 class FoundationHomeScreen extends StatefulWidget {
-  const FoundationHomeScreen({super.key});
+  const FoundationHomeScreen({
+    super.key,
+    required this.authController,
+  });
+
+  final AuthController authController;
 
   @override
   State<FoundationHomeScreen> createState() => _FoundationHomeScreenState();
@@ -59,12 +136,29 @@ class FoundationHomeScreen extends StatefulWidget {
 
 class _FoundationHomeScreenState extends State<FoundationHomeScreen> {
   int _selectedIndex = 0;
+  late final AppConfig _authenticatedConfig = AppConfig(
+    defaultUserName:
+        widget.authController.currentUser?.userName ?? '',
+  );
   late final CustomerApiService _customerApiService = CustomerApiService(
-    config: const AppConfig(defaultUserName: 'customer-sync-proof-user'),
+    config: _authenticatedConfig,
   );
   late final EmployeeApiService _employeeApiService = EmployeeApiService(
-    config: const AppConfig(defaultUserName: 'customer-sync-proof-user'),
+    config: _authenticatedConfig,
   );
+  late final EmployeeFinancialApiService _employeeFinancialApiService =
+      EmployeeFinancialApiService(
+    config: _authenticatedConfig,
+  );
+  late final SupplierApiService _supplierApiService = SupplierApiService(
+    config: _authenticatedConfig,
+  );
+  late final StatementsApiService _statementsApiService =
+      StatementsApiService(config: _authenticatedConfig);
+  late final MessagingApiService _messagingApiService =
+      MessagingApiService(config: _authenticatedConfig);
+  late final SettingsApiService _settingsApiService =
+      SettingsApiService(config: _authenticatedConfig);
 
   @override
   Widget build(BuildContext context) {
@@ -76,22 +170,17 @@ class _FoundationHomeScreenState extends State<FoundationHomeScreen> {
       EmployeeModuleView(
         key: _employeeModuleKey,
         apiService: _employeeApiService,
+        financialApiService: _employeeFinancialApiService,
       ),
-      const _OperationalEntryScreen(
-        title: 'الموردون',
-        subtitle: 'نقطة دخول لوحدة الموردين وفق Backend الفعلي.',
-        backendPath: '/api/suppliers',
+      SupplierModuleView(apiService: _supplierApiService),
+      _MessagingAndStatementsView(
+        customerApiService: _customerApiService,
+        employeeApiService: _employeeApiService,
+        supplierApiService: _supplierApiService,
+        statementsApiService: _statementsApiService,
+        messagingApiService: _messagingApiService,
       ),
-      const _OperationalEntryScreen(
-        title: 'الرسائل والكشوف',
-        subtitle: 'نقطة دخول لواجهة الرسائل والكشوف وفق Backend الفعلي.',
-        backendPath: '/api/messages/outbox/queue',
-      ),
-      const _OperationalEntryScreen(
-        title: 'الإعدادات',
-        subtitle: 'نقطة دخول لإدارة الإعدادات وفق Backend الفعلي.',
-        backendPath: '/api/settings',
-      ),
+      SettingsModuleView(apiService: _settingsApiService),
     ];
 
     final destinations = const [
@@ -106,7 +195,7 @@ class _FoundationHomeScreenState extends State<FoundationHomeScreen> {
       ),
       NavigationDestination(
         icon: Icon(Icons.message_rounded),
-        label: 'الرسائل',
+        label: 'الكشوف والرسائل',
       ),
       NavigationDestination(
         icon: Icon(Icons.settings_rounded),
@@ -135,6 +224,11 @@ class _FoundationHomeScreenState extends State<FoundationHomeScreen> {
             icon: const Icon(Icons.refresh),
             tooltip: 'تحديث',
           ),
+          IconButton(
+            onPressed: () => widget.authController.logout(),
+            icon: const Icon(Icons.logout_rounded),
+            tooltip: 'تسجيل الخروج',
+          ),
         ],
       ),
       body: IndexedStack(index: _selectedIndex, children: pages),
@@ -151,67 +245,45 @@ class _FoundationHomeScreenState extends State<FoundationHomeScreen> {
   final GlobalKey<EmployeeModuleViewState> _employeeModuleKey = GlobalKey();
 }
 
-class _OperationalEntryScreen extends StatelessWidget {
-  const _OperationalEntryScreen({
-    required this.title,
-    required this.subtitle,
-    required this.backendPath,
+class _MessagingAndStatementsView extends StatelessWidget {
+  const _MessagingAndStatementsView({
+    required this.customerApiService,
+    required this.employeeApiService,
+    required this.supplierApiService,
+    required this.statementsApiService,
+    required this.messagingApiService,
   });
 
-  final String title;
-  final String subtitle;
-  final String backendPath;
+  final CustomerApiService customerApiService;
+  final EmployeeApiServiceContract employeeApiService;
+  final SupplierApiService supplierApiService;
+  final StatementsApiService statementsApiService;
+  final MessagingApiService messagingApiService;
 
   @override
   Widget build(BuildContext context) {
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        appBar: AppBar(
+          toolbarHeight: 0,
+          bottom: const TabBar(
+            tabs: [
+              Tab(text: 'الكشوف'),
+              Tab(text: 'الرسائل'),
+            ],
+          ),
+        ),
+        body: TabBarView(
           children: [
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(20),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: const TextStyle(
-                        fontSize: 24,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Text(subtitle),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        const Icon(Icons.api_rounded),
-                        const SizedBox(width: 12),
-                        Expanded(child: Text('Backend endpoint: $backendPath')),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
+            StatementModuleView(
+              customerApiService: customerApiService,
+              employeeApiService: employeeApiService,
+              supplierApiService: supplierApiService,
+              statementsApiService: statementsApiService,
+              messagingApiService: messagingApiService,
             ),
-            const SizedBox(height: 16),
-            Expanded(
-              child: Card(
-                child: Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Text(
-                      'هذه الوحدة موجودة في Backend الحالي كإدخال تشغيلية، لكنها تحتاج لمراجعة المالك لتحديد شاشة كاملة وفق العقد.',
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.bodyLarge,
-                    ),
-                  ),
-                ),
-              ),
-            ),
+            MessagingModuleView(apiService: messagingApiService),
           ],
         ),
       ),
@@ -234,6 +306,7 @@ class CustomerModuleView extends StatefulWidget {
 }
 
 class CustomerModuleViewState extends State<CustomerModuleView> {
+  final _searchController = TextEditingController();
   late final CustomerOfflineService _customerOfflineService =
       widget.offlineService ??
       CustomerOfflineService(databasePath: 'yasin_workshop_customer_local.db');
@@ -248,14 +321,20 @@ class CustomerModuleViewState extends State<CustomerModuleView> {
     _loadCustomers();
   }
 
-  Future<void> _loadCustomers() async {
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadCustomers({String? search}) async {
     setState(() {
       _isLoading = true;
       _errorMessage = null;
     });
 
     try {
-      final customers = await widget.apiService.fetchCustomers();
+      final customers = await widget.apiService.fetchCustomers(search: search);
       if (!mounted) {
         return;
       }
@@ -307,6 +386,51 @@ class CustomerModuleViewState extends State<CustomerModuleView> {
       return 'تعذر الاتصال بالخادم. حاول مرة أخرى.';
     }
     return 'تعذّر تحميل البيانات. حاول مرة أخرى.';
+  }
+
+  Future<void> _showEditCustomerDialog(Customer customer) async {
+    final result = await showDialog<CustomerDraft>(
+      context: context,
+      builder: (_) => _CustomerEditorDialog(customer: customer),
+    );
+    if (result == null) return;
+
+    try {
+      final updated = await widget.apiService.updateCustomer(customer.id, result);
+      if (!mounted) return;
+      setState(() {
+        final index = _customers.indexWhere((item) => item.id == customer.id);
+        if (index >= 0) _customers[index] = updated;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('تم تحديث العميل: ${updated.name}')),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(_friendlyErrorMessage(error))),
+      );
+    }
+  }
+
+  Future<void> _showMonthlyPriceDialog(Customer customer) async {
+    await showDialog<void>(
+      context: context,
+      builder: (_) => _CustomerMonthlyPriceDialog(
+        customer: customer,
+        apiService: widget.apiService,
+      ),
+    );
+  }
+
+  Future<void> _showStatementDialog(Customer customer) async {
+    await showDialog<void>(
+      context: context,
+      builder: (_) => _CustomerStatementDialog(
+        customer: customer,
+        apiService: widget.apiService,
+      ),
+    );
   }
 
   Future<void> _showCreateCustomerDialog() async {
@@ -364,60 +488,31 @@ class CustomerModuleViewState extends State<CustomerModuleView> {
 
   @override
   Widget build(BuildContext context) {
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: const [
-                    Text(
-                      'حالة الخادم',
-                      style: TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    SizedBox(height: 8),
-                    Text('الأساس الخلفي متصل فعليًا من خلال عقد API الحالي.'),
-                    SizedBox(height: 8),
-                    Text('المرحلة الحالية: Customer Module Ready'),
-                  ],
+    return Scaffold(
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextField(
+              controller: _searchController,
+              textInputAction: TextInputAction.search,
+              onSubmitted: (value) => _loadCustomers(search: value),
+              decoration: InputDecoration(
+                labelText: 'البحث عن عميل',
+                prefixIcon: const Icon(Icons.search_rounded),
+                suffixIcon: IconButton(
+                  tooltip: 'مسح البحث',
+                  onPressed: () {
+                    _searchController.clear();
+                    _loadCustomers();
+                  },
+                  icon: const Icon(Icons.clear_rounded),
                 ),
               ),
             ),
-            const SizedBox(height: 16),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: const [
-                    Text(
-                      'إدارة العملاء',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Icon(Icons.api_rounded),
-                        SizedBox(width: 12),
-                        Expanded(child: Text('العقد الحقيقي: /api/customers')),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
             if (_isLoading)
               const Flexible(child: Center(child: CircularProgressIndicator()))
             else if (_errorMessage != null)
@@ -470,10 +565,44 @@ class CustomerModuleViewState extends State<CustomerModuleView> {
                                   Text('الحالة: ${customer.status}'),
                                 ],
                               ),
-                              trailing: Chip(
-                                label: Text(
-                                  customer.isArchived ? 'مؤرشف' : 'نشط',
-                                ),
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  IconButton(
+                                    tooltip: 'تعديل العميل',
+                                    onPressed: () =>
+                                        _showEditCustomerDialog(customer),
+                                    icon: const Icon(Icons.edit_rounded),
+                                  ),
+                                  PopupMenuButton<String>(
+                                    tooltip: 'عمليات العميل',
+                                    onSelected: (value) {
+                                      switch (value) {
+                                        case 'monthly':
+                                          _showMonthlyPriceDialog(customer);
+                                          break;
+                                        case 'statement':
+                                          _showStatementDialog(customer);
+                                          break;
+                                      }
+                                    },
+                                    itemBuilder: (_) => const [
+                                      PopupMenuItem(
+                                        value: 'monthly',
+                                        child: Text('السعر الشهري'),
+                                      ),
+                                      PopupMenuItem(
+                                        value: 'statement',
+                                        child: Text('كشف العميل'),
+                                      ),
+                                    ],
+                                  ),
+                                  Chip(
+                                    label: Text(
+                                      customer.isArchived ? 'مؤرشف' : 'نشط',
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
                           );
@@ -486,7 +615,8 @@ class CustomerModuleViewState extends State<CustomerModuleView> {
               icon: const Icon(Icons.person_add_alt_1_rounded),
               label: const Text('عميل جديد'),
             ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -494,9 +624,14 @@ class CustomerModuleViewState extends State<CustomerModuleView> {
 }
 
 class EmployeeModuleView extends StatefulWidget {
-  const EmployeeModuleView({super.key, required this.apiService});
+  const EmployeeModuleView({
+    super.key,
+    required this.apiService,
+    this.financialApiService,
+  });
 
   final EmployeeApiServiceContract apiService;
+  final EmployeeFinancialApiService? financialApiService;
 
   @override
   State<EmployeeModuleView> createState() => EmployeeModuleViewState();
@@ -581,6 +716,70 @@ class EmployeeModuleViewState extends State<EmployeeModuleView> {
         SnackBar(content: Text('فشل حفظ الموظف: ${error.toString()}')),
       );
     }
+  }
+
+  Future<void> _showProductionDialog(Employee employee) async {
+    final financialApiService = widget.financialApiService;
+    if (financialApiService == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('خدمة العمليات المالية غير متاحة في هذا الاختبار.')),
+      );
+      return;
+    }
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (_) => EmployeeProductionDialog(
+        employee: employee,
+        apiService: financialApiService,
+      ),
+    );
+    if (saved == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('تم حفظ إنتاج ${employee.name}.')),
+      );
+    }
+  }
+
+  Future<void> _showExpenseDialog(Employee employee) async {
+    final financialApiService = widget.financialApiService;
+    if (financialApiService == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('خدمة العمليات المالية غير متاحة في هذا الاختبار.')),
+      );
+      return;
+    }
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (_) => EmployeeExpenseDialog(
+        employee: employee,
+        apiService: financialApiService,
+      ),
+    );
+    if (saved == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('تم حفظ مصروف ${employee.name}.')),
+      );
+    }
+  }
+
+  Future<void> _showStatementDialog(Employee employee) async {
+    final financialApiService = widget.financialApiService;
+    if (financialApiService == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('خدمة الكشوف غير متاحة في هذا الاختبار.')),
+      );
+      return;
+    }
+
+    await showDialog<void>(
+      context: context,
+      builder: (_) => EmployeeStatementDialog(
+        employee: employee,
+        apiService: financialApiService,
+      ),
+    );
   }
 
   Future<void> _showEditEmployeeDialog(Employee employee) async {
@@ -720,6 +919,36 @@ class EmployeeModuleViewState extends State<EmployeeModuleView> {
                                         _showEditEmployeeDialog(employee),
                                     icon: const Icon(Icons.edit),
                                     tooltip: 'تعديل',
+                                  ),
+                                  PopupMenuButton<String>(
+                                    tooltip: 'عمليات الموظف',
+                                    onSelected: (value) {
+                                      switch (value) {
+                                        case 'production':
+                                          _showProductionDialog(employee);
+                                          break;
+                                        case 'expense':
+                                          _showExpenseDialog(employee);
+                                          break;
+                                        case 'statement':
+                                          _showStatementDialog(employee);
+                                          break;
+                                      }
+                                    },
+                                    itemBuilder: (_) => const [
+                                      PopupMenuItem(
+                                        value: 'production',
+                                        child: Text('إنتاج يومي'),
+                                      ),
+                                      PopupMenuItem(
+                                        value: 'expense',
+                                        child: Text('مصروف/سحب'),
+                                      ),
+                                      PopupMenuItem(
+                                        value: 'statement',
+                                        child: Text('كشف الموظف'),
+                                      ),
+                                    ],
                                   ),
                                   Chip(
                                     label: Text(
@@ -1043,7 +1272,9 @@ class _EmployeeEditorDialogState extends State<EmployeeEditorDialog> {
 }
 
 class _CustomerEditorDialog extends StatefulWidget {
-  const _CustomerEditorDialog();
+  const _CustomerEditorDialog({this.customer});
+
+  final Customer? customer;
 
   @override
   State<_CustomerEditorDialog> createState() => _CustomerEditorDialogState();
@@ -1062,9 +1293,26 @@ class _CustomerEditorDialogState extends State<_CustomerEditorDialog> {
   final _statusController = TextEditingController(text: 'Active');
 
   @override
+  void initState() {
+    super.initState();
+    final customer = widget.customer;
+    if (customer != null) {
+      _nameController.text = customer.name;
+      _contactController.text = customer.contactName ?? '';
+      _phoneController.text = customer.phone ?? '';
+      _whatsAppController.text = customer.whatsApp ?? '';
+      _emailController.text = customer.email ?? '';
+      _locationController.text = customer.deliveryLocation ?? '';
+      _relationshipController.text = customer.relationshipType;
+      _statusController.text = customer.status;
+      _notesController.text = customer.notes ?? '';
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('إضافة عميل جديد'),
+      title: Text(widget.customer == null ? 'إضافة عميل جديد' : 'تعديل العميل'),
       content: SingleChildScrollView(
         child: Form(
           key: _formKey,
@@ -1182,5 +1430,310 @@ class _CustomerEditorDialogState extends State<_CustomerEditorDialog> {
     _relationshipController.dispose();
     _statusController.dispose();
     super.dispose();
+  }
+}
+
+class _CustomerMonthlyPriceDialog extends StatefulWidget {
+  const _CustomerMonthlyPriceDialog({
+    required this.customer,
+    required this.apiService,
+  });
+
+  final Customer customer;
+  final CustomerApiService apiService;
+
+  @override
+  State<_CustomerMonthlyPriceDialog> createState() =>
+      _CustomerMonthlyPriceDialogState();
+}
+
+class _CustomerMonthlyPriceDialogState
+    extends State<_CustomerMonthlyPriceDialog> {
+  final _formKey = GlobalKey<FormState>();
+  final _rateController = TextEditingController();
+  int _year = DateTime.now().year;
+  int _month = DateTime.now().month;
+  bool _isSaving = false;
+  String? _errorMessage;
+
+  @override
+  void dispose() {
+    _rateController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (!(_formKey.currentState?.validate() ?? false) || _isSaving) return;
+    setState(() {
+      _isSaving = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final result = await widget.apiService.setMonthlyPrice(
+        customerId: widget.customer.id,
+        year: _year,
+        month: _month,
+        monthlyRate: double.parse(_rateController.text.trim()),
+      );
+      if (!mounted) return;
+      Navigator.of(context).pop(result);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _isSaving = false;
+        _errorMessage = error.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('السعر الشهري - ${widget.customer.name}'),
+      content: SizedBox(
+        width: 420,
+        child: Form(
+          key: _formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_errorMessage != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Text(
+                    _errorMessage!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: DropdownButtonFormField<int>(
+                      initialValue: _year,
+                      decoration: const InputDecoration(labelText: 'السنة'),
+                      items: List.generate(11, (index) {
+                        final year = DateTime.now().year - 10 + index;
+                        return DropdownMenuItem(
+                          value: year,
+                          child: Text('$year'),
+                        );
+                      }),
+                      onChanged: (value) {
+                        if (value != null) setState(() => _year = value);
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: DropdownButtonFormField<int>(
+                      initialValue: _month,
+                      decoration: const InputDecoration(labelText: 'الشهر'),
+                      items: List.generate(12, (index) {
+                        final month = index + 1;
+                        return DropdownMenuItem(
+                          value: month,
+                          child: Text('$month'),
+                        );
+                      }),
+                      onChanged: (value) {
+                        if (value != null) setState(() => _month = value);
+                      },
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _rateController,
+                decoration: const InputDecoration(
+                  labelText: 'السعر الشهري',
+                ),
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                validator: (value) {
+                  final parsed = double.tryParse(value?.trim() ?? '');
+                  return parsed == null || parsed < 0
+                      ? 'سعر شهري صالح مطلوب'
+                      : null;
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _isSaving ? null : () => Navigator.of(context).pop(),
+          child: const Text('إلغاء'),
+        ),
+        FilledButton(
+          onPressed: _isSaving ? null : _submit,
+          child: Text(_isSaving ? 'جارٍ الحفظ...' : 'حفظ السعر'),
+        ),
+      ],
+    );
+  }
+}
+
+class _CustomerStatementDialog extends StatefulWidget {
+  const _CustomerStatementDialog({
+    required this.customer,
+    required this.apiService,
+  });
+
+  final Customer customer;
+  final CustomerApiService apiService;
+
+  @override
+  State<_CustomerStatementDialog> createState() =>
+      _CustomerStatementDialogState();
+}
+
+class _CustomerStatementDialogState extends State<_CustomerStatementDialog> {
+  int _year = DateTime.now().year;
+  int _month = DateTime.now().month;
+  bool _isLoading = false;
+  String? _errorMessage;
+  Map<String, dynamic>? _statement;
+
+  Future<void> _load() async {
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+    try {
+      final statement = await widget.apiService.fetchStatement(
+        customerId: widget.customer.id,
+        year: _year,
+        month: _month,
+      );
+      if (!mounted) return;
+      setState(() {
+        _statement = statement;
+        _isLoading = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _isLoading = false;
+        _errorMessage = error.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  Object? _value(List<String> names) {
+    final statement = _statement;
+    if (statement == null) return null;
+    for (final name in names) {
+      if (statement[name] != null) return statement[name];
+    }
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('كشف العميل - ${widget.customer.name}'),
+      content: SizedBox(
+        width: 520,
+        height: 460,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: DropdownButtonFormField<int>(
+                    initialValue: _year,
+                    decoration: const InputDecoration(labelText: 'السنة'),
+                    items: List.generate(11, (index) {
+                      final year = DateTime.now().year - 10 + index;
+                      return DropdownMenuItem(
+                        value: year,
+                        child: Text('$year'),
+                      );
+                    }),
+                    onChanged: (value) {
+                      if (value != null) setState(() => _year = value);
+                    },
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: DropdownButtonFormField<int>(
+                    initialValue: _month,
+                    decoration: const InputDecoration(labelText: 'الشهر'),
+                    items: List.generate(12, (index) {
+                      final month = index + 1;
+                      return DropdownMenuItem(
+                        value: month,
+                        child: Text('$month'),
+                      );
+                    }),
+                    onChanged: (value) {
+                      if (value != null) setState(() => _month = value);
+                    },
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              onPressed: _isLoading ? null : _load,
+              icon: const Icon(Icons.receipt_long_rounded),
+              label: Text(_isLoading ? 'جارٍ التحميل...' : 'عرض الكشف'),
+            ),
+            const SizedBox(height: 12),
+            Expanded(
+              child: _isLoading
+                  ? const Center(child: CircularProgressIndicator())
+                  : _errorMessage != null
+                      ? Center(
+                          child: Text(
+                            _errorMessage!,
+                            textAlign: TextAlign.center,
+                          ),
+                        )
+                      : _statement == null
+                          ? const Center(
+                              child: Text('اختر الفترة لعرض كشف العميل.'),
+                            )
+                          : ListView(
+                              children: [
+                                ListTile(
+                                  title: const Text('العملة'),
+                                  trailing: Text(
+                                    '${_value(const ['Currency', 'currency']) ?? '-'}',
+                                  ),
+                                ),
+                                ListTile(
+                                  title: const Text('الرصيد المشتق'),
+                                  trailing: Text(
+                                    '${_value(const ['DerivedBalance', 'derivedBalance']) ?? '-'}',
+                                  ),
+                                ),
+                                ListTile(
+                                  title: const Text('السعر الشهري'),
+                                  trailing: Text(
+                                    '${_value(const ['MonthlyRate', 'monthlyRate']) ?? '-'}',
+                                  ),
+                                ),
+                              ],
+                            ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('إغلاق'),
+        ),
+      ],
+    );
   }
 }

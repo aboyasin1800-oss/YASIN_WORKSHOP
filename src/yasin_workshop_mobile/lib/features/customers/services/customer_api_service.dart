@@ -104,6 +104,58 @@ class CustomerApiService {
     return Customer.fromJson(decoded);
   }
 
+  Future<Map<String, dynamic>> setMonthlyPrice({
+    required String customerId,
+    required int year,
+    required int month,
+    required double monthlyRate,
+  }) async {
+    final response = await client
+        .post(
+          Uri.parse('${config.customerUrl(customerId)}/monthly-price'),
+          headers: _headers,
+          body: jsonEncode({
+            'Year': year,
+            'Month': month,
+            'MonthlyRate': monthlyRate,
+            'Currency': 'SAR',
+          }),
+        )
+        .timeout(const Duration(seconds: 6));
+
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw Exception(_errorMessage(response));
+    }
+
+    final decoded = jsonDecode(response.body);
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException('Customer monthly-price response is invalid.');
+    }
+    return decoded;
+  }
+
+  Future<Map<String, dynamic>> fetchStatement({
+    required String customerId,
+    required int year,
+    required int month,
+  }) async {
+    final uri = Uri.parse('${config.customerUrl(customerId)}/statement')
+        .replace(queryParameters: {'year': '$year', 'month': '$month'});
+    final response = await client
+        .get(uri, headers: _headers)
+        .timeout(const Duration(seconds: 6));
+
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw Exception(_errorMessage(response));
+    }
+
+    final decoded = jsonDecode(response.body);
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException('Customer statement response is invalid.');
+    }
+    return decoded;
+  }
+
   String _errorMessage(http.Response response) {
     try {
       final decoded = jsonDecode(response.body);

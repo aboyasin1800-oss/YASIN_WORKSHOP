@@ -1,0 +1,262 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+
+import '../app_config.dart';
+import '../offline/local_sync_store.dart';
+
+class AuthUser {
+  const AuthUser({
+    required this.id,
+    required this.userName,
+    this.displayName,
+    this.email,
+    this.isActive = true,
+  });
+
+  final String id;
+  final String userName;
+  final String? displayName;
+  final String? email;
+  final bool isActive;
+
+  factory AuthUser.fromJson(Map<String, dynamic> json) {
+    return AuthUser(
+      id: (json['Id'] ?? json['id'] ?? '').toString(),
+      userName: (json['UserName'] ?? json['userName'] ?? '').toString(),
+      displayName: _stringValue(json['DisplayName'] ?? json['displayName']),
+      email: _stringValue(json['Email'] ?? json['email']),
+      isActive: json['IsActive'] == true || json['isActive'] == true,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'Id': id,
+        'UserName': userName,
+        'DisplayName': displayName,
+        'Email': email,
+        'IsActive': isActive,
+      };
+
+  static String? _stringValue(Object? value) {
+    if (value == null) {
+      return null;
+    }
+    final text = value.toString().trim();
+    return text.isEmpty ? null : text;
+  }
+}
+
+class AuthApiException implements Exception {
+  const AuthApiException(this.statusCode, this.message);
+
+  final int statusCode;
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+class AuthApiService {
+  AuthApiService({
+    required this.config,
+    http.Client? client,
+  }) : client = client ?? http.Client();
+
+  final AppConfig config;
+  final http.Client client;
+
+  Future<AuthUser> login({
+    required String userName,
+    required String password,
+  }) async {
+    try {
+      final response = await client
+          .post(
+            Uri.parse(config.loginUrl),
+            headers: const {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'UserName': userName.trim(),
+              'Password': password,
+            }),
+          )
+          .timeout(const Duration(seconds: 8));
+
+      if (response.statusCode == 401) {
+        throw const AuthApiException(
+          401,
+          'اسم المستخدم أو كلمة المرور غير صحيحة.',
+        );
+      }
+      if (response.statusCode == 403) {
+        throw const AuthApiException(403, 'لا تملك صلاحية الدخول إلى النظام.');
+      }
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        final message = _serverMessage(response.body);
+        throw AuthApiException(
+          response.statusCode,
+          message ?? 'تعذر تسجيل الدخول. حاول مرة أخرى.',
+        );
+      }
+
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map<String, dynamic>) {
+        throw const AuthApiException(
+          500,
+          'استجابة الخادم لتسجيل الدخول غير صالحة.',
+        );
+      }
+
+      final user = AuthUser.fromJson(decoded);
+      if (user.userName.isEmpty || !user.isActive) {
+        throw const AuthApiException(
+          401,
+          'الحساب غير نشط أو لا يمكن استخدامه الآن.',
+        );
+      }
+      return user;
+    } on TimeoutException {
+      throw const AuthApiException(
+        0,
+        'انتهت مهلة الاتصال بالخادم. حاول مرة أخرى.',
+      );
+    } on http.ClientException {
+      throw const AuthApiException(
+        0,
+        'تعذر الاتصال بالخادم. تحقق من الشبكة وحاول مرة أخرى.',
+      );
+    } on AuthApiException {
+      rethrow;
+    } catch (_) {
+      throw const AuthApiException(
+        0,
+        'تعذر تسجيل الدخول بسبب مشكلة اتصال أو استجابة غير صالحة.',
+      );
+    }
+  }
+
+  String? _serverMessage(String body) {
+    try {
+      final decoded = jsonDecode(body);
+      if (decoded is Map<String, dynamic>) {
+        final message = decoded['message'] ?? decoded['Message'];
+        if (message != null && message.toString().trim().isNotEmpty) {
+          return message.toString().trim();
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+}
+
+class LocalSessionStore {
+  LocalSessionStore({
+    LocalSqliteStore? store,
+    String? databasePath,
+  }) : store = store ?? LocalSqliteStore(databasePath: databasePath);
+
+  final LocalSqliteStore store;
+
+  static const _sessionKey = 'current_user';
+
+  Future<void> saveUser(AuthUser user) async {
+    await store.saveAppSetting(_sessionKey, jsonEncode(user.toJson()));
+  }
+
+  Future<AuthUser?> restoreUser() async {
+    final raw = await store.readAppSetting(_sessionKey);
+    if (raw == null || raw.trim().isEmpty) {
+      return null;
+    }
+
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map<String, dynamic>) {
+      await clear();
+      return null;
+    }
+
+    final user = AuthUser.fromJson(decoded);
+    return user.userName.isEmpty || !user.isActive ? null : user;
+  }
+
+  Future<void> clear() async {
+    await store.deleteAppSetting(_sessionKey);
+  }
+
+  Future<void> close() async {
+    await store.close();
+  }
+}
+
+class AuthController extends ChangeNotifier {
+  AuthController({
+    required this.loginService,
+    required this.sessionStore,
+  });
+
+  final AuthApiService loginService;
+  final LocalSessionStore sessionStore;
+
+  AuthUser? currentUser;
+  bool isRestoring = true;
+  bool isLoggingIn = false;
+  String? errorMessage;
+
+  Future<void> restoreSession() async {
+    isRestoring = true;
+    errorMessage = null;
+    notifyListeners();
+
+    try {
+      currentUser = await sessionStore.restoreUser();
+    } catch (_) {
+      currentUser = null;
+      errorMessage = 'تعذر استعادة الجلسة المحلية.';
+    } finally {
+      isRestoring = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> login({
+    required String userName,
+    required String password,
+  }) async {
+    if (isLoggingIn) {
+      return false;
+    }
+
+    isLoggingIn = true;
+    errorMessage = null;
+    notifyListeners();
+
+    try {
+      final user = await loginService.login(
+        userName: userName,
+        password: password,
+      );
+      await sessionStore.saveUser(user);
+      currentUser = user;
+      notifyListeners();
+      return true;
+    } on AuthApiException catch (error) {
+      errorMessage = error.message;
+      return false;
+    } catch (_) {
+      errorMessage = 'تعذر تسجيل الدخول. حاول مرة أخرى.';
+      return false;
+    } finally {
+      isLoggingIn = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> logout() async {
+    await sessionStore.clear();
+    currentUser = null;
+    errorMessage = null;
+    notifyListeners();
+  }
+}

@@ -1,0 +1,99 @@
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import '../../../core/app_config.dart';
+import '../../../core/operational_api_error.dart';
+
+class EmployeeFinancialApiService {
+  EmployeeFinancialApiService({
+    required this.config,
+    http.Client? client,
+    String? userName,
+  })  : client = client ?? http.Client(),
+        userName = userName ?? config.defaultUserName;
+
+  final AppConfig config;
+  final http.Client client;
+  final String userName;
+
+  Map<String, String> get _headers => {
+        'Content-Type': 'application/json',
+        'X-User-Name': userName,
+      };
+
+  Future<Map<String, dynamic>> createProduction({
+    required String employeeId,
+    required DateTime operationDate,
+    required double quantity,
+    required double resolvedUnitRate,
+    String? notes,
+  }) async {
+    final response = await client
+        .post(
+          Uri.parse('${config.baseUrl}/api/employees/$employeeId/production'),
+          headers: _headers,
+          body: jsonEncode({
+            'EmployeeId': employeeId,
+            'OperationDate': operationDate.toUtc().toIso8601String(),
+            'Quantity': quantity,
+            'ResolvedUnitRate': resolvedUnitRate,
+            'Notes': notes,
+          }),
+        )
+        .timeout(const Duration(seconds: 8));
+    _ensureSuccess(response);
+    return _decodedMap(response.body, 'استجابة تسجيل الإنتاج غير صالحة.');
+  }
+
+  Future<Map<String, dynamic>> createExpense({
+    required String employeeId,
+    required DateTime operationDate,
+    required double amount,
+    String? notes,
+  }) async {
+    final response = await client
+        .post(
+          Uri.parse('${config.baseUrl}/api/employees/$employeeId/expenses'),
+          headers: _headers,
+          body: jsonEncode({
+            'EmployeeId': employeeId,
+            'OperationDate': operationDate.toUtc().toIso8601String(),
+            'Amount': amount,
+            'Notes': notes,
+          }),
+        )
+        .timeout(const Duration(seconds: 8));
+    _ensureSuccess(response);
+    return _decodedMap(response.body, 'استجابة تسجيل المصروف غير صالحة.');
+  }
+
+  Future<Map<String, dynamic>> fetchStatement({
+    required String employeeId,
+    required int year,
+    required int month,
+  }) async {
+    final uri = Uri.parse(
+      '${config.baseUrl}/api/employees/$employeeId/statement',
+    ).replace(queryParameters: {'year': '$year', 'month': '$month'});
+    final response = await client
+        .get(uri, headers: _headers)
+        .timeout(const Duration(seconds: 8));
+    _ensureSuccess(response);
+    return _decodedMap(response.body, 'استجابة كشف الموظف غير صالحة.');
+  }
+
+  Map<String, dynamic> _decodedMap(String body, String invalidMessage) {
+    final decoded = jsonDecode(body);
+    if (decoded is! Map<String, dynamic>) {
+      throw OperationalApiException(500, invalidMessage);
+    }
+    return decoded;
+  }
+
+  void _ensureSuccess(http.Response response) {
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw operationalApiError(response);
+    }
+  }
+}

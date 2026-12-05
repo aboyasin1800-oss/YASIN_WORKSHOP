@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:yasin_workshop_mobile/core/app_config.dart';
+import 'package:yasin_workshop_mobile/core/auth/auth_session.dart';
 import 'package:yasin_workshop_mobile/core/offline/local_sync_store.dart';
 import 'package:yasin_workshop_mobile/data/api_client.dart';
 import 'package:yasin_workshop_mobile/features/customers/models/customer.dart';
@@ -11,16 +12,28 @@ import 'package:yasin_workshop_mobile/features/customers/services/customer_api_s
 import 'package:yasin_workshop_mobile/features/customers/services/customer_offline_service.dart';
 import 'package:yasin_workshop_mobile/features/employees/models/employee.dart';
 import 'package:yasin_workshop_mobile/features/employees/services/employee_api_service.dart';
+import 'package:yasin_workshop_mobile/features/employees/services/employee_financial_api_service.dart';
+import 'package:yasin_workshop_mobile/features/employees/employee_financial_dialogs.dart';
+import 'package:yasin_workshop_mobile/features/messaging/messaging_api_service.dart';
+import 'package:yasin_workshop_mobile/features/messaging/messaging_module.dart';
+import 'package:yasin_workshop_mobile/features/settings/settings_api_service.dart';
+import 'package:yasin_workshop_mobile/features/settings/settings_module.dart';
+import 'package:yasin_workshop_mobile/features/statements/statements_api_service.dart';
+import 'package:yasin_workshop_mobile/features/statements/statement_module.dart';
+import 'package:yasin_workshop_mobile/features/suppliers/services/supplier_api_service.dart';
+import 'package:yasin_workshop_mobile/features/suppliers/supplier_module.dart';
 import 'package:yasin_workshop_mobile/main.dart';
 
 void main() {
   testWidgets('Yasin Workshop app renders Arabic foundation shell', (
     tester,
   ) async {
-    await tester.pumpWidget(const YasinWorkshopApp());
+    await tester.pumpWidget(
+      YasinWorkshopApp(authController: _authenticatedController()),
+    );
 
     expect(find.text('معمل ياسين'), findsOneWidget);
-    expect(find.text('حالة الخادم'), findsOneWidget);
+    expect(find.text('البحث عن عميل'), findsOneWidget);
   });
 
   test('Customer offline sync posts the real backend contract and uses the approved sync user', () async {
@@ -71,6 +84,65 @@ void main() {
     expect(config.healthUrl, equals('https://localhost:7262/health'));
     expect(config.statusUrl, equals('https://localhost:7262/api/status'));
     expect(config.baseUrl, isNotEmpty);
+  });
+
+  test('Logout clears the restored in-memory and persisted session', () async {
+    final dbPath = await LocalSqliteStore.createTestDatabasePath();
+    final store = LocalSessionStore(databasePath: dbPath);
+    await store.saveUser(const AuthUser(
+      id: '11111111-1111-1111-1111-111111111111',
+      userName: 'admin',
+      displayName: 'مدير المعمل',
+      isActive: true,
+    ));
+
+    final controller = AuthController(
+      loginService: AuthApiService(
+        config: const AppConfig(baseUrl: 'https://localhost:7262'),
+        client: _FakeClient(const {}),
+      ),
+      sessionStore: store,
+    );
+    await controller.restoreSession();
+    expect(controller.currentUser?.userName, equals('admin'));
+
+    await controller.logout();
+    expect(controller.currentUser, isNull);
+    expect(await store.restoreUser(), isNull);
+
+    controller.dispose();
+    await store.close();
+  });
+
+  test('Auth login restores session without storing a password', () async {
+    final dbPath = await LocalSqliteStore.createTestDatabasePath();
+    final store = LocalSessionStore(databasePath: dbPath);
+    final login = AuthApiService(
+      config: const AppConfig(baseUrl: 'https://localhost:7262'),
+      client: _FakeClient({
+        'https://localhost:7262/api/auth/login': jsonEncode({
+          'Id': '11111111-1111-1111-1111-111111111111',
+          'UserName': 'admin',
+          'DisplayName': 'مدير المعمل',
+          'Email': 'admin@yasin.local',
+          'IsActive': true,
+        }),
+      }),
+    );
+
+    final user = await login.login(
+      userName: 'admin',
+      password: 'test-password-not-persisted',
+    );
+    await store.saveUser(user);
+
+    final restored = await store.restoreUser();
+    expect(restored?.userName, equals('admin'));
+    expect(restored?.displayName, equals('مدير المعمل'));
+
+    await store.clear();
+    expect(await store.restoreUser(), isNull);
+    await store.close();
   });
 
   test('Api client parses status payload from the backend status contract', () async {
@@ -282,13 +354,15 @@ void main() {
   testWidgets('Shell renders Arabic operational navigation destinations', (
     tester,
   ) async {
-    await tester.pumpWidget(const YasinWorkshopApp());
+    await tester.pumpWidget(
+      YasinWorkshopApp(authController: _authenticatedController()),
+    );
 
     expect(find.text('معمل ياسين'), findsOneWidget);
     expect(find.text('العملاء'), findsOneWidget);
     expect(find.text('الموظفون'), findsOneWidget);
     expect(find.text('الموردون'), findsOneWidget);
-    expect(find.text('الرسائل'), findsOneWidget);
+    expect(find.text('الكشوف والرسائل'), findsOneWidget);
     expect(find.text('الإعدادات'), findsOneWidget);
     expect(find.byType(NavigationBar), findsOneWidget);
   });
@@ -296,7 +370,7 @@ void main() {
   testWidgets('Navigation moves to the employee screen in the RTL shell', (
     tester,
   ) async {
-    await tester.pumpWidget(const YasinWorkshopApp());
+    await tester.pumpWidget(YasinWorkshopApp(authController: _authenticatedController()));
 
     await tester.tap(find.text('الموظفون'));
     await tester.pump();
@@ -335,6 +409,219 @@ void main() {
     expect(find.textContaining('StackTrace'), findsNothing);
   });
 
+  testWidgets('Supplier module renders live contract-shaped supplier data', (
+    tester,
+  ) async {
+    final service = SupplierApiService(
+      config: const AppConfig(
+        baseUrl: 'https://localhost:7262',
+        defaultUserName: 'admin',
+      ),
+      client: _FakeClient({
+        'https://localhost:7262/api/suppliers': jsonEncode([
+          {
+            'Id': '33333333-3333-3333-3333-333333333333',
+            'SupplierCode': 'SUP-001',
+            'Name': 'مورد النور',
+            'ContactName': 'خالد',
+            'Phone': '0555555555',
+            'SupplierType': 'General',
+            'Status': 'Active',
+            'IsArchived': false,
+          },
+        ]),
+      }),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('ar'),
+        home: Scaffold(body: SupplierModuleView(apiService: service)),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(find.text('مورد النور'), findsOneWidget);
+    expect(find.text('الرمز: SUP-001'), findsOneWidget);
+  });
+
+  testWidgets('Statement module renders source and period controls', (
+    tester,
+  ) async {
+    final emptyClient = _FakeClient({
+      'https://localhost:7262/api/customers': jsonEncode(const []),
+      'https://localhost:7262/api/employees': jsonEncode(const []),
+      'https://localhost:7262/api/suppliers': jsonEncode(const []),
+    });
+    final config = const AppConfig(
+      baseUrl: 'https://localhost:7262',
+      defaultUserName: 'admin',
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('ar'),
+        home: Scaffold(
+          body: StatementModuleView(
+            customerApiService: CustomerApiService(config: config, client: emptyClient),
+            employeeApiService: EmployeeApiService(config: config, client: emptyClient),
+            supplierApiService: SupplierApiService(config: config, client: emptyClient),
+            statementsApiService: StatementsApiService(config: config, client: emptyClient),
+            messagingApiService: MessagingApiService(config: config, client: emptyClient),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(find.text('تحديد الكشف'), findsOneWidget);
+    expect(find.text('عرض الكشف'), findsOneWidget);
+  });
+
+  testWidgets('Messaging module renders real status labels and templates', (
+    tester,
+  ) async {
+    final client = _FakeClient({
+      'https://localhost:7262/api/messages/outbox/pending': jsonEncode([
+        {
+          'Id': '44444444-4444-4444-4444-444444444444',
+          'TemplateCode': 'customer_statement',
+          'RecipientType': 'Customer',
+          'Status': 'Failed',
+          'AttemptCount': 2,
+        },
+      ]),
+      'https://localhost:7262/api/messages/templates': jsonEncode([
+        {
+          'TemplateCode': 'customer_statement',
+          'TemplateName': 'كشف عميل',
+          'Channel': 'WhatsApp',
+          'IsActive': true,
+        },
+      ]),
+    });
+    final service = MessagingApiService(
+      config: const AppConfig(
+        baseUrl: 'https://localhost:7262',
+        defaultUserName: 'admin',
+      ),
+      client: client,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('ar'),
+        home: Scaffold(body: MessagingModuleView(apiService: service)),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(find.text('customer_statement'), findsWidgets);
+    expect(find.text('فشل'), findsOneWidget);
+  });
+
+  testWidgets('Development reset preview shows strong warning before execute', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1200));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final client = _FakeClient({
+      'https://localhost:7262/api/status': jsonEncode({
+        'Environment': 'Development',
+        'Database': 'YASIN_WORKSHOP_ES_VALIDATION',
+      }),
+      'https://localhost:7262/api/settings': jsonEncode(const []),
+      'https://localhost:7262/api/development/reset-operational-data/preview': jsonEncode({
+        'IsAllowed': true,
+        'DatabaseName': 'YASIN_WORKSHOP_ES_VALIDATION',
+        'ConfirmationToken': 'preview-token-test',
+        'TotalResettableRows': 12,
+        'TotalProtectedRows': 4,
+      }),
+    });
+    final service = SettingsApiService(
+      config: const AppConfig(
+        baseUrl: 'https://localhost:7262',
+        defaultUserName: 'admin',
+      ),
+      client: client,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('ar'),
+        home: Scaffold(body: SettingsModuleView(apiService: service)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final resetPreviewFinder = find.text('معاينة تصفير بيانات التشغيل');
+    await tester.ensureVisible(resetPreviewFinder);
+    await tester.tap(resetPreviewFinder);
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('تحذير شديد'), findsOneWidget);
+    expect(find.textContaining('YASIN_WORKSHOP_ES_VALIDATION'), findsWidgets);
+  });
+
+  testWidgets('Employee production dialog validates and submits the official contract', (
+    tester,
+  ) async {
+    final employee = const Employee(
+      id: '22222222-2222-2222-2222-222222222222',
+      employeeCode: 'EMP-001',
+      name: 'سعد الأحمد',
+      employeeType: 'Piece',
+      status: 'Active',
+    );
+    final service = EmployeeFinancialApiService(
+      config: const AppConfig(
+        baseUrl: 'https://localhost:7262',
+        defaultUserName: 'admin',
+      ),
+      client: _FakeClient({
+        'https://localhost:7262/api/employees/22222222-2222-2222-2222-222222222222/production': jsonEncode({
+          'Message': 'Production created',
+          'Production': {
+            'Id': '55555555-5555-5555-5555-555555555555',
+            'EmployeeId': '22222222-2222-2222-2222-222222222222',
+            'Quantity': 12,
+            'ResolvedUnitRate': 8,
+            'CalculatedAmount': 96,
+          },
+        }),
+      }),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('ar'),
+        home: Scaffold(
+          body: EmployeeProductionDialog(
+            employee: employee,
+            apiService: service,
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('حفظ الإنتاج'));
+    await tester.pump();
+
+    expect(find.text('كمية صالحة مطلوبة'), findsOneWidget);
+    expect(find.text('سعر وحدة صالح مطلوب'), findsOneWidget);
+
+    await tester.enterText(find.byType(TextFormField).at(0), '12');
+    await tester.enterText(find.byType(TextFormField).at(1), '8');
+    await tester.tap(find.text('حفظ الإنتاج'));
+    await tester.pump();
+
+    expect(find.text('جارٍ الحفظ...'), findsOneWidget);
+  });
+
   testWidgets(
     'Employee editor validates required fields and blocks repeated saves',
     (tester) async {
@@ -361,6 +648,26 @@ void main() {
       expect(find.text('جارٍ الحفظ...'), findsOneWidget);
     },
   );
+}
+
+AuthController _authenticatedController() {
+  final controller = AuthController(
+    loginService: AuthApiService(
+      config: const AppConfig(baseUrl: 'https://localhost:7262'),
+      client: _FakeClient(const {}),
+    ),
+    sessionStore: LocalSessionStore(
+      databasePath: 'test_auth_shell.db',
+    ),
+  );
+  controller.currentUser = const AuthUser(
+    id: '11111111-1111-1111-1111-111111111111',
+    userName: 'admin',
+    displayName: 'مدير المعمل',
+    isActive: true,
+  );
+  controller.isRestoring = false;
+  return controller;
 }
 
 class _TestCustomerOfflineStore extends LocalSqliteStore {

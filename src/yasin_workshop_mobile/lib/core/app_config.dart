@@ -14,6 +14,7 @@ class AppConfig {
 
   String get healthUrl => '$baseUrl/health';
   String get statusUrl => '$baseUrl/api/status';
+  String get loginUrl => '$baseUrl/api/auth/login';
   String get customersUrl => '$baseUrl/api/customers';
   String get employeesUrl => '$baseUrl/api/employees';
 
