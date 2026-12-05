@@ -301,6 +301,137 @@ public static class EmployeeOperationalEndpoints
             });
         });
 
+        app.MapPost("/api/employees/{employeeId:guid}/compensation", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid employeeId, CreateEmployeeMonthlyCompensationApiRequest request, CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "employees.write", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            var service = new EmployeeFinancialService(dbContext);
+            var result = await service.SetMonthlyCompensationAsync(
+                employeeId,
+                request.Year,
+                request.Month,
+                request.CompensationType,
+                request.Amount,
+                request.Currency ?? "SAR",
+                request.Notes);
+
+            if (!result.IsSuccess)
+            {
+                return Results.BadRequest(new { result.Message });
+            }
+
+            return Results.Ok(new
+            {
+                result.Message,
+                Compensation = result.Compensation is null ? null : new
+                {
+                    result.Compensation.Id,
+                    result.Compensation.EmployeeId,
+                    result.Compensation.Year,
+                    result.Compensation.Month,
+                    result.Compensation.CompensationType,
+                    result.Compensation.Amount,
+                    result.Compensation.Currency,
+                    result.Compensation.IsCurrent,
+                    result.Compensation.Notes
+                }
+            });
+        });
+
+        app.MapPatch("/api/employees/{employeeId:guid}/expenses/{expenseId:guid}", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid employeeId, Guid expenseId, UpdateEmployeeExpenseApiRequest request, CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "employees.write", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            var expense = await dbContext.EmployeeExpenses
+                .AsNoTracking()
+                .FirstOrDefaultAsync(x => x.Id == expenseId && x.EmployeeId == employeeId, cancellationToken);
+            if (expense is null)
+            {
+                return Results.NotFound();
+            }
+
+            var service = new EmployeeFinancialService(dbContext);
+            var result = await service.UpdateExpenseAsync(new UpdateEmployeeExpenseRequest
+            {
+                ExpenseId = expenseId,
+                OperationDate = request.OperationDate,
+                Amount = request.Amount,
+                CreatedBy = string.IsNullOrWhiteSpace(request.CreatedBy) ? auth.UserName : request.CreatedBy,
+                AcceptedByPrivilege = request.AcceptedByPrivilege,
+                Reason = request.Reason,
+                Notes = request.Notes
+            });
+
+            if (!result.IsSuccess)
+            {
+                return Results.BadRequest(new { result.Message });
+            }
+
+            return Results.Ok(new
+            {
+                result.Message,
+                Expense = result.Expense is null ? null : new
+                {
+                    result.Expense.Id,
+                    result.Expense.EmployeeId,
+                    result.Expense.OperationDate,
+                    result.Expense.Amount,
+                    result.Expense.FirstSavedAt,
+                    result.Expense.UpdatedAt,
+                    result.Expense.CreatedBy,
+                    result.Expense.Notes
+                }
+            });
+        });
+
+        app.MapPost("/api/employees/{employeeId:guid}/settlements", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid employeeId, CreateEmployeeSettlementApiRequest request, CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "employees.write", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            var service = new EmployeeFinancialService(dbContext);
+            var result = await service.CreateSettlementAsync(new CreateEmployeeSettlementRequest
+            {
+                EmployeeId = employeeId,
+                SettlementDate = request.SettlementDate,
+                Amount = request.Amount,
+                CreatedBy = string.IsNullOrWhiteSpace(request.CreatedBy) ? auth.UserName : request.CreatedBy,
+                Notes = request.Notes
+            });
+
+            if (!result.IsSuccess)
+            {
+                return Results.BadRequest(new { result.Message });
+            }
+
+            return Results.Ok(new
+            {
+                result.Message,
+                Settlement = result.Settlement is null ? null : new
+                {
+                    result.Settlement.Id,
+                    result.Settlement.EmployeeId,
+                    result.Settlement.SettlementDate,
+                    result.Settlement.TotalAmount,
+                    result.Settlement.TotalAllocated,
+                    result.Settlement.Currency,
+                    result.Settlement.Status,
+                    result.Settlement.Notes
+                }
+            });
+        });
+
         app.MapGet("/api/employees/{employeeId:guid}/statement", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid employeeId, [FromQuery] int year, [FromQuery] int month, CancellationToken cancellationToken) =>
         {
             var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "employees.read", cancellationToken);
@@ -343,6 +474,34 @@ public static class EmployeeOperationalEndpoints
 
         var isAuthorized = await userSecurityService.HasPermissionAsync(user.Id, requiredPermission);
         return isAuthorized ? (true, user.UserName) : (false, string.Empty);
+    }
+
+    public sealed record CreateEmployeeMonthlyCompensationApiRequest
+    {
+        public int Year { get; init; }
+        public int Month { get; init; }
+        public string CompensationType { get; init; } = "Piece";
+        public decimal Amount { get; init; }
+        public string? Currency { get; init; }
+        public string? Notes { get; init; }
+    }
+
+    public sealed record UpdateEmployeeExpenseApiRequest
+    {
+        public DateTime? OperationDate { get; init; }
+        public decimal? Amount { get; init; }
+        public string? CreatedBy { get; init; }
+        public bool AcceptedByPrivilege { get; init; }
+        public string? Reason { get; init; }
+        public string? Notes { get; init; }
+    }
+
+    public sealed record CreateEmployeeSettlementApiRequest
+    {
+        public DateTime SettlementDate { get; init; }
+        public decimal Amount { get; init; }
+        public string? CreatedBy { get; init; }
+        public string? Notes { get; init; }
     }
 
     public sealed record UpdateEmployeeRequest

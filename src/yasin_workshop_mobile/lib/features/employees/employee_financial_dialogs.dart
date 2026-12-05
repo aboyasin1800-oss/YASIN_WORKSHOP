@@ -446,3 +446,413 @@ class _EmployeeStatementDialogState extends State<EmployeeStatementDialog> {
     );
   }
 }
+
+class EmployeeCompensationDialog extends StatefulWidget {
+  const EmployeeCompensationDialog({
+    super.key,
+    required this.employee,
+    required this.apiService,
+  });
+
+  final Employee employee;
+  final EmployeeFinancialApiService apiService;
+
+  @override
+  State<EmployeeCompensationDialog> createState() =>
+      _EmployeeCompensationDialogState();
+}
+
+class _EmployeeCompensationDialogState
+    extends State<EmployeeCompensationDialog> {
+  final _formKey = GlobalKey<FormState>();
+  final _amountController = TextEditingController();
+  final _notesController = TextEditingController();
+  int _year = DateTime.now().year;
+  int _month = DateTime.now().month;
+  String _compensationType = 'Piece';
+  bool _isSaving = false;
+  String? _errorMessage;
+
+  @override
+  void dispose() {
+    _amountController.dispose();
+    _notesController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (!(_formKey.currentState?.validate() ?? false) || _isSaving) return;
+    setState(() {
+      _isSaving = true;
+      _errorMessage = null;
+    });
+    try {
+      await widget.apiService.createCompensation(
+        employeeId: widget.employee.id,
+        year: _year,
+        month: _month,
+        compensationType: _compensationType,
+        amount: double.parse(_amountController.text.trim()),
+        notes: _notesController.text.trim().isEmpty
+            ? null
+            : _notesController.text.trim(),
+      );
+      if (!mounted) return;
+      Navigator.of(context).pop(true);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _isSaving = false;
+        _errorMessage = error is OperationalApiException
+            ? error.message
+            : 'تعذر حفظ التعويض الشهري.';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('تعويض شهري - ${widget.employee.name}'),
+      content: SizedBox(
+        width: 460,
+        child: Form(
+          key: _formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_errorMessage != null)
+                Text(
+                  _errorMessage!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: DropdownButtonFormField<int>(
+                      initialValue: _year,
+                      decoration: const InputDecoration(labelText: 'السنة'),
+                      items: List.generate(11, (index) {
+                        final year = DateTime.now().year - 10 + index;
+                        return DropdownMenuItem(value: year, child: Text('$year'));
+                      }),
+                      onChanged: (value) {
+                        if (value != null) setState(() => _year = value);
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: DropdownButtonFormField<int>(
+                      initialValue: _month,
+                      decoration: const InputDecoration(labelText: 'الشهر'),
+                      items: List.generate(12, (index) {
+                        final month = index + 1;
+                        return DropdownMenuItem(value: month, child: Text('$month'));
+                      }),
+                      onChanged: (value) {
+                        if (value != null) setState(() => _month = value);
+                      },
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                initialValue: _compensationType,
+                decoration: const InputDecoration(labelText: 'نوع التعويض'),
+                items: const [
+                  DropdownMenuItem(value: 'Piece', child: Text('قطعة')),
+                  DropdownMenuItem(value: 'Salary', child: Text('راتب')),
+                ],
+                onChanged: (value) {
+                  if (value != null) setState(() => _compensationType = value);
+                },
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _amountController,
+                decoration: const InputDecoration(labelText: 'المبلغ الشهري'),
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                validator: (value) {
+                  final parsed = double.tryParse(value?.trim() ?? '');
+                  return parsed == null || parsed < 0
+                      ? 'مبلغ شهري صالح مطلوب'
+                      : null;
+                },
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _notesController,
+                decoration: const InputDecoration(labelText: 'ملاحظات'),
+                maxLines: 2,
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _isSaving ? null : () => Navigator.of(context).pop(),
+          child: const Text('إلغاء'),
+        ),
+        FilledButton(
+          onPressed: _isSaving ? null : _submit,
+          child: Text(_isSaving ? 'جارٍ الحفظ...' : 'حفظ التعويض'),
+        ),
+      ],
+    );
+  }
+}
+
+class EmployeeSettlementDialog extends StatefulWidget {
+  const EmployeeSettlementDialog({
+    super.key,
+    required this.employee,
+    required this.apiService,
+  });
+
+  final Employee employee;
+  final EmployeeFinancialApiService apiService;
+
+  @override
+  State<EmployeeSettlementDialog> createState() =>
+      _EmployeeSettlementDialogState();
+}
+
+class _EmployeeSettlementDialogState extends State<EmployeeSettlementDialog> {
+  final _formKey = GlobalKey<FormState>();
+  final _amountController = TextEditingController();
+  final _notesController = TextEditingController();
+  DateTime _settlementDate = DateTime.now();
+  bool _isSaving = false;
+  String? _errorMessage;
+
+  @override
+  void dispose() {
+    _amountController.dispose();
+    _notesController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (!(_formKey.currentState?.validate() ?? false) || _isSaving) return;
+    setState(() {
+      _isSaving = true;
+      _errorMessage = null;
+    });
+    try {
+      await widget.apiService.createSettlement(
+        employeeId: widget.employee.id,
+        settlementDate: _settlementDate,
+        amount: double.parse(_amountController.text.trim()),
+        notes: _notesController.text.trim().isEmpty
+            ? null
+            : _notesController.text.trim(),
+      );
+      if (!mounted) return;
+      Navigator.of(context).pop(true);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _isSaving = false;
+        _errorMessage = error is OperationalApiException
+            ? error.message
+            : 'تعذر تسجيل التسوية.';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('تسوية موظف - ${widget.employee.name}'),
+      content: SizedBox(
+        width: 460,
+        child: Form(
+          key: _formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_errorMessage != null)
+                Text(
+                  _errorMessage!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  final picked = await showDatePicker(
+                    context: context,
+                    initialDate: _settlementDate,
+                    firstDate: DateTime(2020),
+                    lastDate: DateTime(2100),
+                  );
+                  if (picked != null) setState(() => _settlementDate = picked);
+                },
+                icon: const Icon(Icons.calendar_today_rounded),
+                label: Text('التاريخ: ${_settlementDate.year}-${_settlementDate.month.toString().padLeft(2, '0')}-${_settlementDate.day.toString().padLeft(2, '0')}'),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _amountController,
+                decoration: const InputDecoration(labelText: 'مبلغ التسوية'),
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                validator: (value) {
+                  final parsed = double.tryParse(value?.trim() ?? '');
+                  return parsed == null || parsed < 0
+                      ? 'مبلغ تسوية صالح مطلوب'
+                      : null;
+                },
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _notesController,
+                decoration: const InputDecoration(labelText: 'ملاحظات'),
+                maxLines: 2,
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _isSaving ? null : () => Navigator.of(context).pop(),
+          child: const Text('إلغاء'),
+        ),
+        FilledButton(
+          onPressed: _isSaving ? null : _submit,
+          child: Text(_isSaving ? 'جارٍ الحفظ...' : 'حفظ التسوية'),
+        ),
+      ],
+    );
+  }
+}
+
+class EmployeeExpenseCorrectionDialog extends StatefulWidget {
+  const EmployeeExpenseCorrectionDialog({
+    super.key,
+    required this.employee,
+    required this.apiService,
+  });
+
+  final Employee employee;
+  final EmployeeFinancialApiService apiService;
+
+  @override
+  State<EmployeeExpenseCorrectionDialog> createState() =>
+      _EmployeeExpenseCorrectionDialogState();
+}
+
+class _EmployeeExpenseCorrectionDialogState
+    extends State<EmployeeExpenseCorrectionDialog> {
+  final _formKey = GlobalKey<FormState>();
+  final _expenseIdController = TextEditingController();
+  final _amountController = TextEditingController();
+  final _reasonController = TextEditingController();
+  bool _acceptedByPrivilege = false;
+  bool _isSaving = false;
+  String? _errorMessage;
+
+  @override
+  void dispose() {
+    _expenseIdController.dispose();
+    _amountController.dispose();
+    _reasonController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (!(_formKey.currentState?.validate() ?? false) || _isSaving) return;
+    if (_acceptedByPrivilege && _reasonController.text.trim().isEmpty) {
+      setState(() => _errorMessage = 'Reason مطلوب للتصحيح المميز بعد 24 ساعة.');
+      return;
+    }
+
+    setState(() {
+      _isSaving = true;
+      _errorMessage = null;
+    });
+    try {
+      await widget.apiService.updateExpense(
+        employeeId: widget.employee.id,
+        expenseId: _expenseIdController.text.trim(),
+        amount: double.tryParse(_amountController.text.trim()),
+        acceptedByPrivilege: _acceptedByPrivilege,
+        reason: _reasonController.text.trim().isEmpty
+            ? null
+            : _reasonController.text.trim(),
+      );
+      if (!mounted) return;
+      Navigator.of(context).pop(true);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _isSaving = false;
+        _errorMessage = error is OperationalApiException
+            ? error.message
+            : 'تعذر تصحيح المصروف.';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('تصحيح مصروف - ${widget.employee.name}'),
+      content: SizedBox(
+        width: 460,
+        child: Form(
+          key: _formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_errorMessage != null)
+                Text(
+                  _errorMessage!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              TextFormField(
+                controller: _expenseIdController,
+                decoration: const InputDecoration(labelText: 'Expense ID'),
+                validator: (value) => value == null || value.trim().isEmpty
+                    ? 'معرف المصروف مطلوب'
+                    : null,
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _amountController,
+                decoration: const InputDecoration(labelText: 'المبلغ المصحح'),
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              ),
+              const SizedBox(height: 12),
+              CheckboxListTile(
+                value: _acceptedByPrivilege,
+                onChanged: (value) => setState(
+                  () => _acceptedByPrivilege = value ?? false,
+                ),
+                controlAffinity: ListTileControlAffinity.leading,
+                title: const Text('تصحيح مميز بعد مهلة 24 ساعة'),
+              ),
+              TextFormField(
+                controller: _reasonController,
+                enabled: _acceptedByPrivilege,
+                decoration: const InputDecoration(labelText: 'Reason للتصحيح المميز'),
+                maxLines: 2,
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _isSaving ? null : () => Navigator.of(context).pop(),
+          child: const Text('إلغاء'),
+        ),
+        FilledButton(
+          onPressed: _isSaving ? null : _submit,
+          child: Text(_isSaving ? 'جارٍ الحفظ...' : 'حفظ التصحيح'),
+        ),
+      ],
+    );
+  }
+}

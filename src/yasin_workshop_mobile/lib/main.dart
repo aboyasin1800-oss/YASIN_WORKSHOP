@@ -764,6 +764,52 @@ class EmployeeModuleViewState extends State<EmployeeModuleView> {
     }
   }
 
+  Future<void> _showCompensationDialog(Employee employee) async {
+    final financialApiService = widget.financialApiService;
+    if (financialApiService == null) return;
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (_) => EmployeeCompensationDialog(
+        employee: employee,
+        apiService: financialApiService,
+      ),
+    );
+    if (saved == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('تم حفظ التعويض الشهري لـ ${employee.name}.')),
+      );
+    }
+  }
+
+  Future<void> _showSettlementDialog(Employee employee) async {
+    final financialApiService = widget.financialApiService;
+    if (financialApiService == null) return;
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (_) => EmployeeSettlementDialog(
+        employee: employee,
+        apiService: financialApiService,
+      ),
+    );
+    if (saved == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('تم حفظ تسوية ${employee.name}.')),
+      );
+    }
+  }
+
+  Future<void> _showExpenseCorrectionDialog(Employee employee) async {
+    final financialApiService = widget.financialApiService;
+    if (financialApiService == null) return;
+    await showDialog<void>(
+      context: context,
+      builder: (_) => EmployeeExpenseCorrectionDialog(
+        employee: employee,
+        apiService: financialApiService,
+      ),
+    );
+  }
+
   Future<void> _showStatementDialog(Employee employee) async {
     final financialApiService = widget.financialApiService;
     if (financialApiService == null) {
@@ -930,6 +976,15 @@ class EmployeeModuleViewState extends State<EmployeeModuleView> {
                                         case 'expense':
                                           _showExpenseDialog(employee);
                                           break;
+                                        case 'compensation':
+                                          _showCompensationDialog(employee);
+                                          break;
+                                        case 'correction':
+                                          _showExpenseCorrectionDialog(employee);
+                                          break;
+                                        case 'settlement':
+                                          _showSettlementDialog(employee);
+                                          break;
                                         case 'statement':
                                           _showStatementDialog(employee);
                                           break;
@@ -943,6 +998,18 @@ class EmployeeModuleViewState extends State<EmployeeModuleView> {
                                       PopupMenuItem(
                                         value: 'expense',
                                         child: Text('مصروف/سحب'),
+                                      ),
+                                      PopupMenuItem(
+                                        value: 'compensation',
+                                        child: Text('تعويض شهري'),
+                                      ),
+                                      PopupMenuItem(
+                                        value: 'correction',
+                                        child: Text('تصحيح مصروف'),
+                                      ),
+                                      PopupMenuItem(
+                                        value: 'settlement',
+                                        child: Text('تسوية الموظف'),
                                       ),
                                       PopupMenuItem(
                                         value: 'statement',

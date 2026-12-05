@@ -68,6 +68,81 @@ class EmployeeFinancialApiService {
     return _decodedMap(response.body, 'استجابة تسجيل المصروف غير صالحة.');
   }
 
+  Future<Map<String, dynamic>> createCompensation({
+    required String employeeId,
+    required int year,
+    required int month,
+    required String compensationType,
+    required double amount,
+    String? notes,
+  }) async {
+    final response = await client
+        .post(
+          Uri.parse('${config.baseUrl}/api/employees/$employeeId/compensation'),
+          headers: _headers,
+          body: jsonEncode({
+            'Year': year,
+            'Month': month,
+            'CompensationType': compensationType,
+            'Amount': amount,
+            'Currency': 'SAR',
+            'Notes': notes,
+          }),
+        )
+        .timeout(const Duration(seconds: 8));
+    _ensureSuccess(response);
+    return _decodedMap(response.body, 'استجابة تعويض الموظف غير صالحة.');
+  }
+
+  Future<Map<String, dynamic>> updateExpense({
+    required String employeeId,
+    required String expenseId,
+    DateTime? operationDate,
+    double? amount,
+    String? createdBy,
+    bool acceptedByPrivilege = false,
+    String? reason,
+    String? notes,
+  }) async {
+    final response = await client
+        .patch(
+          Uri.parse('${config.baseUrl}/api/employees/$employeeId/expenses/$expenseId'),
+          headers: _headers,
+          body: jsonEncode({
+            'OperationDate': operationDate?.toUtc().toIso8601String(),
+            'Amount': amount,
+            'CreatedBy': createdBy,
+            'AcceptedByPrivilege': acceptedByPrivilege,
+            'Reason': reason,
+            'Notes': notes,
+          }),
+        )
+        .timeout(const Duration(seconds: 8));
+    _ensureSuccess(response);
+    return _decodedMap(response.body, 'استجابة تصحيح المصروف غير صالحة.');
+  }
+
+  Future<Map<String, dynamic>> createSettlement({
+    required String employeeId,
+    required DateTime settlementDate,
+    required double amount,
+    String? notes,
+  }) async {
+    final response = await client
+        .post(
+          Uri.parse('${config.baseUrl}/api/employees/$employeeId/settlements'),
+          headers: _headers,
+          body: jsonEncode({
+            'SettlementDate': settlementDate.toUtc().toIso8601String(),
+            'Amount': amount,
+            'Notes': notes,
+          }),
+        )
+        .timeout(const Duration(seconds: 8));
+    _ensureSuccess(response);
+    return _decodedMap(response.body, 'استجابة تسوية الموظف غير صالحة.');
+  }
+
   Future<Map<String, dynamic>> fetchStatement({
     required String employeeId,
     required int year,
