@@ -225,6 +225,57 @@ public sealed class MessagingOperationalFoundationTests
     }
 
     [Fact]
+    public async Task TemporaryProviderFailure_SchedulesBackoffWithoutLosingBusinessRecord()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        var customerId = Guid.NewGuid();
+        dbContext.Customers.Add(new Customer
+        {
+            Id = customerId,
+            Name = "Al Noor Textile",
+            WhatsApp = "0501111111",
+            Status = "Active",
+            IsArchived = false,
+            CreatedAt = DateTime.UtcNow
+        });
+        dbContext.MessageTemplates.Add(new MessageTemplate
+        {
+            Id = Guid.NewGuid(),
+            TemplateCode = "customer_statement",
+            TemplateName = "Customer Statement",
+            Channel = "WhatsApp",
+            BodyTemplate = "Statement for {{customerName}}",
+            IsActive = true,
+            CreatedAt = DateTime.UtcNow
+        });
+        await dbContext.SaveChangesAsync();
+
+        var service = new MessageOperationalService(dbContext, new FakeMessageTransport { ShouldFail = true });
+        var queued = await service.QueueMessageAsync(new EnqueueMessageRequest
+        {
+            IdempotencyKey = "backoff-1",
+            TemplateCode = "customer_statement",
+            RecipientType = "Customer",
+            RecipientReference = customerId.ToString("D"),
+            Payload = "{\"customerName\":\"Al Noor Textile\"}"
+        });
+
+        var processed = await service.ProcessPendingMessagesAsync();
+
+        Assert.Single(processed);
+        var entry = processed.Single();
+        Assert.Equal("RetryScheduled", entry.Status);
+        Assert.Equal(1, entry.AttemptCount);
+        Assert.True(entry.NextAttemptAt > DateTime.UtcNow);
+        Assert.Equal(1, await dbContext.MessageAttempts.CountAsync(x => x.MessageOutboxId == entry.Id));
+        Assert.True(await dbContext.Customers.AnyAsync(x => x.Id == customerId));
+    }
+
+    [Fact]
     public async Task BuildStatementSummary_UsesFinancialPostingsAsSourceOfTruth()
     {
         var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()

@@ -6,12 +6,14 @@ import 'package:http/http.dart' as http;
 import 'package:yasin_workshop_mobile/core/app_config.dart';
 import 'package:yasin_workshop_mobile/core/auth/auth_session.dart';
 import 'package:yasin_workshop_mobile/core/offline/local_sync_store.dart';
+import 'package:yasin_workshop_mobile/core/offline/sync_models.dart';
 import 'package:yasin_workshop_mobile/data/api_client.dart';
 import 'package:yasin_workshop_mobile/features/customers/models/customer.dart';
 import 'package:yasin_workshop_mobile/features/customers/services/customer_api_service.dart';
 import 'package:yasin_workshop_mobile/features/customers/services/customer_offline_service.dart';
 import 'package:yasin_workshop_mobile/features/employees/models/employee.dart';
 import 'package:yasin_workshop_mobile/features/employees/services/employee_api_service.dart';
+import 'package:yasin_workshop_mobile/features/employees/services/employee_offline_service.dart';
 import 'package:yasin_workshop_mobile/features/employees/services/employee_financial_api_service.dart';
 import 'package:yasin_workshop_mobile/features/employees/employee_financial_dialogs.dart';
 import 'package:yasin_workshop_mobile/features/messaging/messaging_api_service.dart';
@@ -336,11 +338,14 @@ void main() {
   testWidgets('Employee module shows error state when backend fails', (
     tester,
   ) async {
+    final offlineService = _EmptyEmployeeOfflineService();
+
     await tester.pumpWidget(
       MaterialApp(
         locale: const Locale('ar'),
         home: EmployeeModuleView(
           apiService: _FakeEmployeeApiService.error('فشل الخادم'),
+          offlineService: offlineService,
         ),
       ),
     );
@@ -623,6 +628,58 @@ void main() {
   });
 
   testWidgets(
+    'Employee editor Enter navigation and unsaved outside-dismiss protection',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => Center(
+                child: ElevatedButton(
+                  onPressed: () => showDialog<EmployeeDraft>(
+                    context: context,
+                    builder: (_) => EmployeeEditorDialog(
+                      apiService: _FakeEmployeeApiService(const []),
+                      mode: EmployeeEditorMode.create,
+                    ),
+                  ),
+                  child: const Text('فتح الموظف'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('فتح الموظف'));
+      await tester.pumpAndSettle();
+
+      final codeField = find.byType(TextFormField).at(0);
+      await tester.enterText(codeField, 'EMP-NAV');
+      await tester.testTextInput.receiveAction(TextInputAction.next);
+      await tester.pump();
+
+      final nameField = find.byType(TextFormField).at(1);
+      await tester.enterText(nameField, 'موظف حماية');
+
+      final nameWidget = tester.widget<TextFormField>(nameField);
+      expect(nameWidget.controller?.text, 'موظف حماية');
+      await tester.tapAt(const Offset(2, 2));
+      await tester.pumpAndSettle();
+
+      expect(find.text('تجاهل التغييرات؟'), findsOneWidget);
+      await tester.tap(find.text('متابعة التعديل'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('إضافة موظف جديد'), findsOneWidget);
+      expect(
+        tester.widget<TextFormField>(find.byType(TextFormField).at(1)).controller?.text,
+        'موظف حماية',
+      );
+    },
+  );
+
+  testWidgets(
     'Employee editor validates required fields and blocks repeated saves',
     (tester) async {
       await tester.pumpWidget(
@@ -668,6 +725,14 @@ AuthController _authenticatedController() {
   );
   controller.isRestoring = false;
   return controller;
+}
+
+class _EmptyEmployeeOfflineService extends EmployeeOfflineService {
+  @override
+  Future<List<Employee>> getLocalEmployees() async => const [];
+
+  @override
+  Future<List<SyncOutboxOperation>> getPendingOperations() async => const [];
 }
 
 class _TestCustomerOfflineStore extends LocalSqliteStore {

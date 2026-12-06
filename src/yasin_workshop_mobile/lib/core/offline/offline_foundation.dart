@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'local_sync_store.dart';
@@ -132,6 +133,6 @@ class OfflineFoundation {
     if (baseVersion != null && baseVersion.isNotEmpty) {
       encoded['baseVersion'] = baseVersion;
     }
-    return encoded.toString();
+    return jsonEncode(encoded);
   }
 }

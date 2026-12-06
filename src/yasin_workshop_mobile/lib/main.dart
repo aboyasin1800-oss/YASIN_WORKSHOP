@@ -11,6 +11,7 @@ import 'features/customers/services/customer_offline_service.dart';
 import 'features/employees/models/employee.dart';
 import 'features/employees/services/employee_api_service.dart';
 import 'features/employees/services/employee_financial_api_service.dart';
+import 'features/employees/services/employee_offline_service.dart';
 import 'features/employees/employee_financial_dialogs.dart';
 import 'features/suppliers/services/supplier_api_service.dart';
 import 'features/suppliers/supplier_module.dart';
@@ -171,6 +172,8 @@ class _FoundationHomeScreenState extends State<FoundationHomeScreen> {
         key: _employeeModuleKey,
         apiService: _employeeApiService,
         financialApiService: _employeeFinancialApiService,
+        baseUrl: _authenticatedConfig.baseUrl,
+        userName: _authenticatedConfig.defaultUserName,
       ),
       SupplierModuleView(apiService: _supplierApiService),
       _MessagingAndStatementsView(
@@ -628,19 +631,28 @@ class EmployeeModuleView extends StatefulWidget {
     super.key,
     required this.apiService,
     this.financialApiService,
+    this.offlineService,
+    this.baseUrl = 'http://127.0.0.1:5200',
+    this.userName = 'customer-sync-proof-user',
   });
 
   final EmployeeApiServiceContract apiService;
   final EmployeeFinancialApiService? financialApiService;
+  final EmployeeOfflineService? offlineService;
+  final String baseUrl;
+  final String userName;
 
   @override
   State<EmployeeModuleView> createState() => EmployeeModuleViewState();
 }
 
 class EmployeeModuleViewState extends State<EmployeeModuleView> {
+  late final EmployeeOfflineService _offlineService =
+      widget.offlineService ?? EmployeeOfflineService();
   bool _isLoading = true;
   String? _errorMessage;
   List<Employee> _employees = const [];
+  final Set<String> _pendingSyncEmployeeIds = <String>{};
 
   @override
   void initState() {
@@ -663,10 +675,44 @@ class EmployeeModuleViewState extends State<EmployeeModuleView> {
         _employees = employees;
         _isLoading = false;
       });
+
+      await _offlineService.pushPendingEmployees(
+        baseUrl: widget.baseUrl,
+        userName: widget.userName,
+      );
+      await _offlineService.pullEmployees(
+        baseUrl: widget.baseUrl,
+        userName: widget.userName,
+      );
+      final remainingOperations =
+          await _offlineService.getPendingOperations();
+      if (!mounted) return;
+      setState(() {
+        _pendingSyncEmployeeIds
+          ..clear()
+          ..addAll(
+            remainingOperations.map((operation) => operation.entityId),
+          );
+      });
     } catch (error) {
-      if (!mounted) {
+      try {
+        final localEmployees = await _offlineService.getLocalEmployees();
+        final pendingOperations =
+            await _offlineService.getPendingOperations();
+        if (!mounted) return;
+        setState(() {
+          _employees = localEmployees;
+          _pendingSyncEmployeeIds
+            ..clear()
+            ..addAll(pendingOperations.map((operation) => operation.entityId));
+          _isLoading = false;
+          _errorMessage = localEmployees.isEmpty
+              ? _friendlyErrorMessage(error)
+              : null;
+        });
         return;
-      }
+      } catch (_) {}
+      if (!mounted) return;
       setState(() {
         _isLoading = false;
         _errorMessage = _friendlyErrorMessage(error);
@@ -709,12 +755,27 @@ class EmployeeModuleViewState extends State<EmployeeModuleView> {
         SnackBar(content: Text('تمت إضافة الموظف: ${created.name}')),
       );
     } catch (error) {
-      if (!mounted) {
-        return;
+      try {
+        final localEmployee =
+            await _offlineService.saveEmployeeOffline(result);
+        if (!mounted) return;
+        setState(() {
+          _employees = [localEmployee, ..._employees];
+          _pendingSyncEmployeeIds.add(localEmployee.id);
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'تم حفظ الموظف محليًا وبانتظار المزامنة: ${localEmployee.name}',
+            ),
+          ),
+        );
+      } catch (_) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('فشل حفظ الموظف: ${error.toString()}')),
+        );
       }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('فشل حفظ الموظف: ${error.toString()}')),
-      );
     }
   }
 
@@ -1017,6 +1078,10 @@ class EmployeeModuleViewState extends State<EmployeeModuleView> {
                                       ),
                                     ],
                                   ),
+                                  if (_pendingSyncEmployeeIds.contains(employee.id))
+                                    const Chip(
+                                      label: Text('بانتظار المزامنة'),
+                                    ),
                                   Chip(
                                     label: Text(
                                       employee.isArchived ? 'مؤرشف' : 'نشط',
@@ -1061,6 +1126,14 @@ class EmployeeEditorDialog extends StatefulWidget {
 }
 
 class _EmployeeEditorDialogState extends State<EmployeeEditorDialog> {
+  final _employeeCodeFocus = FocusNode();
+  final _nameFocus = FocusNode();
+  final _phoneFocus = FocusNode();
+  final _whatsAppFocus = FocusNode();
+  final _emailFocus = FocusNode();
+  final _employeeTypeFocus = FocusNode();
+  final _statusFocus = FocusNode();
+  final _notesFocus = FocusNode();
   final _formKey = GlobalKey<FormState>();
   final _employeeCodeController = TextEditingController();
   final _nameController = TextEditingController();
@@ -1074,6 +1147,16 @@ class _EmployeeEditorDialogState extends State<EmployeeEditorDialog> {
   String? _errorMessage;
   DateTime? _startDate;
   DateTime? _endDate;
+  late String _initialEmployeeCode;
+  late String _initialName;
+  late String _initialPhone;
+  late String _initialWhatsApp;
+  late String _initialEmail;
+  late String _initialEmployeeType;
+  late String _initialStatus;
+  late String _initialNotes;
+  DateTime? _initialStartDate;
+  DateTime? _initialEndDate;
 
   @override
   void initState() {
@@ -1091,6 +1174,85 @@ class _EmployeeEditorDialogState extends State<EmployeeEditorDialog> {
       _startDate = employee.startDate;
       _endDate = employee.endDate;
     }
+
+    _initialEmployeeCode = _employeeCodeController.text;
+    _initialName = _nameController.text;
+    _initialPhone = _phoneController.text;
+    _initialWhatsApp = _whatsAppController.text;
+    _initialEmail = _emailController.text;
+    _initialEmployeeType = _employeeTypeController.text;
+    _initialStatus = _statusController.text;
+    _initialNotes = _notesController.text;
+    _initialStartDate = _startDate;
+    _initialEndDate = _endDate;
+
+    for (final controller in <TextEditingController>[
+      _employeeCodeController,
+      _nameController,
+      _phoneController,
+      _whatsAppController,
+      _emailController,
+      _employeeTypeController,
+      _statusController,
+      _notesController,
+    ]) {
+      controller.addListener(_onFormChanged);
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _employeeCodeFocus.requestFocus();
+    });
+  }
+
+  bool get _isDirty {
+    if (_employeeCodeController.text != _initialEmployeeCode) return true;
+    if (_nameController.text != _initialName) return true;
+    if (_phoneController.text != _initialPhone) return true;
+    if (_whatsAppController.text != _initialWhatsApp) return true;
+    if (_emailController.text != _initialEmail) return true;
+    if (_employeeTypeController.text != _initialEmployeeType) return true;
+    if (_statusController.text != _initialStatus) return true;
+    if (_notesController.text != _initialNotes) return true;
+    if (_startDate != _initialStartDate) return true;
+    if (_endDate != _initialEndDate) return true;
+    return false;
+  }
+
+  void _onFormChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _tryClose() async {
+    if (_isSaving) return;
+    if (!_isDirty) {
+      Navigator.of(context).pop();
+      return;
+    }
+
+    final discard = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        title: const Text('تجاهل التغييرات؟'),
+        content: const Text(
+          'يوجد بيانات موظف غير محفوظة. هل تريد متابعة التعديل أم تجاهل التغييرات؟',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('متابعة التعديل'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('تجاهل التغييرات'),
+          ),
+        ],
+      ),
+    );
+
+    if (discard == true && mounted) {
+      Navigator.of(context).pop();
+    }
   }
 
   @override
@@ -1099,7 +1261,12 @@ class _EmployeeEditorDialogState extends State<EmployeeEditorDialog> {
         ? 'تعديل الموظف'
         : 'إضافة موظف جديد';
 
-    return AlertDialog(
+    return PopScope(
+      canPop: !_isDirty && !_isSaving,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) _tryClose();
+      },
+      child: AlertDialog(
       title: Text(title),
       content: SingleChildScrollView(
         child: Form(
@@ -1117,6 +1284,9 @@ class _EmployeeEditorDialogState extends State<EmployeeEditorDialog> {
                 ),
               TextFormField(
                 controller: _employeeCodeController,
+                focusNode: _employeeCodeFocus,
+                textInputAction: TextInputAction.next,
+                onFieldSubmitted: (_) => _nameFocus.requestFocus(),
                 decoration: const InputDecoration(labelText: 'رمز الموظف'),
                 textDirection: TextDirection.ltr,
                 validator: (value) => (value == null || value.trim().isEmpty)
@@ -1126,6 +1296,9 @@ class _EmployeeEditorDialogState extends State<EmployeeEditorDialog> {
               const SizedBox(height: 12),
               TextFormField(
                 controller: _nameController,
+                focusNode: _nameFocus,
+                textInputAction: TextInputAction.next,
+                onFieldSubmitted: (_) => _phoneFocus.requestFocus(),
                 decoration: const InputDecoration(labelText: 'اسم الموظف'),
                 validator: (value) => (value == null || value.trim().isEmpty)
                     ? 'اسم الموظف مطلوب'
@@ -1134,18 +1307,27 @@ class _EmployeeEditorDialogState extends State<EmployeeEditorDialog> {
               const SizedBox(height: 12),
               TextFormField(
                 controller: _phoneController,
+                focusNode: _phoneFocus,
+                textInputAction: TextInputAction.next,
+                onFieldSubmitted: (_) => _whatsAppFocus.requestFocus(),
                 decoration: const InputDecoration(labelText: 'الهاتف'),
                 keyboardType: TextInputType.phone,
               ),
               const SizedBox(height: 12),
               TextFormField(
                 controller: _whatsAppController,
+                focusNode: _whatsAppFocus,
+                textInputAction: TextInputAction.next,
+                onFieldSubmitted: (_) => _emailFocus.requestFocus(),
                 decoration: const InputDecoration(labelText: 'واتساب'),
                 keyboardType: TextInputType.phone,
               ),
               const SizedBox(height: 12),
               TextFormField(
                 controller: _emailController,
+                focusNode: _emailFocus,
+                textInputAction: TextInputAction.next,
+                onFieldSubmitted: (_) => _employeeTypeFocus.requestFocus(),
                 decoration: const InputDecoration(
                   labelText: 'البريد الإلكتروني',
                 ),
@@ -1154,11 +1336,17 @@ class _EmployeeEditorDialogState extends State<EmployeeEditorDialog> {
               const SizedBox(height: 12),
               TextFormField(
                 controller: _employeeTypeController,
+                focusNode: _employeeTypeFocus,
+                textInputAction: TextInputAction.next,
+                onFieldSubmitted: (_) => _statusFocus.requestFocus(),
                 decoration: const InputDecoration(labelText: 'نوع الموظف'),
               ),
               const SizedBox(height: 12),
               TextFormField(
                 controller: _statusController,
+                focusNode: _statusFocus,
+                textInputAction: TextInputAction.next,
+                onFieldSubmitted: (_) => _notesFocus.requestFocus(),
                 decoration: const InputDecoration(labelText: 'الحالة'),
               ),
               const SizedBox(height: 12),
@@ -1212,6 +1400,9 @@ class _EmployeeEditorDialogState extends State<EmployeeEditorDialog> {
               const SizedBox(height: 12),
               TextFormField(
                 controller: _notesController,
+                focusNode: _notesFocus,
+                textInputAction: TextInputAction.done,
+                onFieldSubmitted: (_) => _submit(),
                 decoration: const InputDecoration(labelText: 'ملاحظات'),
                 maxLines: 3,
               ),
@@ -1221,7 +1412,7 @@ class _EmployeeEditorDialogState extends State<EmployeeEditorDialog> {
       ),
       actions: [
         TextButton(
-          onPressed: _isSaving ? null : () => Navigator.of(context).pop(),
+          onPressed: _isSaving ? null : _tryClose,
           child: const Text('إلغاء'),
         ),
         FilledButton(
@@ -1229,6 +1420,7 @@ class _EmployeeEditorDialogState extends State<EmployeeEditorDialog> {
           child: Text(_isSaving ? 'جارٍ الحفظ...' : 'حفظ'),
         ),
       ],
+      ),
     );
   }
 
@@ -1326,6 +1518,26 @@ class _EmployeeEditorDialogState extends State<EmployeeEditorDialog> {
 
   @override
   void dispose() {
+    for (final controller in <TextEditingController>[
+      _employeeCodeController,
+      _nameController,
+      _phoneController,
+      _whatsAppController,
+      _emailController,
+      _employeeTypeController,
+      _statusController,
+      _notesController,
+    ]) {
+      controller.removeListener(_onFormChanged);
+    }
+    _employeeCodeFocus.dispose();
+    _nameFocus.dispose();
+    _phoneFocus.dispose();
+    _whatsAppFocus.dispose();
+    _emailFocus.dispose();
+    _employeeTypeFocus.dispose();
+    _statusFocus.dispose();
+    _notesFocus.dispose();
     _employeeCodeController.dispose();
     _nameController.dispose();
     _phoneController.dispose();

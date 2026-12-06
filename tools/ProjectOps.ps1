@@ -288,23 +288,63 @@ function Wait-ForHealth {
 }
 
 function Stop-TrackedProjectApi {
-    $pidFile = Join-Path $script:RuntimeLogDir 'api.pid.txt'
-    if (-not (Test-Path $pidFile)) {
-        return $false
+    $candidatePids = [System.Collections.Generic.List[int]]::new()
+
+    foreach ($pidFile in @(Get-ChildItem -Path $script:RuntimeLogDir -Filter '*.pid.txt' -File -ErrorAction SilentlyContinue)) {
+        try {
+            $pid = [int](Get-Content -Path $pidFile.FullName -Raw).Trim()
+            if ($pid -gt 0 -and -not $candidatePids.Contains($pid)) {
+                $candidatePids.Add($pid)
+            }
+        }
+        catch {
+            continue
+        }
     }
 
-    $managedPid = [int](Get-Content -Path $pidFile -Raw).Trim()
-    if ($managedPid -le 0) {
-        return $false
+    $trackedPorts = [System.Collections.Generic.List[int]]::new()
+    foreach ($port in 5090..5099) {
+        $trackedPorts.Add($port)
+    }
+    $trackedPorts.Add(5200)
+
+    foreach ($listener in @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue)) {
+        if ($trackedPorts.Contains([int]$listener.LocalPort) -and -not $candidatePids.Contains([int]$listener.OwningProcess)) {
+            $candidatePids.Add([int]$listener.OwningProcess)
+        }
     }
 
-    $process = Get-Process -Id $managedPid -ErrorAction SilentlyContinue
-    if ($null -eq $process) {
-        return $false
+    $projectApiRoot = Join-Path $script:Root 'src\YasinWorkshop.Api'
+    $escapedApiProject = [regex]::Escape($script:ApiProject)
+    $stopped = $false
+
+    foreach ($candidatePid in $candidatePids) {
+        $process = Get-CimInstance Win32_Process -Filter "ProcessId = $candidatePid" -ErrorAction SilentlyContinue
+        if ($null -eq $process) {
+            continue
+        }
+
+        $executablePath = [string]$process.ExecutablePath
+        $commandLine = [string]$process.CommandLine
+        $belongsToProject = (
+            $executablePath.StartsWith($projectApiRoot, [System.StringComparison]::OrdinalIgnoreCase) -or
+            $commandLine -match $escapedApiProject -or
+            ($executablePath -match 'YasinWorkshop\.Api\.exe$' -and $executablePath.StartsWith($script:Root, [System.StringComparison]::OrdinalIgnoreCase))
+        )
+
+        if (-not $belongsToProject) {
+            continue
+        }
+
+        Stop-Process -Id $candidatePid -Force -ErrorAction Stop
+        $stopped = $true
     }
 
-    Stop-Process -Id $managedPid -Force
-    return $true
+    foreach ($pidFile in @(Get-ChildItem -Path $script:RuntimeLogDir -Filter '*.pid.txt' -File -ErrorAction SilentlyContinue)) {
+        Remove-Item -Path $pidFile.FullName -Force -ErrorAction SilentlyContinue
+    }
+
+    return $stopped
 }
 
 function Get-ProjectIdentitySummary {

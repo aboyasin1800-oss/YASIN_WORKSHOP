@@ -1,4 +1,7 @@
 import 'dart:convert';
+import 'dart:math';
+
+import 'package:http/http.dart' as http;
 
 import '../../../core/offline/local_sync_store.dart';
 import '../../../core/offline/offline_foundation.dart';
@@ -162,6 +165,133 @@ class EmployeeOfflineService {
 
   Future<List<SyncOutboxOperation>> getPendingOperations() async {
     return _foundation.getPendingOperations(entityType: 'employee');
+  }
+
+  Future<int> pushPendingEmployees({
+    required String baseUrl,
+    required String userName,
+    http.Client? client,
+  }) async {
+    final clientToUse = client ?? http.Client();
+    final operations = await _foundation.getPendingOperations(entityType: 'employee');
+    var syncCount = 0;
+
+    for (final operation in operations) {
+      final payloadMap = jsonDecode(operation.payload) as Map<String, dynamic>;
+      final requestBody = {
+        'operationId': _newGuid(),
+        'clientId': _newGuid(),
+        'entityType': 'employee',
+        'entityId': operation.entityId,
+        'operationType': operation.operationType.name,
+        'payload': jsonEncode(payloadMap),
+        'baseVersion': '',
+        'idempotencyKey': operation.idempotencyKey,
+      };
+
+      final response = await clientToUse
+          .post(
+            Uri.parse('$baseUrl/api/employee-sync/push'),
+            headers: {
+              'Content-Type': 'application/json',
+              'X-User-Name': userName,
+            },
+            body: jsonEncode(requestBody),
+          )
+          .timeout(const Duration(seconds: 8));
+
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        await _store.deleteOutboxOperation(operation.operationId);
+        final employeeCode = payloadMap['employeeCode']?.toString() ?? '';
+        await _store.saveLocalEntity(
+          'employee',
+          employeeCode,
+          payloadMap,
+          id: operation.entityId,
+          syncState: SyncState.synced,
+        );
+        syncCount += 1;
+      } else {
+        await _foundation.updateOperationState(
+          operation.operationId,
+          response.statusCode == 409 ? SyncState.conflict : SyncState.failed,
+          lastError: response.body,
+        );
+      }
+    }
+
+    return syncCount;
+  }
+
+  Future<int> pullEmployees({
+    required String baseUrl,
+    required String userName,
+    String fromVersion = '',
+    http.Client? client,
+  }) async {
+    final clientToUse = client ?? http.Client();
+    final uri = Uri.parse('$baseUrl/api/employee-sync/pull').replace(
+      queryParameters: fromVersion.isEmpty ? null : {'fromVersion': fromVersion},
+    );
+    final response = await clientToUse
+        .get(uri, headers: {'X-User-Name': userName})
+        .timeout(const Duration(seconds: 8));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      return 0;
+    }
+
+    final decoded = jsonDecode(response.body);
+    if (decoded is! Map<String, dynamic>) return 0;
+    final items = decoded['items'];
+    if (items is! List) return 0;
+
+    var pulled = 0;
+    for (final item in items.whereType<Map<String, dynamic>>()) {
+      final payloadText = item['payload']?.toString();
+      if (payloadText == null) continue;
+      final payload = jsonDecode(payloadText);
+      if (payload is! Map<String, dynamic>) continue;
+
+      final localEntities = await _store.getLocalEntities('employee');
+      final employeeCode = payload['employeeCode']?.toString() ?? '';
+      final pendingConflict = localEntities.any((row) {
+        final rowPayload = jsonDecode(row['payload'] as String);
+        return row['sync_state'] == SyncState.pending.name &&
+            rowPayload is Map<String, dynamic> &&
+            rowPayload['employeeCode']?.toString() == employeeCode;
+      });
+
+      if (pendingConflict) {
+        await _foundation.recordConflict(
+          entityType: 'employee',
+          entityId: item['entityId']?.toString() ?? '',
+          localVersion: 'pending-local',
+          serverVersion: item['version']?.toString() ?? '',
+          conflictDetails: 'Employee local pending record conflicts with server record.',
+        );
+        continue;
+      }
+
+      await _store.saveLocalEntity(
+        'employee',
+        employeeCode,
+        payload,
+        id: item['entityId']?.toString(),
+        syncState: SyncState.synced,
+      );
+      pulled += 1;
+    }
+
+    return pulled;
+  }
+
+  static String _newGuid() {
+    final random = Random();
+    final values = List<int>.generate(16, (_) => random.nextInt(256));
+    values[6] = (values[6] & 0x0F) | 0x40;
+    values[8] = (values[8] & 0x3F) | 0x80;
+    final hex = values.map((value) => value.toRadixString(16).padLeft(2, '0')).join();
+    return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
   }
 
   Future<void> clear() async {

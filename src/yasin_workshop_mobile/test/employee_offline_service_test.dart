@@ -1,9 +1,44 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:yasin_workshop_mobile/core/offline/local_sync_store.dart';
 import 'package:yasin_workshop_mobile/core/offline/sync_models.dart';
 import 'package:yasin_workshop_mobile/features/employees/models/employee.dart';
 import 'package:yasin_workshop_mobile/features/employees/services/employee_financial_offline_service.dart';
 import 'package:yasin_workshop_mobile/features/employees/services/employee_offline_service.dart';
+
+class _EmployeePushPullClient extends http.BaseClient {
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final body = request.method == 'POST'
+        ? jsonEncode({'isSuccess': true, 'resultCode': 'created', 'message': 'ok'})
+        : jsonEncode({
+            'items': [
+              {
+                'entityId': 'employee-pulled-1',
+                'version': '2026-12-05T00:00:00.000Z',
+                'payload': jsonEncode({
+                  'id': 'employee-pulled-1',
+                  'employeeCode': 'EMP-PULLED',
+                  'name': 'موظف مزامن',
+                  'employeeType': 'Piece',
+                  'status': 'Active',
+                  'isArchived': false,
+                }),
+              },
+            ],
+            'nextVersion': '2026-12-05T00:00:00.000Z',
+            'hasMore': false,
+          });
+
+    return http.StreamedResponse(
+      Stream.value(utf8.encode(body)),
+      200,
+      headers: {'content-type': 'application/json'},
+    );
+  }
+}
 
 void main() {
   group('employee offline foundation integration', () {
@@ -60,6 +95,46 @@ void main() {
       expect(pending.first.syncState, SyncState.pending);
 
       await reopened.close();
+    });
+
+    test('employee push and pull keep pending state and server records consistent', () async {
+      final dbPath = await LocalSqliteStore.createTestDatabasePath();
+      final service = EmployeeOfflineService(
+        store: LocalSqliteStore(databasePath: dbPath),
+      );
+      await service.clear();
+
+      await service.saveEmployeeOffline(
+        EmployeeDraft(
+          employeeCode: 'EMP-PUSH',
+          name: 'موظف انتظار',
+          employeeType: 'Piece',
+        ),
+      );
+
+      final client = _EmployeePushPullClient();
+      final pushed = await service.pushPendingEmployees(
+        baseUrl: 'http://127.0.0.1:5200',
+        userName: 'admin',
+        client: client,
+      );
+      expect(pushed, 1);
+      expect(await service.getPendingOperations(), isEmpty);
+
+      final pulled = await service.pullEmployees(
+        baseUrl: 'http://127.0.0.1:5200',
+        userName: 'admin',
+        client: client,
+      );
+      expect(pulled, 1);
+      expect(
+        (await service.getLocalEmployees()).any(
+          (employee) => employee.employeeCode == 'EMP-PULLED',
+        ),
+        isTrue,
+      );
+
+      await service.close();
     });
 
     test('employee production and expense offline records preserve firstSavedAt and persist across restart', () async {

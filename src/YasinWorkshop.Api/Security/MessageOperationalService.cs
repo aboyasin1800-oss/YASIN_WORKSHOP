@@ -140,6 +140,7 @@ public sealed class MessageOperationalService
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static readonly SemaphoreSlim ClaimSemaphore = new(1, 1);
+    private static readonly TimeSpan ClaimLeaseTimeout = TimeSpan.FromMinutes(5);
 
     private readonly YasinWorkshopDbContext _dbContext;
     private readonly IMessageTransport _messageTransport;
@@ -601,6 +602,11 @@ public sealed class MessageOperationalService
             return new MessageRetryResult { IsSuccess = false, Message = "Outbox message was not found." };
         }
 
+        if (entry.Status == "Processing")
+        {
+            return new MessageRetryResult { IsSuccess = false, Message = "The message is currently being processed and cannot be retried concurrently." };
+        }
+
         if (entry.Status == "Sent")
         {
             return new MessageRetryResult { IsSuccess = false, Message = "A sent message cannot be sent again by manual retry." };
@@ -629,6 +635,7 @@ public sealed class MessageOperationalService
     {
         var claimed = new List<MessageOutboxEntry>();
         var now = DateTime.UtcNow;
+        var staleBefore = now.Add(-ClaimLeaseTimeout);
 
         if (_dbContext.Database.IsRelational())
         {
@@ -642,9 +649,11 @@ SET o.[Status] = 'Processing',
     o.[ClaimedAt] = {now},
     o.[UpdatedAt] = {now}
 FROM [message_outbox] AS o WITH (UPDLOCK, READPAST)
-WHERE o.[Status] IN ('Queued', 'RetryScheduled')
-  AND o.[AvailableAt] <= {now}
-  AND o.[ClaimToken] IS NULL", cancellationToken);
+WHERE (
+    (o.[Status] IN ('Queued', 'RetryScheduled') AND o.[AvailableAt] <= {now} AND o.[ClaimToken] IS NULL)
+    OR
+    (o.[Status] = 'Processing' AND o.[ClaimedAt] IS NOT NULL AND o.[ClaimedAt] <= {staleBefore})
+)", cancellationToken);
 
                 if (affected == 0)
                 {
@@ -669,9 +678,10 @@ WHERE o.[Status] IN ('Queued', 'RetryScheduled')
             {
                 var entry = await _dbContext.MessageOutbox
                     .FirstOrDefaultAsync(x =>
-                        (x.Status == "Queued" || x.Status == "RetryScheduled") &&
-                        x.AvailableAt <= now &&
-                        x.ClaimToken == null,
+                        ((x.Status == "Queued" || x.Status == "RetryScheduled") &&
+                         x.AvailableAt <= now && x.ClaimToken == null) ||
+                        (x.Status == "Processing" &&
+                         x.ClaimedAt != null && x.ClaimedAt <= staleBefore),
                         cancellationToken);
 
                 if (entry is null)
