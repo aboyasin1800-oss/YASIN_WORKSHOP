@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using YasinWorkshop.Api.Data;
 using YasinWorkshop.Api.Security;
@@ -135,5 +136,302 @@ public sealed class CustomerOperationalFoundationTests
         Assert.Equal(40m, statement.TotalCredits);
         Assert.Equal(60m, statement.DerivedBalance);
         Assert.Equal(2, statement.EntryCount);
+    }
+
+    [Fact]
+    public async Task CreatePieceBatch_AppliesMonthlyPrice_CreatesPiecesAndFinancialPosting()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        var customerService = new CustomerOperationalService(dbContext);
+        var customer = await customerService.CreateCustomerAsync(new CreateCustomerRequest
+        {
+            Name = "Piece Batch Customer",
+            RelationshipType = "Wholesale",
+            Status = "Active"
+        });
+        Assert.True(customer.IsSuccess);
+
+        await customerService.SetMonthlyPriceAsync(customer.Customer!.Id, 2026, 12, 5000m, "SAR");
+
+        var batchService = new CustomerPieceBatchService(dbContext);
+        var result = await batchService.CreateAsync(new CreateCustomerPieceBatchRequest
+        {
+            CustomerId = customer.Customer.Id,
+            OperationDate = new DateTime(2026, 12, 6),
+            IdempotencyKey = "piece-batch-proof-1",
+            Pieces = Enumerable.Range(1, 20)
+                .Select(index => new CustomerPieceInput
+                {
+                    PieceName = $"قطعة {index}",
+                    PageNumber = index.ToString("D2")
+                })
+                .ToList()
+        });
+
+        Assert.True(result.IsSuccess, result.Message);
+        Assert.NotNull(result.Batch);
+        Assert.Equal(20, result.Batch!.PieceCount);
+        Assert.Equal(5000m, result.Batch.AppliedUnitPrice);
+        Assert.Equal(100000m, result.Batch.TotalAmount);
+        Assert.Equal(20, await dbContext.CustomerPieces.CountAsync(x => x.BatchId == result.Batch.Id));
+        Assert.Single(dbContext.FinancialPostings.Where(x =>
+            x.SourceType == "Customer" &&
+            x.SourceReference == customer.Customer.Id.ToString("D") &&
+            x.PostingType == "CustomerPieceBatchCharge"));
+    }
+
+    [Fact]
+    public async Task CreatePieceBatch_RejectsMissingCustomerAndMissingMonthlyPrice()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        var customerService = new CustomerOperationalService(dbContext);
+        var customer = await customerService.CreateCustomerAsync(new CreateCustomerRequest
+        {
+            Name = "Missing Price Customer",
+            RelationshipType = "Wholesale",
+            Status = "Active"
+        });
+
+        var batchService = new CustomerPieceBatchService(dbContext);
+        var missingCustomer = await batchService.CreateAsync(new CreateCustomerPieceBatchRequest
+        {
+            CustomerId = Guid.NewGuid(),
+            OperationDate = new DateTime(2026, 12, 6),
+            IdempotencyKey = "missing-customer-proof",
+            Pieces = new List<CustomerPieceInput>
+            {
+                new() { PieceName = "قطع", PageNumber = "1" }
+            }
+        });
+
+        Assert.False(missingCustomer.IsSuccess);
+        Assert.Equal("customer-not-found", missingCustomer.ResultCode);
+
+        var missingPrice = await batchService.CreateAsync(new CreateCustomerPieceBatchRequest
+        {
+            CustomerId = customer.Customer!.Id,
+            OperationDate = new DateTime(2026, 12, 6),
+            IdempotencyKey = "missing-price-proof",
+            Pieces = new List<CustomerPieceInput>
+            {
+                new() { PieceName = "قطع", PageNumber = "1" }
+            }
+        });
+
+        Assert.False(missingPrice.IsSuccess);
+        Assert.Equal("monthly-price-missing", missingPrice.ResultCode);
+        Assert.Contains("سعر قطعة العميل", missingPrice.Message);
+    }
+
+    [Fact]
+    public async Task CreatePieceBatch_SameIdempotencyKeyReplaysWithoutDuplicates()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        var customerService = new CustomerOperationalService(dbContext);
+        var customer = await customerService.CreateCustomerAsync(new CreateCustomerRequest
+        {
+            Name = "Replay Customer",
+            RelationshipType = "Wholesale",
+            Status = "Active"
+        });
+        await customerService.SetMonthlyPriceAsync(customer.Customer!.Id, 2026, 12, 5000m, "SAR");
+
+        var request = new CreateCustomerPieceBatchRequest
+        {
+            CustomerId = customer.Customer.Id,
+            OperationDate = new DateTime(2026, 12, 6),
+            IdempotencyKey = "stable-replay-key",
+            Pieces = new List<CustomerPieceInput>
+            {
+                new() { PieceName = "أكواء أ", PageNumber = "10" },
+                new() { PieceName = "أكواء ب", PageNumber = "11" }
+            }
+        };
+
+        var batchService = new CustomerPieceBatchService(dbContext);
+        var first = await batchService.CreateAsync(request);
+        var replay = await batchService.CreateAsync(request);
+
+        Assert.True(first.IsSuccess);
+        Assert.True(replay.IsSuccess);
+        Assert.Equal("idempotent-replay", replay.ResultCode);
+        Assert.Equal(first.Batch!.Id, replay.Batch!.Id);
+        Assert.Single(await dbContext.CustomerPieceBatches.Where(x => x.CustomerId == customer.Customer.Id).ToListAsync());
+        Assert.Equal(2, await dbContext.CustomerPieces.CountAsync());
+        Assert.Equal(1, await dbContext.IdempotencyKeys.CountAsync(x => x.OperationScope == CustomerPieceBatchService.OperationScope && x.IdempotencyKeyValue == "stable-replay-key"));
+    }
+
+    [Fact]
+    public async Task CreatePieceBatch_PreservesHistoricalAppliedPrice()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        var customerService = new CustomerOperationalService(dbContext);
+        var customer = await customerService.CreateCustomerAsync(new CreateCustomerRequest
+        {
+            Name = "Historical Price Customer",
+            RelationshipType = "Wholesale",
+            Status = "Active"
+        });
+        await customerService.SetMonthlyPriceAsync(customer.Customer!.Id, 2026, 11, 5000m, "SAR");
+        await customerService.SetMonthlyPriceAsync(customer.Customer.Id, 2026, 12, 7000m, "SAR");
+
+        var batchService = new CustomerPieceBatchService(dbContext);
+        var november = await batchService.CreateAsync(new CreateCustomerPieceBatchRequest
+        {
+            CustomerId = customer.Customer.Id,
+            OperationDate = new DateTime(2026, 11, 30),
+            IdempotencyKey = "historical-november",
+            Pieces = new List<CustomerPieceInput> { new() { PieceName = "قديم", PageNumber = "1" } }
+        });
+        var december = await batchService.CreateAsync(new CreateCustomerPieceBatchRequest
+        {
+            CustomerId = customer.Customer.Id,
+            OperationDate = new DateTime(2026, 12, 1),
+            IdempotencyKey = "historical-december",
+            Pieces = new List<CustomerPieceInput> { new() { PieceName = "جديد", PageNumber = "1" } }
+        });
+
+        Assert.True(november.IsSuccess);
+        Assert.True(december.IsSuccess);
+        Assert.Equal(5000m, november.Batch!.AppliedUnitPrice);
+        Assert.Equal(7000m, december.Batch!.AppliedUnitPrice);
+        Assert.Equal(5000m, november.Batch.Pieces.Single().AppliedUnitPrice);
+        Assert.Equal(7000m, december.Batch.Pieces.Single().AppliedUnitPrice);
+    }
+
+    [Fact]
+    public async Task CustomerPieceBatchSync_ReplayReturnsSameBatchWithoutDuplicates()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        var customerService = new CustomerOperationalService(dbContext);
+        var customer = await customerService.CreateCustomerAsync(new CreateCustomerRequest
+        {
+            Name = "Sync Replay Customer",
+            RelationshipType = "Wholesale",
+            Status = "Active"
+        });
+        await customerService.SetMonthlyPriceAsync(customer.Customer!.Id, 2026, 12, 5000m, "SAR");
+
+        var batchId = Guid.NewGuid();
+        var pieceAId = Guid.NewGuid();
+        var pieceBId = Guid.NewGuid();
+        var directService = new CustomerPieceBatchService(dbContext);
+        var direct = await directService.CreateAsync(new CreateCustomerPieceBatchRequest
+        {
+            CustomerId = customer.Customer.Id,
+            BatchId = batchId,
+            OperationDate = new DateTime(2026, 12, 6),
+            IdempotencyKey = "sync-piece-replay-1",
+            Notes = "sync replay proof",
+            Pieces = new List<CustomerPieceInput>
+            {
+                new() { PieceId = pieceAId, PieceName = "قماش أ", PageNumber = "1" },
+                new() { PieceId = pieceBId, PieceName = "قماش ب", PageNumber = "2" }
+            }
+        });
+        Assert.True(direct.IsSuccess);
+
+        var pieceA = direct.Batch!.Pieces.Single(piece => piece.PageNumber == "1");
+        var pieceB = direct.Batch.Pieces.Single(piece => piece.PageNumber == "2");
+        var payload = JsonSerializer.Serialize(new
+        {
+            batchId,
+            customerId = customer.Customer.Id,
+            operationDate = new DateTime(2026, 12, 6),
+            notes = "sync replay proof",
+            pieces = new[]
+            {
+                new { pieceId = (Guid?)pieceBId, pieceName = "قماش ب", pageNumber = "2" },
+                new { pieceId = (Guid?)pieceAId, pieceName = "قماش أ", pageNumber = "1" }
+            }
+        });
+
+        var syncRequest = new CustomerSyncRequest
+        {
+            OperationId = batchId,
+            ClientId = batchId,
+            EntityType = "customer_piece_batch",
+            EntityId = customer.Customer.Id.ToString("D"),
+            OperationType = "create",
+            Payload = payload,
+            BaseVersion = string.Empty,
+            IdempotencyKey = "sync-piece-replay-1"
+        };
+
+        var syncService = new CustomerSyncService(dbContext);
+        var first = await syncService.ApplyCustomerSyncAsync(syncRequest);
+        var replay = await syncService.ApplyCustomerSyncAsync(syncRequest);
+
+        Assert.True(first.IsSuccess, first.Message);
+        Assert.True(replay.IsSuccess, replay.Message);
+        Assert.Equal(batchId, first.PieceBatch!.Id);
+        Assert.Equal(first.PieceBatch.Id, replay.PieceBatch!.Id);
+        Assert.Equal(2, replay.PieceBatch.Pieces.Count);
+        Assert.Single(await dbContext.CustomerPieceBatches.Where(x => x.Id == batchId).ToListAsync());
+        Assert.Equal(2, await dbContext.CustomerPieces.CountAsync(x => x.BatchId == batchId));
+    }
+
+    [Fact]
+    public async Task CustomerStatement_IncludesPieceBatchAndPieceDetails()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        var customerService = new CustomerOperationalService(dbContext);
+        var customer = await customerService.CreateCustomerAsync(new CreateCustomerRequest
+        {
+            Name = "Statement Piece Customer",
+            RelationshipType = "Wholesale",
+            Status = "Active"
+        });
+        await customerService.SetMonthlyPriceAsync(customer.Customer!.Id, 2026, 12, 5000m, "SAR");
+
+        var batchService = new CustomerPieceBatchService(dbContext);
+        await batchService.CreateAsync(new CreateCustomerPieceBatchRequest
+        {
+            CustomerId = customer.Customer.Id,
+            OperationDate = new DateTime(2026, 12, 6),
+            IdempotencyKey = "statement-piece-batch",
+            Pieces = new List<CustomerPieceInput>
+            {
+                new() { PieceName = "عباية", PageNumber = "A-1" },
+                new() { PieceName = "قميص", PageNumber = "A-2" }
+            }
+        });
+
+        var statement = await new StatementOperationalService(dbContext)
+            .GetCustomerStatementAsync(customer.Customer.Id, 2026, 12);
+
+        Assert.NotNull(statement);
+        Assert.Equal(1, statement!.PieceBatchCount);
+        Assert.Equal(2, statement.PieceCount);
+        Assert.Equal(10000m, statement.PieceBatchTotal);
+        Assert.Equal(10000m, statement.TotalDebits);
+        Assert.Equal(1, statement.EntryCount);
+        Assert.Single(statement.PieceBatches);
+        Assert.Equal(2, statement.PieceBatches[0].Pieces.Count);
+        Assert.Contains(statement.PieceBatches[0].Pieces, piece => piece.PieceName == "عباية" && piece.PageNumber == "A-1");
     }
 }

@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:math';
 
 import 'package:http/http.dart' as http;
 
@@ -77,6 +76,10 @@ class CustomerMonthlyPriceOfflineService {
     return rows.where((record) => record.customerId == customerId).toList(growable: false);
   }
 
+  Future<void> markSynced(String idempotencyKey) async {
+    await _store.updateCustomerMonthlyPriceState(idempotencyKey, SyncState.synced);
+  }
+
   Future<List<CustomerMonthlyPriceRecord>> getPendingCustomerMonthlyPrices(String customerId) async {
     final rows = await _store.getLocalCustomerMonthlyPrices();
     return rows
@@ -98,27 +101,19 @@ class CustomerMonthlyPriceOfflineService {
         continue;
       }
 
-      final payload = {
-        'operationId': _newGuid(),
-        'clientId': _newGuid(),
-        'entityType': 'customer_monthly_price',
-        'entityId': record.customerId,
-        'operationType': 'create',
-        'payload': jsonEncode({
-          'customerId': record.customerId,
-          'year': record.year,
-          'month': record.month,
-          'monthlyRate': record.monthlyRate,
-          'currency': record.currency,
-        }),
-        'baseVersion': '',
-        'idempotencyKey': record.idempotencyKey,
-      };
-
       final response = await clientToUse.post(
         Uri.parse('$baseUrl/api/customers/${record.customerId}/monthly-price'),
-        headers: {'Content-Type': 'application/json', 'X-User-Name': userName},
-        body: jsonEncode(payload),
+        headers: {
+          'Content-Type': 'application/json',
+          'X-User-Name': userName,
+          'Idempotency-Key': record.idempotencyKey,
+        },
+        body: jsonEncode(<String, dynamic>{
+          'Year': record.year,
+          'Month': record.month,
+          'MonthlyRate': record.monthlyRate,
+          'Currency': record.currency,
+        }),
       );
 
       if (response.statusCode >= 200 && response.statusCode < 300) {
@@ -136,12 +131,4 @@ class CustomerMonthlyPriceOfflineService {
     await _store.close();
   }
 
-  static String _newGuid() {
-    final random = Random();
-    final values = List<int>.generate(16, (_) => random.nextInt(256));
-    values[6] = (values[6] & 0x0F) | 0x40;
-    values[8] = (values[8] & 0x3F) | 0x80;
-    final hex = values.map((value) => value.toRadixString(16).padLeft(2, '0')).join();
-    return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
-  }
 }

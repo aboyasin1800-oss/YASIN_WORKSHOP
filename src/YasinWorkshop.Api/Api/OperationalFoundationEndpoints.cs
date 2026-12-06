@@ -478,6 +478,24 @@ public static class OperationalFoundationEndpoints
                 });
             }
 
+            if (result.PieceBatch is not null)
+            {
+                return Results.Ok(new
+                {
+                    result.IsSuccess,
+                    result.ResultCode,
+                    result.Message,
+                    result.ServerVersion,
+                    BatchId = result.PieceBatch.Id,
+                    result.PieceBatch.CustomerId,
+                    result.PieceBatch.OperationDate,
+                    result.PieceBatch.PieceCount,
+                    result.PieceBatch.AppliedUnitPrice,
+                    result.PieceBatch.TotalAmount,
+                    result.PieceBatch.Currency
+                });
+            }
+
             return Results.Ok(result);
         });
 

@@ -62,7 +62,9 @@ public sealed class DevelopmentOperationalDataResetEngine
             new DevelopmentOperationalResetTableDefinition("role_permissions", "RBAC_PROTECTED", 0, false, "Role-to-permission grants are protected RBAC configuration and must survive an operational reset."),
             new DevelopmentOperationalResetTableDefinition("user_roles", "RBAC_PROTECTED", 0, false, "User-to-role grants are protected RBAC configuration and must survive an operational reset."),
             new DevelopmentOperationalResetTableDefinition("financial_postings", "OPERATIONAL_RESETTABLE", 3, true, "Financial postings are operational ledger activity and should be reset in development only."),
-            new DevelopmentOperationalResetTableDefinition("customer_monthly_prices", "OPERATIONAL_RESETTABLE", 4, true, "Customer monthly price records are operational and should be cleared before a fresh development seed."),
+            new DevelopmentOperationalResetTableDefinition("customer_pieces", "OPERATIONAL_RESETTABLE", 4, true, "Customer piece records are operational data and must be cleared before their batches."),
+            new DevelopmentOperationalResetTableDefinition("customer_piece_batches", "OPERATIONAL_RESETTABLE", 5, true, "Customer piece batches are operational data and must be cleared before customer monthly prices."),
+            new DevelopmentOperationalResetTableDefinition("customer_monthly_prices", "OPERATIONAL_RESETTABLE", 6, true, "Customer monthly price records are operational and should be cleared before a fresh development seed."),
             new DevelopmentOperationalResetTableDefinition("message_attempts", "OPERATIONAL_RESETTABLE", 5, true, "Delivery attempts are transient operational activity and can be safely reset."),
             new DevelopmentOperationalResetTableDefinition("message_outbox", "OPERATIONAL_RESETTABLE", 6, true, "Outgoing message queue records are transient operational state."),
             new DevelopmentOperationalResetTableDefinition("customers", "OPERATIONAL_RESETTABLE", 7, true, "Customer operational records are development data and safe to clear."),
@@ -263,6 +265,8 @@ public sealed class DevelopmentOperationalDataResetEngine
             ["role_permissions"] = await _dbContext.RolePermissions.CountAsync(cancellationToken),
             ["user_roles"] = await _dbContext.UserRoles.CountAsync(cancellationToken),
             ["financial_postings"] = await _dbContext.FinancialPostings.CountAsync(cancellationToken),
+            ["customer_pieces"] = await _dbContext.CustomerPieces.CountAsync(cancellationToken),
+            ["customer_piece_batches"] = await _dbContext.CustomerPieceBatches.CountAsync(cancellationToken),
             ["customer_monthly_prices"] = await _dbContext.CustomerMonthlyPrices.CountAsync(cancellationToken),
             ["message_attempts"] = await _dbContext.MessageAttempts.CountAsync(cancellationToken),
             ["message_outbox"] = await _dbContext.MessageOutbox.CountAsync(cancellationToken),
@@ -318,6 +322,18 @@ public sealed class DevelopmentOperationalDataResetEngine
                 _dbContext.FinancialPostings.RemoveRange(postings);
                 await _dbContext.SaveChangesAsync(cancellationToken);
                 return postings.Count;
+
+            case "customer_pieces":
+                var pieces = await _dbContext.CustomerPieces.ToListAsync(cancellationToken);
+                _dbContext.CustomerPieces.RemoveRange(pieces);
+                await _dbContext.SaveChangesAsync(cancellationToken);
+                return pieces.Count;
+
+            case "customer_piece_batches":
+                var batches = await _dbContext.CustomerPieceBatches.ToListAsync(cancellationToken);
+                _dbContext.CustomerPieceBatches.RemoveRange(batches);
+                await _dbContext.SaveChangesAsync(cancellationToken);
+                return batches.Count;
 
             case "customer_monthly_prices":
                 var monthlyPrices = await _dbContext.CustomerMonthlyPrices.ToListAsync(cancellationToken);

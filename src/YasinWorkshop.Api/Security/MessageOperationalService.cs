@@ -919,6 +919,35 @@ WHERE (
     }
 }
 
+public sealed record CustomerStatementPostingLine
+{
+    public string PostingType { get; init; } = string.Empty;
+    public DateTime OperationDate { get; init; }
+    public decimal Amount { get; init; }
+    public string Direction { get; init; } = string.Empty;
+    public string Status { get; init; } = string.Empty;
+    public string? BatchId { get; init; }
+}
+
+public sealed record CustomerStatementPieceBatchLine
+{
+    public Guid BatchId { get; init; }
+    public DateTime OperationDate { get; init; }
+    public int PieceCount { get; init; }
+    public decimal AppliedUnitPrice { get; init; }
+    public decimal TotalAmount { get; init; }
+    public string Status { get; init; } = string.Empty;
+    public IReadOnlyList<CustomerStatementPieceLine> Pieces { get; init; } = Array.Empty<CustomerStatementPieceLine>();
+}
+
+public sealed record CustomerStatementPieceLine
+{
+    public Guid PieceId { get; init; }
+    public string PieceName { get; init; } = string.Empty;
+    public string PageNumber { get; init; } = string.Empty;
+    public decimal AppliedUnitPrice { get; init; }
+}
+
 public sealed record CustomerStatementSummary
 {
     public Guid CustomerId { get; init; }
@@ -931,6 +960,11 @@ public sealed record CustomerStatementSummary
     public decimal? DerivedBalance { get; init; }
     public int EntryCount { get; init; }
     public bool HasFinancialLedger { get; init; }
+    public int PieceBatchCount { get; init; }
+    public int PieceCount { get; init; }
+    public decimal PieceBatchTotal { get; init; }
+    public IReadOnlyList<CustomerStatementPostingLine> Lines { get; init; } = Array.Empty<CustomerStatementPostingLine>();
+    public IReadOnlyList<CustomerStatementPieceBatchLine> PieceBatches { get; init; } = Array.Empty<CustomerStatementPieceBatchLine>();
 }
 
 public sealed record StatementSummary
@@ -990,6 +1024,50 @@ public sealed class StatementOperationalService
             .Where(x => x.Direction.Equals("Credit", StringComparison.OrdinalIgnoreCase))
             .Sum(x => x.Amount);
 
+        var batches = await _dbContext.CustomerPieceBatches
+            .AsNoTracking()
+            .Include(x => x.Pieces)
+            .Where(x => x.CustomerId == customerId && x.Year == year && x.Month == month)
+            .OrderByDescending(x => x.OperationDate)
+            .ThenByDescending(x => x.CreatedAt)
+            .ToListAsync();
+
+        var postingLines = postings
+            .OrderByDescending(x => x.OperationDate)
+            .ThenByDescending(x => x.CreatedAt)
+            .Select(posting => new CustomerStatementPostingLine
+            {
+                PostingType = posting.PostingType,
+                OperationDate = posting.OperationDate,
+                Amount = posting.Amount,
+                Direction = posting.Direction,
+                Status = posting.Status,
+                BatchId = posting.ReversalReference
+            })
+            .ToList();
+
+        var batchLines = batches
+            .Select(batch => new CustomerStatementPieceBatchLine
+            {
+                BatchId = batch.Id,
+                OperationDate = batch.OperationDate,
+                PieceCount = batch.PieceCount,
+                AppliedUnitPrice = batch.AppliedUnitPrice,
+                TotalAmount = batch.TotalAmount,
+                Status = batch.Status,
+                Pieces = batch.Pieces
+                    .OrderBy(piece => piece.CreatedAt)
+                    .Select(piece => new CustomerStatementPieceLine
+                    {
+                        PieceId = piece.Id,
+                        PieceName = piece.PieceName,
+                        PageNumber = piece.PageNumber,
+                        AppliedUnitPrice = piece.AppliedUnitPrice
+                    })
+                    .ToList()
+            })
+            .ToList();
+
         return new CustomerStatementSummary
         {
             CustomerId = customerId,
@@ -1001,7 +1079,12 @@ public sealed class StatementOperationalService
             TotalCredits = totalCredits,
             DerivedBalance = postings.Count == 0 ? null : totalDebits - totalCredits,
             EntryCount = postings.Count,
-            HasFinancialLedger = postings.Count > 0
+            HasFinancialLedger = postings.Count > 0,
+            PieceBatchCount = batches.Count,
+            PieceCount = batches.Sum(batch => batch.PieceCount),
+            PieceBatchTotal = batches.Sum(batch => batch.TotalAmount),
+            Lines = postingLines,
+            PieceBatches = batchLines
         };
     }
 

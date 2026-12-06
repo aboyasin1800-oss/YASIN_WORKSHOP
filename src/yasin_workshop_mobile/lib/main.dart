@@ -6,7 +6,10 @@ import 'core/auth/auth_session.dart';
 import 'core/offline/local_sync_store.dart';
 import 'features/auth/login_screen.dart';
 import 'features/customers/models/customer.dart';
+import 'features/customers/customer_piece_batches_dialog.dart';
 import 'features/customers/services/customer_api_service.dart';
+import 'features/customers/services/customer_monthly_price_offline_service.dart';
+import 'features/customers/services/customer_piece_batch_offline_service.dart';
 import 'features/customers/services/customer_offline_service.dart';
 import 'features/employees/models/employee.dart';
 import 'features/employees/services/employee_api_service.dart';
@@ -313,6 +316,8 @@ class CustomerModuleViewState extends State<CustomerModuleView> {
   late final CustomerOfflineService _customerOfflineService =
       widget.offlineService ??
       CustomerOfflineService(databasePath: 'yasin_workshop_customer_local.db');
+  late final CustomerPieceBatchOfflineService _pieceBatchOfflineService =
+      CustomerPieceBatchOfflineService(databasePath: 'yasin_workshop_customer_local.db');
 
   bool _isLoading = true;
   String? _errorMessage;
@@ -422,6 +427,19 @@ class CustomerModuleViewState extends State<CustomerModuleView> {
       builder: (_) => _CustomerMonthlyPriceDialog(
         customer: customer,
         apiService: widget.apiService,
+      ),
+    );
+  }
+
+  Future<void> _showPieceBatchesDialog(Customer customer) async {
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => CustomerPieceBatchesDialog(
+        customer: customer,
+        apiService: widget.apiService,
+        offlineService: _pieceBatchOfflineService,
+        onSetMonthlyPrice: () => _showMonthlyPriceDialog(customer),
       ),
     );
   }
@@ -584,6 +602,9 @@ class CustomerModuleViewState extends State<CustomerModuleView> {
                                         case 'monthly':
                                           _showMonthlyPriceDialog(customer);
                                           break;
+                                        case 'piece_batches':
+                                          _showPieceBatchesDialog(customer);
+                                          break;
                                         case 'statement':
                                           _showStatementDialog(customer);
                                           break;
@@ -593,6 +614,10 @@ class CustomerModuleViewState extends State<CustomerModuleView> {
                                       PopupMenuItem(
                                         value: 'monthly',
                                         child: Text('السعر الشهري'),
+                                      ),
+                                      PopupMenuItem(
+                                        value: 'piece_batches',
+                                        child: Text('دفعات القطع'),
                                       ),
                                       PopupMenuItem(
                                         value: 'statement',
@@ -1756,20 +1781,56 @@ class _CustomerMonthlyPriceDialogState
         monthlyRate: double.parse(_rateController.text.trim()),
       );
       if (!mounted) return;
+
+      final offlinePrice = CustomerMonthlyPriceOfflineService(
+        databasePath: 'yasin_workshop_customer_local.db',
+      );
+      final local = await offlinePrice.saveCustomerMonthlyPriceOffline(
+        customerId: widget.customer.id,
+        year: _year,
+        month: _month,
+        monthlyRate: double.parse(_rateController.text.trim()),
+      );
+      await offlinePrice.markSynced(local.idempotencyKey);
+      await offlinePrice.close();
+
+      if (!mounted) return;
       Navigator.of(context).pop(result);
     } catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _isSaving = false;
-        _errorMessage = error.toString().replaceFirst('Exception: ', '');
-      });
+      final offlinePrice = CustomerMonthlyPriceOfflineService(
+        databasePath: 'yasin_workshop_customer_local.db',
+      );
+      try {
+        final local = await offlinePrice.saveCustomerMonthlyPriceOffline(
+          customerId: widget.customer.id,
+          year: _year,
+          month: _month,
+          monthlyRate: double.parse(_rateController.text.trim()),
+        );
+        await offlinePrice.close();
+        if (!mounted) return;
+        Navigator.of(context).pop(<String, dynamic>{
+          'offline': true,
+          'idempotencyKey': local.idempotencyKey,
+          'year': _year,
+          'month': _month,
+          'monthlyRate': local.monthlyRate,
+        });
+      } catch (_) {
+        await offlinePrice.close();
+        if (!mounted) return;
+        setState(() {
+          _isSaving = false;
+          _errorMessage = error.toString().replaceFirst('Exception: ', '');
+        });
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: Text('السعر الشهري - ${widget.customer.name}'),
+      title: Text('سعر القطعة لهذا الشهر - ${widget.customer.name}'),
       content: SizedBox(
         width: 420,
         child: Form(
@@ -1828,7 +1889,7 @@ class _CustomerMonthlyPriceDialogState
               TextFormField(
                 controller: _rateController,
                 decoration: const InputDecoration(
-                  labelText: 'السعر الشهري',
+                  labelText: 'سعر القطعة لهذا الشهر',
                 ),
                 keyboardType: const TextInputType.numberWithOptions(
                   decimal: true,
@@ -1836,7 +1897,7 @@ class _CustomerMonthlyPriceDialogState
                 validator: (value) {
                   final parsed = double.tryParse(value?.trim() ?? '');
                   return parsed == null || parsed < 0
-                      ? 'سعر شهري صالح مطلوب'
+                      ? 'سعر قطعة صالح مطلوب لهذا الشهر'
                       : null;
                 },
               ),
@@ -1902,6 +1963,51 @@ class _CustomerStatementDialogState extends State<_CustomerStatementDialog> {
         _errorMessage = error.toString().replaceFirst('Exception: ', '');
       });
     }
+  }
+
+  List<Widget> _pieceBatchTiles() {
+    final value = _value(const ['PieceBatches', 'pieceBatches']);
+    if (value is! List) return const [];
+
+    return value.whereType<Map<String, dynamic>>().expand((batch) {
+      final batchId = batch['BatchId']?.toString()
+          ?? batch['batchId']?.toString()
+          ?? '-';
+      final operationDate = batch['OperationDate']?.toString()
+          ?? batch['operationDate']?.toString()
+          ?? '-';
+      final pieceCount = (batch['PieceCount'] as num?)?.toInt()
+          ?? (batch['pieceCount'] as num?)?.toInt()
+          ?? 0;
+      final total = (batch['TotalAmount'] as num?)?.toDouble()
+          ?? (batch['totalAmount'] as num?)?.toDouble()
+          ?? 0;
+      final piecesValue = batch['Pieces'] ?? batch['pieces'];
+      final pieces = piecesValue is List
+          ? piecesValue.whereType<Map<String, dynamic>>().toList(growable: false)
+          : const <Map<String, dynamic>>[];
+
+      return <Widget>[
+        ListTile(
+          title: Text('دفعة $operationDate'),
+          subtitle: Text('عدد القطع: $pieceCount  •  الإجمالي: ${total.toStringAsFixed(total % 1 == 0 ? 0 : 2)}'),
+          trailing: Text(batchId),
+        ),
+        ...pieces.map((piece) {
+          final name = piece['PieceName']?.toString()
+              ?? piece['pieceName']?.toString()
+              ?? '-';
+          final page = piece['PageNumber']?.toString()
+              ?? piece['pageNumber']?.toString()
+              ?? '-';
+          return ListTile(
+            dense: true,
+            title: Text(name),
+            trailing: Text('صفحة $page'),
+          );
+        }),
+      ];
+    }).toList(growable: false);
   }
 
   Object? _value(List<String> names) {
@@ -1996,11 +2102,30 @@ class _CustomerStatementDialogState extends State<_CustomerStatementDialog> {
                                   ),
                                 ),
                                 ListTile(
-                                  title: const Text('السعر الشهري'),
+                                  title: const Text('سعر القطعة لهذا الشهر'),
                                   trailing: Text(
                                     '${_value(const ['MonthlyRate', 'monthlyRate']) ?? '-'}',
                                   ),
                                 ),
+                                ListTile(
+                                  title: const Text('عدد دفعات القطع'),
+                                  trailing: Text(
+                                    '${_value(const ['PieceBatchCount', 'pieceBatchCount']) ?? 0}',
+                                  ),
+                                ),
+                                ListTile(
+                                  title: const Text('عدد القطع المستحقة'),
+                                  trailing: Text(
+                                    '${_value(const ['PieceCount', 'pieceCount']) ?? 0}',
+                                  ),
+                                ),
+                                ListTile(
+                                  title: const Text('إجمالي دفعات القطع'),
+                                  trailing: Text(
+                                    '${_value(const ['PieceBatchTotal', 'pieceBatchTotal']) ?? 0}',
+                                  ),
+                                ),
+                                ..._pieceBatchTiles(),
                               ],
                             ),
             ),

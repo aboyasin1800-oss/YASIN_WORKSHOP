@@ -7,6 +7,7 @@ import 'package:yasin_workshop_mobile/core/offline/offline_foundation.dart';
 import 'package:yasin_workshop_mobile/core/offline/sync_models.dart';
 import 'package:yasin_workshop_mobile/features/customers/services/customer_offline_service.dart';
 import 'package:yasin_workshop_mobile/features/customers/services/customer_monthly_price_offline_service.dart';
+import 'package:yasin_workshop_mobile/features/customers/services/customer_piece_batch_offline_service.dart';
 
 class _FakeClient extends http.BaseClient {
   _FakeClient(this._responseBody);
@@ -169,6 +170,58 @@ void main() {
       expect(local, hasLength(1));
       expect(local.first.syncState, SyncState.synced);
       await service.close();
+    });
+
+    test('customer piece batch persists 20 pieces and sync push is retry-safe', () async {
+      final dbPath = await LocalSqliteStore.createTestDatabasePath();
+      final service = CustomerPieceBatchOfflineService(databasePath: dbPath);
+      await service.clear();
+
+      final pieces = List.generate(
+        20,
+        (index) => <String, dynamic>{
+          'pieceName': 'قطعة ${index + 1}',
+          'pageNumber': '${index + 1}',
+        },
+      );
+
+      final first = await service.savePieceBatchOffline(
+        customerId: 'customer-piece-1',
+        operationDate: DateTime.utc(2026, 12, 6),
+        appliedUnitPrice: 5000,
+        currency: 'SAR',
+        pieces: pieces,
+      );
+
+      expect(first.pieces, hasLength(20));
+      expect(first.totalAmount, 100000);
+      expect(first.syncState, SyncState.pending);
+
+      await service.close();
+      final reopened = CustomerPieceBatchOfflineService(databasePath: dbPath);
+      final afterRestart = await reopened.getLocalPieceBatches('customer-piece-1');
+      expect(afterRestart, hasLength(1));
+      expect(afterRestart.first.pieces, hasLength(20));
+
+      final pushed = await reopened.pushPendingPieceBatches(
+        baseUrl: 'http://127.0.0.1:5200',
+        userName: 'customer-sync-proof-user',
+        client: _FakeClient(jsonEncode({'ok': true, 'serverVersion': 'v1'})),
+      );
+      expect(pushed, 1);
+
+      final retry = await reopened.pushPendingPieceBatches(
+        baseUrl: 'http://127.0.0.1:5200',
+        userName: 'customer-sync-proof-user',
+        client: _FakeClient(jsonEncode({'ok': true, 'serverVersion': 'v1'})),
+      );
+      expect(retry, 0);
+
+      final synced = await reopened.getLocalPieceBatches('customer-piece-1');
+      expect(synced, hasLength(1));
+      expect(synced.first.syncState, SyncState.synced);
+      expect(synced.first.pieces, hasLength(20));
+      await reopened.close();
     });
   });
 }

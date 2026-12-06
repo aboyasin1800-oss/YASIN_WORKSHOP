@@ -129,7 +129,7 @@ class LocalSqliteStore {
 
     _database = await openDatabase(
       databasePath,
-      version: 1,
+      version: 2,
       onCreate: _createSchema,
       onUpgrade: _upgradeSchema,
     );
@@ -218,7 +218,48 @@ class LocalSqliteStore {
         last_error TEXT,
         PRIMARY KEY (customer_id, year, month)
       );
-    ''' );  }
+    ''' );
+
+    await db.execute('''
+      CREATE TABLE local_customer_piece_batches (
+        batch_id TEXT PRIMARY KEY,
+        customer_id TEXT NOT NULL,
+        operation_date TEXT NOT NULL,
+        year INTEGER NOT NULL,
+        month INTEGER NOT NULL,
+        monthly_price_id TEXT,
+        applied_unit_price REAL NOT NULL,
+        currency TEXT NOT NULL DEFAULT 'SAR',
+        piece_count INTEGER NOT NULL,
+        total_amount REAL NOT NULL,
+        sync_state TEXT NOT NULL DEFAULT 'pending',
+        idempotency_key TEXT NOT NULL UNIQUE,
+        notes TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        created_by TEXT NOT NULL,
+        last_error TEXT
+      );
+    ''');
+
+    await db.execute('''
+      CREATE TABLE local_customer_pieces (
+        piece_id TEXT PRIMARY KEY,
+        batch_id TEXT NOT NULL,
+        customer_id TEXT NOT NULL,
+        operation_date TEXT NOT NULL,
+        piece_name TEXT NOT NULL,
+        page_number TEXT NOT NULL,
+        applied_unit_price REAL NOT NULL,
+        currency TEXT NOT NULL DEFAULT 'SAR',
+        status TEXT NOT NULL DEFAULT 'Posted',
+        created_at TEXT NOT NULL
+      );
+    ''');
+
+    await db.execute('CREATE INDEX IF NOT EXISTS ix_local_customer_piece_batches_customer ON local_customer_piece_batches (customer_id, operation_date);');
+    await db.execute('CREATE INDEX IF NOT EXISTS ix_local_customer_pieces_batch ON local_customer_pieces (batch_id);');
+  }
 
   Future<void> _upgradeSchema(
     Database db,
@@ -227,6 +268,47 @@ class LocalSqliteStore {
   ) async {
     if (oldVersion < 1) {
       await _createSchema(db, newVersion);
+      return;
+    }
+
+    if (oldVersion < 2) {
+      await db.execute('''
+        CREATE TABLE IF NOT EXISTS local_customer_piece_batches (
+          batch_id TEXT PRIMARY KEY,
+          customer_id TEXT NOT NULL,
+          operation_date TEXT NOT NULL,
+          year INTEGER NOT NULL,
+          month INTEGER NOT NULL,
+          monthly_price_id TEXT,
+          applied_unit_price REAL NOT NULL,
+          currency TEXT NOT NULL DEFAULT 'SAR',
+          piece_count INTEGER NOT NULL,
+          total_amount REAL NOT NULL,
+          sync_state TEXT NOT NULL DEFAULT 'pending',
+          idempotency_key TEXT NOT NULL UNIQUE,
+          notes TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          created_by TEXT NOT NULL,
+          last_error TEXT
+        );
+      ''');
+      await db.execute('''
+        CREATE TABLE IF NOT EXISTS local_customer_pieces (
+          piece_id TEXT PRIMARY KEY,
+          batch_id TEXT NOT NULL,
+          customer_id TEXT NOT NULL,
+          operation_date TEXT NOT NULL,
+          piece_name TEXT NOT NULL,
+          page_number TEXT NOT NULL,
+          applied_unit_price REAL NOT NULL,
+          currency TEXT NOT NULL DEFAULT 'SAR',
+          status TEXT NOT NULL DEFAULT 'Posted',
+          created_at TEXT NOT NULL
+        );
+      ''');
+      await db.execute('CREATE INDEX IF NOT EXISTS ix_local_customer_piece_batches_customer ON local_customer_piece_batches (customer_id, operation_date);');
+      await db.execute('CREATE INDEX IF NOT EXISTS ix_local_customer_pieces_batch ON local_customer_pieces (batch_id);');
     }
   }
 
@@ -455,6 +537,144 @@ class LocalSqliteStore {
     );
   }
 
+  Future<void> saveLocalCustomerPieceBatch(LocalCustomerPieceBatchRecord batch) async {
+    final db = await _open();
+    await db.insert(
+      'local_customer_piece_batches',
+      {
+        'batch_id': batch.batchId,
+        'customer_id': batch.customerId,
+        'operation_date': batch.operationDate.toUtc().toIso8601String(),
+        'year': batch.year,
+        'month': batch.month,
+        'monthly_price_id': batch.monthlyPriceId,
+        'applied_unit_price': batch.appliedUnitPrice,
+        'currency': batch.currency,
+        'piece_count': batch.pieceCount,
+        'total_amount': batch.totalAmount,
+        'sync_state': batch.syncState.name,
+        'idempotency_key': batch.idempotencyKey,
+        'notes': batch.notes,
+        'created_at': batch.createdAt.toUtc().toIso8601String(),
+        'updated_at': batch.updatedAt.toUtc().toIso8601String(),
+        'created_by': batch.createdBy,
+        'last_error': batch.lastError,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> saveLocalCustomerPieces(
+    String batchId,
+    List<LocalCustomerPieceRecord> pieces,
+  ) async {
+    final db = await _open();
+    await db.transaction((transaction) async {
+      await transaction.delete(
+        'local_customer_pieces',
+        where: 'batch_id = ?',
+        whereArgs: [batchId],
+      );
+      for (final piece in pieces) {
+        await transaction.insert(
+          'local_customer_pieces',
+          {
+            'piece_id': piece.pieceId,
+            'batch_id': piece.batchId,
+            'customer_id': piece.customerId,
+            'operation_date': piece.operationDate.toUtc().toIso8601String(),
+            'piece_name': piece.pieceName,
+            'page_number': piece.pageNumber,
+            'applied_unit_price': piece.appliedUnitPrice,
+            'currency': piece.currency,
+            'status': piece.status,
+            'created_at': piece.createdAt.toUtc().toIso8601String(),
+          },
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+    });
+  }
+
+  Future<List<LocalCustomerPieceBatchRecord>> getLocalCustomerPieceBatches([String? customerId]) async {
+    final db = await _open();
+    final rows = await db.query(
+      'local_customer_piece_batches',
+      where: customerId == null ? null : 'customer_id = ?',
+      whereArgs: customerId == null ? null : [customerId],
+      orderBy: 'operation_date DESC, created_at DESC',
+    );
+
+    final batches = <LocalCustomerPieceBatchRecord>[];
+    for (final row in rows) {
+      final batchId = row['batch_id'] as String;
+      final pieceRows = await db.query(
+        'local_customer_pieces',
+        where: 'batch_id = ?',
+        whereArgs: [batchId],
+        orderBy: 'created_at ASC',
+      );
+      final pieces = pieceRows.map((pieceRow) {
+        return LocalCustomerPieceRecord(
+          pieceId: pieceRow['piece_id'] as String,
+          batchId: pieceRow['batch_id'] as String,
+          customerId: pieceRow['customer_id'] as String,
+          operationDate: DateTime.tryParse(pieceRow['operation_date'] as String? ?? '') ?? DateTime.now().toUtc(),
+          pieceName: pieceRow['piece_name'] as String? ?? '',
+          pageNumber: pieceRow['page_number'] as String? ?? '',
+          appliedUnitPrice: (pieceRow['applied_unit_price'] as num?)?.toDouble() ?? 0,
+          currency: pieceRow['currency'] as String? ?? 'SAR',
+          status: pieceRow['status'] as String? ?? 'Posted',
+          createdAt: DateTime.tryParse(pieceRow['created_at'] as String? ?? '') ?? DateTime.now().toUtc(),
+        );
+      }).toList(growable: false);
+
+      batches.add(LocalCustomerPieceBatchRecord(
+        batchId: batchId,
+        customerId: row['customer_id'] as String,
+        operationDate: DateTime.tryParse(row['operation_date'] as String? ?? '') ?? DateTime.now().toUtc(),
+        year: (row['year'] as num?)?.toInt() ?? DateTime.now().year,
+        month: (row['month'] as num?)?.toInt() ?? DateTime.now().month,
+        monthlyPriceId: row['monthly_price_id'] as String?,
+        appliedUnitPrice: (row['applied_unit_price'] as num?)?.toDouble() ?? 0,
+        currency: row['currency'] as String? ?? 'SAR',
+        pieceCount: (row['piece_count'] as num?)?.toInt() ?? pieces.length,
+        totalAmount: (row['total_amount'] as num?)?.toDouble() ?? 0,
+        syncState: SyncState.values.firstWhere(
+          (value) => value.name == (row['sync_state'] as String? ?? SyncState.pending.name),
+          orElse: () => SyncState.pending,
+        ),
+        idempotencyKey: row['idempotency_key'] as String? ?? '',
+        notes: row['notes'] as String?,
+        createdAt: DateTime.tryParse(row['created_at'] as String? ?? '') ?? DateTime.now().toUtc(),
+        updatedAt: DateTime.tryParse(row['updated_at'] as String? ?? '') ?? DateTime.now().toUtc(),
+        createdBy: row['created_by'] as String? ?? 'offline',
+        lastError: row['last_error'] as String?,
+        pieces: pieces,
+      ));
+    }
+
+    return batches;
+  }
+
+  Future<void> updateLocalCustomerPieceBatchState(
+    String batchId,
+    SyncState state, {
+    String? lastError,
+  }) async {
+    final db = await _open();
+    await db.update(
+      'local_customer_piece_batches',
+      {
+        'sync_state': state.name,
+        'last_error': lastError,
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      },
+      where: 'batch_id = ?',
+      whereArgs: [batchId],
+    );
+  }
+
   Future<void> deleteAll() async {
     final db = await _open();
     await db.delete('sync_outbox');
@@ -462,6 +682,8 @@ class LocalSqliteStore {
     await db.delete('local_customers');
     await db.delete('local_entities');
     await db.delete('local_customer_monthly_prices');
+    await db.delete('local_customer_pieces');
+    await db.delete('local_customer_piece_batches');
   }
 
   Future<void> close() async {

@@ -43,6 +43,7 @@ public sealed class DatabaseIdentityGuardTests
         var migrations = dbContext.Database.GetMigrations();
 
         Assert.Contains("20261104000000_InitialCoreFoundation", migrations);
+        Assert.Contains("20261206000000_AddCustomerPieceBatches", migrations);
     }
 
     [Fact]

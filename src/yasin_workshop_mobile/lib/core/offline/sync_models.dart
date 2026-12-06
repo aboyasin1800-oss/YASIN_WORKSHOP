@@ -163,3 +163,71 @@ class CustomerMonthlyPriceRecord {
     );
   }
 }
+
+class LocalCustomerPieceRecord {
+  const LocalCustomerPieceRecord({
+    required this.pieceId,
+    required this.batchId,
+    required this.customerId,
+    required this.operationDate,
+    required this.pieceName,
+    required this.pageNumber,
+    required this.appliedUnitPrice,
+    required this.currency,
+    required this.status,
+    required this.createdAt,
+  });
+
+  final String pieceId;
+  final String batchId;
+  final String customerId;
+  final DateTime operationDate;
+  final String pieceName;
+  final String pageNumber;
+  final double appliedUnitPrice;
+  final String currency;
+  final String status;
+  final DateTime createdAt;
+}
+
+class LocalCustomerPieceBatchRecord {
+  const LocalCustomerPieceBatchRecord({
+    required this.batchId,
+    required this.customerId,
+    required this.operationDate,
+    required this.year,
+    required this.month,
+    required this.monthlyPriceId,
+    required this.appliedUnitPrice,
+    required this.currency,
+    required this.pieceCount,
+    required this.totalAmount,
+    required this.syncState,
+    required this.idempotencyKey,
+    required this.notes,
+    required this.createdAt,
+    required this.updatedAt,
+    required this.createdBy,
+    this.lastError,
+    this.pieces = const [],
+  });
+
+  final String batchId;
+  final String customerId;
+  final DateTime operationDate;
+  final int year;
+  final int month;
+  final String? monthlyPriceId;
+  final double appliedUnitPrice;
+  final String currency;
+  final int pieceCount;
+  final double totalAmount;
+  final SyncState syncState;
+  final String idempotencyKey;
+  final String? notes;
+  final DateTime createdAt;
+  final DateTime updatedAt;
+  final String createdBy;
+  final String? lastError;
+  final List<LocalCustomerPieceRecord> pieces;
+}

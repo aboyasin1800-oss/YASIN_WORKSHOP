@@ -24,10 +24,12 @@ public sealed record CustomerSyncResult
     public string Message { get; init; } = string.Empty;
     public string ServerVersion { get; init; } = string.Empty;
     public Customer? Customer { get; init; }
+    public CustomerPieceBatch? PieceBatch { get; init; }
 }
 
 public sealed record CustomerSyncPullItem
 {
+    public string EntityType { get; init; } = "customer";
     public string EntityId { get; init; } = string.Empty;
     public string Version { get; init; } = string.Empty;
     public string Payload { get; init; } = "{}";
@@ -57,9 +59,14 @@ public sealed class CustomerSyncService
             return new CustomerSyncResult { IsSuccess = false, ResultCode = "invalid-request", Message = "IdempotencyKey is required." };
         }
 
+        if (string.Equals(request.EntityType, "customer_piece_batch", StringComparison.OrdinalIgnoreCase))
+        {
+            return await ApplyPieceBatchSyncAsync(request);
+        }
+
         if (!string.Equals(request.EntityType, "customer", StringComparison.OrdinalIgnoreCase))
         {
-            return new CustomerSyncResult { IsSuccess = false, ResultCode = "unsupported-entity", Message = "Only customer sync is supported." };
+            return new CustomerSyncResult { IsSuccess = false, ResultCode = "unsupported-entity", Message = "Only customer and customer_piece_batch sync are supported." };
         }
 
         var existingIdempotency = await _dbContext.IdempotencyKeys
@@ -146,6 +153,122 @@ public sealed class CustomerSyncService
         return new CustomerSyncResult { IsSuccess = false, ResultCode = "unsupported-operation", Message = "Unsupported sync operation." };
     }
 
+    private async Task<CustomerSyncResult> ApplyPieceBatchSyncAsync(CustomerSyncRequest request)
+    {
+        JsonObject payloadNode;
+        try
+        {
+            payloadNode = JsonNode.Parse(request.Payload) as JsonObject ?? new JsonObject();
+        }
+        catch
+        {
+            return new CustomerSyncResult
+            {
+                IsSuccess = false,
+                ResultCode = "invalid-request",
+                Message = "Piece batch payload is invalid."
+            };
+        }
+
+        var customerIdValue = payloadNode["customerId"]?.GetValue<string>()
+            ?? payloadNode["CustomerId"]?.GetValue<string>()
+            ?? request.EntityId;
+        if (!Guid.TryParse(customerIdValue, out var customerId))
+        {
+            return new CustomerSyncResult
+            {
+                IsSuccess = false,
+                ResultCode = "invalid-request",
+                Message = "CustomerId is required for a piece batch."
+            };
+        }
+
+        var operationDateValue = payloadNode["operationDate"]?.GetValue<string>()
+            ?? payloadNode["OperationDate"]?.GetValue<string>();
+        if (!DateTime.TryParse(operationDateValue, out var operationDate))
+        {
+            return new CustomerSyncResult
+            {
+                IsSuccess = false,
+                ResultCode = "invalid-request",
+                Message = "OperationDate is required for a piece batch."
+            };
+        }
+
+        Guid? batchId = null;
+        var batchIdValue = payloadNode["batchId"]?.GetValue<string>()
+            ?? payloadNode["BatchId"]?.GetValue<string>();
+        if (!string.IsNullOrWhiteSpace(batchIdValue) && Guid.TryParse(batchIdValue, out var parsedBatchId))
+        {
+            batchId = parsedBatchId;
+        }
+
+        var pieces = new List<CustomerPieceInput>();
+        if (payloadNode["pieces"] is JsonArray pieceArray)
+        {
+            foreach (var pieceNode in pieceArray)
+            {
+                if (pieceNode is not JsonObject pieceObject)
+                {
+                    continue;
+                }
+
+                Guid? pieceId = null;
+                var pieceIdValue = pieceObject["pieceId"]?.GetValue<string>()
+                    ?? pieceObject["PieceId"]?.GetValue<string>();
+                if (!string.IsNullOrWhiteSpace(pieceIdValue) && Guid.TryParse(pieceIdValue, out var parsedPieceId))
+                {
+                    pieceId = parsedPieceId;
+                }
+
+                pieces.Add(new CustomerPieceInput
+                {
+                    PieceId = pieceId,
+                    PieceName = pieceObject["pieceName"]?.GetValue<string>()
+                        ?? pieceObject["PieceName"]?.GetValue<string>()
+                        ?? string.Empty,
+                    PageNumber = pieceObject["pageNumber"]?.GetValue<string>()
+                        ?? pieceObject["PageNumber"]?.GetValue<string>()
+                        ?? string.Empty
+                });
+            }
+        }
+
+        var notes = payloadNode["notes"]?.GetValue<string>()
+            ?? payloadNode["Notes"]?.GetValue<string>();
+
+        var service = new CustomerPieceBatchService(_dbContext);
+        var result = await service.CreateAsync(new CreateCustomerPieceBatchRequest
+        {
+            CustomerId = customerId,
+            BatchId = batchId,
+            OperationDate = operationDate,
+            IdempotencyKey = request.IdempotencyKey,
+            Notes = notes,
+            Pieces = pieces
+        }, "sync");
+
+        if (!result.IsSuccess)
+        {
+            var resultCode = result.ResultCode == "conflict" ? "conflict" : result.ResultCode;
+            return new CustomerSyncResult
+            {
+                IsSuccess = false,
+                ResultCode = resultCode,
+                Message = result.Message
+            };
+        }
+
+        return new CustomerSyncResult
+        {
+            IsSuccess = true,
+            ResultCode = result.ResultCode,
+            Message = result.Message,
+            ServerVersion = CustomerPieceBatchService.GetBatchVersion(result.Batch!),
+            PieceBatch = result.Batch
+        };
+    }
+
     public async Task<CustomerSyncPullResult> PullCustomerChangesAsync(string? fromVersion)
     {
         DateTime fromDate = DateTime.MinValue;
@@ -163,6 +286,7 @@ public sealed class CustomerSyncService
         var items = customers
             .Select(customer => new CustomerSyncPullItem
             {
+                EntityType = "customer",
                 EntityId = customer.Id.ToString(),
                 Version = GetCustomerVersion(customer),
                 Payload = JsonSerializer.Serialize(new
@@ -178,6 +302,44 @@ public sealed class CustomerSyncService
                 })
             })
             .ToList();
+
+        var pieceBatchService = new CustomerPieceBatchService(_dbContext);
+        var changedBatches = await pieceBatchService.GetChangedBatchesAsync(fromDate);
+        items.AddRange(changedBatches.Select(batch => new CustomerSyncPullItem
+        {
+            EntityType = "customer_piece_batch",
+            EntityId = batch.Id.ToString("D"),
+            Version = CustomerPieceBatchService.GetBatchVersion(batch),
+            Payload = JsonSerializer.Serialize(new
+            {
+                id = batch.Id,
+                customerId = batch.CustomerId,
+                operationDate = batch.OperationDate,
+                year = batch.Year,
+                month = batch.Month,
+                monthlyPriceId = batch.MonthlyPriceId,
+                appliedUnitPrice = batch.AppliedUnitPrice,
+                currency = batch.Currency,
+                pieceCount = batch.PieceCount,
+                totalAmount = batch.TotalAmount,
+                status = batch.Status,
+                idempotencyKey = batch.IdempotencyKey,
+                notes = batch.Notes,
+                createdAt = batch.CreatedAt,
+                updatedAt = batch.UpdatedAt,
+                pieces = batch.Pieces.Select(piece => new
+                {
+                    id = piece.Id,
+                    pieceName = piece.PieceName,
+                    pageNumber = piece.PageNumber,
+                    appliedUnitPrice = piece.AppliedUnitPrice,
+                    currency = piece.Currency,
+                    operationDate = piece.OperationDate,
+                    status = piece.Status,
+                    createdAt = piece.CreatedAt
+                }).ToList()
+            })
+        }));
 
         var nextVersion = items.Count > 0 ? items[^1].Version : fromVersion ?? string.Empty;
 

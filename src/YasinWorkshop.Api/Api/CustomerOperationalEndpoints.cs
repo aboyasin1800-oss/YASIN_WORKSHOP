@@ -199,6 +199,169 @@ public static class CustomerOperationalEndpoints
             });
         });
 
+        app.MapPost("/api/customers/{id:guid}/piece-batches", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid id, CreateCustomerPieceBatchInput input, CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "customers.write", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            var idempotencyKey = !string.IsNullOrWhiteSpace(input.IdempotencyKey)
+                ? input.IdempotencyKey
+                : httpContext.Request.Headers["Idempotency-Key"].FirstOrDefault();
+
+            var pieces = input.Pieces.Select(piece => new CustomerPieceInput
+            {
+                PieceId = piece.PieceId,
+                PieceName = piece.PieceName,
+                PageNumber = piece.PageNumber
+            }).ToList();
+
+            var service = new CustomerPieceBatchService(dbContext);
+            var result = await service.CreateAsync(new CreateCustomerPieceBatchRequest
+            {
+                CustomerId = id,
+                BatchId = input.BatchId,
+                OperationDate = input.OperationDate,
+                IdempotencyKey = idempotencyKey,
+                Notes = input.Notes,
+                Pieces = pieces
+            }, auth.UserName, cancellationToken);
+
+            if (!result.IsSuccess)
+            {
+                return result.ResultCode switch
+                {
+                    "monthly-price-missing" => Results.BadRequest(new { result.ResultCode, result.Message }),
+                    "customer-not-found" => Results.NotFound(new { result.ResultCode, result.Message }),
+                    "conflict" => Results.Conflict(new { result.ResultCode, result.Message }),
+                    _ => Results.BadRequest(new { result.ResultCode, result.Message })
+                };
+            }
+
+            if (result.ResultCode == "created")
+            {
+                await userSecurityService.WriteAuditAsync(new WriteAuditRequest
+                {
+                    EntityName = "customer_piece_batches",
+                    EntityId = result.Batch!.Id.ToString("D"),
+                    Action = "create",
+                    ActorUserName = auth.UserName,
+                    Reason = "Customer piece batch created.",
+                    AfterJson = $"{{\"customerId\":\"{id}\",\"operationDate\":\"{result.Batch.OperationDate:yyyy-MM-dd}\",\"pieceCount\":{result.Batch.PieceCount},\"appliedUnitPrice\":{result.Batch.AppliedUnitPrice},\"totalAmount\":{result.Batch.TotalAmount}}}"
+                });
+            }
+
+            return Results.Ok(new
+            {
+                result.Batch!.Id,
+                result.Batch.CustomerId,
+                result.Batch.OperationDate,
+                result.Batch.Year,
+                result.Batch.Month,
+                result.Batch.MonthlyPriceId,
+                result.Batch.AppliedUnitPrice,
+                result.Batch.Currency,
+                result.Batch.PieceCount,
+                result.Batch.TotalAmount,
+                result.Batch.Status,
+                result.Batch.IdempotencyKey,
+                result.Batch.Notes,
+                result.Batch.CreatedAt,
+                result.Batch.CreatedBy,
+                result.ResultCode,
+                result.Message,
+                Pieces = result.Batch.Pieces.Select(piece => new
+                {
+                    piece.Id,
+                    piece.PieceName,
+                    piece.PageNumber,
+                    piece.AppliedUnitPrice,
+                    piece.Currency,
+                    piece.OperationDate,
+                    piece.Status,
+                    piece.CreatedAt
+                })
+            });
+        });
+
+        app.MapGet("/api/customers/{id:guid}/piece-batches", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid id, CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "customers.read", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            var service = new CustomerPieceBatchService(dbContext);
+            var batches = await service.ListAsync(id, cancellationToken);
+            return Results.Ok(batches.Select(batch => new
+            {
+                batch.Id,
+                batch.CustomerId,
+                batch.OperationDate,
+                batch.Year,
+                batch.Month,
+                batch.MonthlyPriceId,
+                batch.AppliedUnitPrice,
+                batch.Currency,
+                batch.PieceCount,
+                batch.TotalAmount,
+                batch.Status,
+                batch.IdempotencyKey,
+                batch.Notes,
+                batch.CreatedAt,
+                batch.CreatedBy
+            }));
+        });
+
+        app.MapGet("/api/customers/{id:guid}/piece-batches/{batchId:guid}", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid id, Guid batchId, CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "customers.read", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            var service = new CustomerPieceBatchService(dbContext);
+            var batch = await service.GetAsync(id, batchId, cancellationToken);
+            if (batch is null)
+            {
+                return Results.NotFound();
+            }
+
+            return Results.Ok(new
+            {
+                batch.Id,
+                batch.CustomerId,
+                batch.OperationDate,
+                batch.Year,
+                batch.Month,
+                batch.MonthlyPriceId,
+                batch.AppliedUnitPrice,
+                batch.Currency,
+                batch.PieceCount,
+                batch.TotalAmount,
+                batch.Status,
+                batch.IdempotencyKey,
+                batch.Notes,
+                batch.CreatedAt,
+                batch.CreatedBy,
+                Pieces = batch.Pieces.Select(piece => new
+                {
+                    piece.Id,
+                    piece.PieceName,
+                    piece.PageNumber,
+                    piece.AppliedUnitPrice,
+                    piece.Currency,
+                    piece.OperationDate,
+                    piece.Status,
+                    piece.CreatedAt
+                })
+            });
+        });
+
         app.MapGet("/api/customers/{id:guid}/statement", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid id, [FromQuery] int year, [FromQuery] int month, CancellationToken cancellationToken) =>
         {
             var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "customers.read", cancellationToken);
@@ -293,5 +456,21 @@ public static class CustomerOperationalEndpoints
         public int Month { get; init; }
         public decimal MonthlyRate { get; init; }
         public string? Currency { get; init; }
+    }
+
+    public sealed record CreateCustomerPieceBatchInput
+    {
+        public Guid? BatchId { get; init; }
+        public DateTime OperationDate { get; init; }
+        public string? IdempotencyKey { get; init; }
+        public string? Notes { get; init; }
+        public List<CreateCustomerPieceInput> Pieces { get; init; } = new();
+    }
+
+    public sealed record CreateCustomerPieceInput
+    {
+        public Guid? PieceId { get; init; }
+        public string PieceName { get; init; } = string.Empty;
+        public string PageNumber { get; init; } = string.Empty;
     }
 }

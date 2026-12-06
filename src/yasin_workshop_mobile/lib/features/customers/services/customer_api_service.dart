@@ -134,6 +134,97 @@ class CustomerApiService {
     return decoded;
   }
 
+  Future<List<Map<String, dynamic>>> fetchMonthlyPrices({
+    required String customerId,
+  }) async {
+    final response = await client
+        .get(Uri.parse('${config.customerUrl(customerId)}/monthly-prices'), headers: _headers)
+        .timeout(const Duration(seconds: 6));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw Exception(_errorMessage(response));
+    }
+
+    final decoded = jsonDecode(response.body);
+    if (decoded is! List) {
+      throw const FormatException('Customer monthly-prices payload is invalid.');
+    }
+
+    return decoded.whereType<Map<String, dynamic>>().toList(growable: false);
+  }
+
+  Future<Map<String, dynamic>> createPieceBatch({
+    required String customerId,
+    required String batchId,
+    required String idempotencyKey,
+    required DateTime operationDate,
+    required List<Map<String, dynamic>> pieces,
+  }) async {
+    final response = await client
+        .post(
+          Uri.parse('${config.customerUrl(customerId)}/piece-batches'),
+          headers: {..._headers, 'Idempotency-Key': idempotencyKey},
+          body: jsonEncode(<String, dynamic>{
+            'BatchId': batchId,
+            'OperationDate': operationDate.toUtc().toIso8601String(),
+            'IdempotencyKey': idempotencyKey,
+            'Pieces': pieces
+                .map((piece) => <String, dynamic>{
+                      'PieceId': piece['pieceId'],
+                      'PieceName': piece['pieceName'],
+                      'PageNumber': piece['pageNumber'],
+                    })
+                .toList(growable: false),
+          }),
+        )
+        .timeout(const Duration(seconds: 10));
+
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw Exception(_errorMessage(response));
+    }
+
+    final decoded = jsonDecode(response.body);
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException('Customer piece-batch response is invalid.');
+    }
+    return decoded;
+  }
+
+  Future<List<Map<String, dynamic>>> fetchPieceBatches({
+    required String customerId,
+  }) async {
+    final response = await client
+        .get(Uri.parse('${config.customerUrl(customerId)}/piece-batches'), headers: _headers)
+        .timeout(const Duration(seconds: 6));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw Exception(_errorMessage(response));
+    }
+
+    final decoded = jsonDecode(response.body);
+    if (decoded is! List) {
+      throw const FormatException('Customer piece-batches payload is invalid.');
+    }
+
+    return decoded.whereType<Map<String, dynamic>>().toList(growable: false);
+  }
+
+  Future<Map<String, dynamic>> fetchPieceBatch({
+    required String customerId,
+    required String batchId,
+  }) async {
+    final response = await client
+        .get(Uri.parse('${config.customerUrl(customerId)}/piece-batches/$batchId'), headers: _headers)
+        .timeout(const Duration(seconds: 6));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw Exception(_errorMessage(response));
+    }
+
+    final decoded = jsonDecode(response.body);
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException('Customer piece-batch payload is invalid.');
+    }
+    return decoded;
+  }
+
   Future<Map<String, dynamic>> fetchStatement({
     required String customerId,
     required int year,

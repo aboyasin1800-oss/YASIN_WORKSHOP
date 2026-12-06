@@ -28,6 +28,8 @@ public sealed class YasinWorkshopDbContext : DbContext
     public DbSet<SupplierPayment> SupplierPayments => Set<SupplierPayment>();
     public DbSet<SupplierPaymentAllocation> SupplierPaymentAllocations => Set<SupplierPaymentAllocation>();
     public DbSet<CustomerMonthlyPrice> CustomerMonthlyPrices => Set<CustomerMonthlyPrice>();
+    public DbSet<CustomerPieceBatch> CustomerPieceBatches => Set<CustomerPieceBatch>();
+    public DbSet<CustomerPiece> CustomerPieces => Set<CustomerPiece>();
     public DbSet<MessageTemplate> MessageTemplates => Set<MessageTemplate>();
     public DbSet<MessageOutboxEntry> MessageOutbox => Set<MessageOutboxEntry>();
     public DbSet<MessageAttempt> MessageAttempts => Set<MessageAttempt>();
@@ -485,6 +487,59 @@ public sealed class YasinWorkshopDbContext : DbContext
                 .OnDelete(DeleteBehavior.Cascade);
         });
 
+        modelBuilder.Entity<CustomerPieceBatch>(entity =>
+        {
+            entity.ToTable("customer_piece_batches");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.OperationDate).HasColumnType("date").IsRequired();
+            entity.Property(x => x.Year).IsRequired();
+            entity.Property(x => x.Month).IsRequired();
+            entity.Property(x => x.AppliedUnitPrice).HasColumnType("decimal(18,4)").IsRequired();
+            entity.Property(x => x.Currency).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.PieceCount).IsRequired();
+            entity.Property(x => x.TotalAmount).HasColumnType("decimal(18,4)").IsRequired();
+            entity.Property(x => x.Status).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.IdempotencyKey).HasMaxLength(128).IsRequired();
+            entity.Property(x => x.Notes).HasColumnType("nvarchar(max)");
+            entity.Property(x => x.CreatedAt).HasColumnType("datetime2").IsRequired();
+            entity.Property(x => x.UpdatedAt).HasColumnType("datetime2");
+            entity.Property(x => x.CreatedBy).HasMaxLength(128).IsRequired();
+            entity.HasIndex(x => x.IdempotencyKey).IsUnique();
+            entity.HasIndex(x => new { x.CustomerId, x.OperationDate });
+            entity.HasIndex(x => new { x.CustomerId, x.Year, x.Month });
+            entity.HasOne(x => x.Customer)
+                .WithMany(x => x.PieceBatches)
+                .HasForeignKey(x => x.CustomerId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(x => x.MonthlyPrice)
+                .WithMany()
+                .HasForeignKey(x => x.MonthlyPriceId)
+                .OnDelete(DeleteBehavior.NoAction);
+        });
+
+        modelBuilder.Entity<CustomerPiece>(entity =>
+        {
+            entity.ToTable("customer_pieces");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.OperationDate).HasColumnType("date").IsRequired();
+            entity.Property(x => x.PieceName).HasMaxLength(512).IsRequired();
+            entity.Property(x => x.PageNumber).HasMaxLength(128).IsRequired();
+            entity.Property(x => x.AppliedUnitPrice).HasColumnType("decimal(18,4)").IsRequired();
+            entity.Property(x => x.Currency).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.Status).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.CreatedAt).HasColumnType("datetime2").IsRequired();
+            entity.HasIndex(x => x.BatchId);
+            entity.HasIndex(x => new { x.CustomerId, x.OperationDate });
+            entity.HasOne(x => x.Batch)
+                .WithMany(x => x.Pieces)
+                .HasForeignKey(x => x.BatchId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(x => x.Customer)
+                .WithMany()
+                .HasForeignKey(x => x.CustomerId)
+                .OnDelete(DeleteBehavior.NoAction);
+        });
+
         modelBuilder.Entity<MessageTemplate>(entity =>
         {
             entity.ToTable("message_templates");
@@ -680,6 +735,7 @@ public sealed class Customer
     public DateTime CreatedAt { get; set; }
     public DateTime? UpdatedAt { get; set; }
     public ICollection<CustomerMonthlyPrice> MonthlyPrices { get; set; } = new List<CustomerMonthlyPrice>();
+    public ICollection<CustomerPieceBatch> PieceBatches { get; set; } = new List<CustomerPieceBatch>();
 }
 
 public sealed class Employee
@@ -917,6 +973,45 @@ public sealed class CustomerMonthlyPrice
     public bool IsCurrent { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime? UpdatedAt { get; set; }
+    public Customer Customer { get; set; } = null!;
+}
+
+public sealed class CustomerPieceBatch
+{
+    public Guid Id { get; set; }
+    public Guid CustomerId { get; set; }
+    public DateTime OperationDate { get; set; }
+    public int Year { get; set; }
+    public int Month { get; set; }
+    public Guid? MonthlyPriceId { get; set; }
+    public decimal AppliedUnitPrice { get; set; }
+    public string Currency { get; set; } = "SAR";
+    public int PieceCount { get; set; }
+    public decimal TotalAmount { get; set; }
+    public string Status { get; set; } = "Posted";
+    public string IdempotencyKey { get; set; } = string.Empty;
+    public string? Notes { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public DateTime? UpdatedAt { get; set; }
+    public string CreatedBy { get; set; } = string.Empty;
+    public Customer Customer { get; set; } = null!;
+    public CustomerMonthlyPrice? MonthlyPrice { get; set; }
+    public ICollection<CustomerPiece> Pieces { get; set; } = new List<CustomerPiece>();
+}
+
+public sealed class CustomerPiece
+{
+    public Guid Id { get; set; }
+    public Guid BatchId { get; set; }
+    public Guid CustomerId { get; set; }
+    public DateTime OperationDate { get; set; }
+    public string PieceName { get; set; } = string.Empty;
+    public string PageNumber { get; set; } = string.Empty;
+    public decimal AppliedUnitPrice { get; set; }
+    public string Currency { get; set; } = "SAR";
+    public string Status { get; set; } = "Posted";
+    public DateTime CreatedAt { get; set; }
+    public CustomerPieceBatch Batch { get; set; } = null!;
     public Customer Customer { get; set; } = null!;
 }
 
