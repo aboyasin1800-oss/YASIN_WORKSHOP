@@ -129,7 +129,7 @@ class LocalSqliteStore {
 
     _database = await openDatabase(
       databasePath,
-      version: 2,
+      version: 3,
       onCreate: _createSchema,
       onUpgrade: _upgradeSchema,
     );
@@ -253,6 +253,11 @@ class LocalSqliteStore {
         applied_unit_price REAL NOT NULL,
         currency TEXT NOT NULL DEFAULT 'SAR',
         status TEXT NOT NULL DEFAULT 'Posted',
+        is_delivered INTEGER NOT NULL DEFAULT 0,
+        delivered_at TEXT,
+        delivered_by TEXT,
+        delivery_sync_state TEXT NOT NULL DEFAULT 'synced',
+        delivery_idempotency_key TEXT,
         created_at TEXT NOT NULL
       );
     ''');
@@ -304,12 +309,31 @@ class LocalSqliteStore {
           applied_unit_price REAL NOT NULL,
           currency TEXT NOT NULL DEFAULT 'SAR',
           status TEXT NOT NULL DEFAULT 'Posted',
+          is_delivered INTEGER NOT NULL DEFAULT 0,
+          delivered_at TEXT,
+          delivered_by TEXT,
+          delivery_sync_state TEXT NOT NULL DEFAULT 'synced',
+          delivery_idempotency_key TEXT,
           created_at TEXT NOT NULL
         );
       ''');
       await db.execute('CREATE INDEX IF NOT EXISTS ix_local_customer_piece_batches_customer ON local_customer_piece_batches (customer_id, operation_date);');
       await db.execute('CREATE INDEX IF NOT EXISTS ix_local_customer_pieces_batch ON local_customer_pieces (batch_id);');
     }
+
+    if (oldVersion < 3) {
+      await _addColumnIfMissing(db, 'local_customer_pieces', 'is_delivered', 'INTEGER NOT NULL DEFAULT 0');
+      await _addColumnIfMissing(db, 'local_customer_pieces', 'delivered_at', 'TEXT');
+      await _addColumnIfMissing(db, 'local_customer_pieces', 'delivered_by', 'TEXT');
+      await _addColumnIfMissing(db, 'local_customer_pieces', 'delivery_sync_state', "TEXT NOT NULL DEFAULT 'synced'");
+      await _addColumnIfMissing(db, 'local_customer_pieces', 'delivery_idempotency_key', 'TEXT');
+    }
+  }
+
+  Future<void> _addColumnIfMissing(Database db, String tableName, String columnName, String definition) async {
+    final columns = await db.rawQuery('PRAGMA table_info($tableName)');
+    if (columns.any((column) => column['name'] == columnName)) return;
+    await db.execute('ALTER TABLE $tableName ADD COLUMN $columnName $definition');
   }
 
   Future<void> saveOutboxOperation(SyncOutboxOperation operation) async {
@@ -588,12 +612,40 @@ class LocalSqliteStore {
             'applied_unit_price': piece.appliedUnitPrice,
             'currency': piece.currency,
             'status': piece.status,
+            'is_delivered': piece.isDelivered ? 1 : 0,
+            'delivered_at': piece.deliveredAt?.toUtc().toIso8601String(),
+            'delivered_by': piece.deliveredBy,
+            'delivery_sync_state': piece.deliverySyncState.name,
+            'delivery_idempotency_key': piece.deliveryIdempotencyKey,
             'created_at': piece.createdAt.toUtc().toIso8601String(),
           },
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
       }
     });
+  }
+
+  Future<void> updateLocalCustomerPieceDelivery(
+    String pieceId, {
+    required bool isDelivered,
+    DateTime? deliveredAt,
+    String? deliveredBy,
+    String? idempotencyKey,
+    SyncState syncState = SyncState.synced,
+  }) async {
+    final db = await _open();
+    await db.update(
+      'local_customer_pieces',
+      {
+        'is_delivered': isDelivered ? 1 : 0,
+        'delivered_at': deliveredAt?.toUtc().toIso8601String(),
+        'delivered_by': deliveredBy,
+        'delivery_sync_state': syncState.name,
+        'delivery_idempotency_key': idempotencyKey,
+      },
+      where: 'piece_id = ?',
+      whereArgs: [pieceId],
+    );
   }
 
   Future<List<LocalCustomerPieceBatchRecord>> getLocalCustomerPieceBatches([String? customerId]) async {
@@ -625,6 +677,14 @@ class LocalSqliteStore {
           appliedUnitPrice: (pieceRow['applied_unit_price'] as num?)?.toDouble() ?? 0,
           currency: pieceRow['currency'] as String? ?? 'SAR',
           status: pieceRow['status'] as String? ?? 'Posted',
+          isDelivered: (pieceRow['is_delivered'] as num?)?.toInt() == 1,
+          deliveredAt: DateTime.tryParse(pieceRow['delivered_at'] as String? ?? ''),
+          deliveredBy: pieceRow['delivered_by'] as String?,
+          deliverySyncState: SyncState.values.firstWhere(
+            (value) => value.name == (pieceRow['delivery_sync_state'] as String? ?? 'synced'),
+            orElse: () => SyncState.synced,
+          ),
+          deliveryIdempotencyKey: pieceRow['delivery_idempotency_key'] as String?,
           createdAt: DateTime.tryParse(pieceRow['created_at'] as String? ?? '') ?? DateTime.now().toUtc(),
         );
       }).toList(growable: false);

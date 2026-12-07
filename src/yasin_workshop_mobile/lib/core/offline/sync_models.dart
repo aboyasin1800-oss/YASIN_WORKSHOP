@@ -176,6 +176,11 @@ class LocalCustomerPieceRecord {
     required this.currency,
     required this.status,
     required this.createdAt,
+    this.isDelivered = false,
+    this.deliveredAt,
+    this.deliveredBy,
+    this.deliverySyncState = SyncState.synced,
+    this.deliveryIdempotencyKey,
   });
 
   final String pieceId;
@@ -187,6 +192,11 @@ class LocalCustomerPieceRecord {
   final double appliedUnitPrice;
   final String currency;
   final String status;
+  final bool isDelivered;
+  final DateTime? deliveredAt;
+  final String? deliveredBy;
+  final SyncState deliverySyncState;
+  final String? deliveryIdempotencyKey;
   final DateTime createdAt;
 }
 

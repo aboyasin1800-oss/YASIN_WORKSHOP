@@ -105,6 +105,7 @@ class SupplierModuleViewState extends State<SupplierModuleView> {
   Future<void> _showInvoiceDialog(Supplier supplier) async {
     final result = await showDialog<Map<String, dynamic>>(
       context: context,
+      barrierDismissible: false,
       builder: (_) => _SupplierInvoiceDialog(
         supplier: supplier,
         apiService: widget.apiService,
@@ -439,6 +440,37 @@ class _SupplierEditorDialogState extends State<_SupplierEditorDialog> {
   }
 }
 
+class _SupplierInvoiceLineDraft {
+  _SupplierInvoiceLineDraft()
+      : quantityController = TextEditingController(text: '1');
+
+  final TextEditingController descriptionController = TextEditingController();
+  final TextEditingController quantityController;
+  final TextEditingController unitPriceController = TextEditingController();
+  final TextEditingController referenceController = TextEditingController();
+  final FocusNode descriptionFocus = FocusNode();
+  final FocusNode quantityFocus = FocusNode();
+  final FocusNode unitPriceFocus = FocusNode();
+  final FocusNode referenceFocus = FocusNode();
+
+  void dispose() {
+    descriptionController.dispose();
+    quantityController.dispose();
+    unitPriceController.dispose();
+    referenceController.dispose();
+    descriptionFocus.dispose();
+    quantityFocus.dispose();
+    unitPriceFocus.dispose();
+    referenceFocus.dispose();
+  }
+
+  double get lineTotal {
+    final quantity = double.tryParse(quantityController.text.trim()) ?? 0;
+    final unitPrice = double.tryParse(unitPriceController.text.trim()) ?? 0;
+    return quantity > 0 && unitPrice >= 0 ? quantity * unitPrice : 0;
+  }
+}
+
 class _SupplierInvoiceDialog extends StatefulWidget {
   const _SupplierInvoiceDialog({
     required this.supplier,
@@ -456,11 +488,11 @@ class _SupplierInvoiceDialog extends StatefulWidget {
 class _SupplierInvoiceDialogState extends State<_SupplierInvoiceDialog> {
   final _formKey = GlobalKey<FormState>();
   final _invoiceNumberController = TextEditingController();
-  final _descriptionController = TextEditingController();
-  final _quantityController = TextEditingController(text: '1');
-  final _unitPriceController = TextEditingController();
-  final _referenceController = TextEditingController();
+  final _invoiceReferenceController = TextEditingController();
   final _notesController = TextEditingController();
+  final List<_SupplierInvoiceLineDraft> _lines = [
+    _SupplierInvoiceLineDraft(),
+  ];
   DateTime _operationDate = DateTime.now();
   bool _isSaving = false;
   String? _errorMessage;
@@ -468,16 +500,87 @@ class _SupplierInvoiceDialogState extends State<_SupplierInvoiceDialog> {
   @override
   void dispose() {
     _invoiceNumberController.dispose();
-    _descriptionController.dispose();
-    _quantityController.dispose();
-    _unitPriceController.dispose();
-    _referenceController.dispose();
+    _invoiceReferenceController.dispose();
     _notesController.dispose();
+    for (final line in _lines) {
+      line.dispose();
+    }
     super.dispose();
   }
 
+  bool get _hasUnsavedData {
+    if (_invoiceNumberController.text.isNotEmpty ||
+        _invoiceReferenceController.text.isNotEmpty ||
+        _notesController.text.isNotEmpty) {
+      return true;
+    }
+    return _lines.any((line) =>
+        line.descriptionController.text.isNotEmpty ||
+        line.quantityController.text != '1' ||
+        line.unitPriceController.text.isNotEmpty ||
+        line.referenceController.text.isNotEmpty);
+  }
+
+  double get _invoiceTotal {
+    return _lines.fold(0, (total, line) => total + line.lineTotal);
+  }
+
+  void _addLine() {
+    setState(() {
+      _lines.add(_SupplierInvoiceLineDraft());
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _lines.last.descriptionFocus.requestFocus();
+    });
+  }
+
+  void _removeLine(int index) {
+    setState(() {
+      final line = _lines.removeAt(index);
+      line.dispose();
+    });
+  }
+
+  void _moveToNextReference(int index) {
+    if (index == _lines.length - 1) {
+      _addLine();
+    } else {
+      _lines[index + 1].descriptionFocus.requestFocus();
+    }
+  }
+
+  Future<bool> _confirmDiscard() async {
+    if (!_hasUnsavedData || _isSaving) return true;
+    final discard = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => AlertDialog(
+        title: const Text('تجاهل المسودة؟'),
+        content: const Text('توجد بيانات فاتورة غير محفوظة.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('الاستمرار'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('تجاهل'),
+          ),
+        ],
+      ),
+    );
+    return discard == true;
+  }
+
   Future<void> _submit() async {
-    if (!(_formKey.currentState?.validate() ?? false) || _isSaving) return;
+    if (_isSaving) return;
+    if (_lines.isEmpty) {
+      setState(() => _errorMessage = 'يجب أن تحتوي الفاتورة على بند واحد على الأقل.');
+      return;
+    }
+    if (!(_formKey.currentState?.validate() ?? false)) return;
+
     setState(() {
       _isSaving = true;
       _errorMessage = null;
@@ -490,16 +593,16 @@ class _SupplierInvoiceDialogState extends State<_SupplierInvoiceDialog> {
         invoiceNumber: _invoiceNumberController.text.trim(),
         operationDate: _operationDate,
         currency: 'SAR',
-        lines: [
-          {
-            'Description': _descriptionController.text.trim(),
-            'Quantity': double.parse(_quantityController.text.trim()),
-            'UnitPrice': double.parse(_unitPriceController.text.trim()),
-          },
-        ],
-        reference: _referenceController.text.trim().isEmpty
+        lines: _lines
+            .map((line) => {
+                  'Description': line.descriptionController.text.trim(),
+                  'Quantity': double.parse(line.quantityController.text.trim()),
+                  'UnitPrice': double.parse(line.unitPriceController.text.trim()),
+                })
+            .toList(growable: false),
+        reference: _invoiceReferenceController.text.trim().isEmpty
             ? null
-            : _referenceController.text.trim(),
+            : _invoiceReferenceController.text.trim(),
         notes: _notesController.text.trim().isEmpty
             ? null
             : _notesController.text.trim(),
@@ -518,107 +621,252 @@ class _SupplierInvoiceDialogState extends State<_SupplierInvoiceDialog> {
     }
   }
 
+  Future<void> _close() async {
+    if (await _confirmDiscard() && mounted) {
+      Navigator.of(context).pop();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      title: Text('فاتورة شراء - ${widget.supplier.name}'),
-      content: SizedBox(
-        width: 520,
-        child: SingleChildScrollView(
-          child: Form(
-            key: _formKey,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (_errorMessage != null)
-                  Text(_errorMessage!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
-                TextFormField(
-                  controller: _invoiceNumberController,
-                  decoration: const InputDecoration(labelText: 'رقم الفاتورة'),
-                  validator: (value) => value == null || value.trim().isEmpty
-                      ? 'رقم الفاتورة مطلوب'
-                      : null,
-                ),
-                const SizedBox(height: 12),
-                OutlinedButton.icon(
-                  onPressed: () async {
-                    final picked = await showDatePicker(
-                      context: context,
-                      initialDate: _operationDate,
-                      firstDate: DateTime(2020),
-                      lastDate: DateTime(2100),
+    final size = MediaQuery.sizeOf(context);
+    final narrow = size.width < 600;
+
+    return PopScope(
+      canPop: !_hasUnsavedData || _isSaving,
+      onPopInvokedWithResult: (didPop, result) async {
+        if (didPop || _isSaving) return;
+        if (await _confirmDiscard() && context.mounted) {
+          Navigator.of(context).pop();
+        }
+      },
+      child: AlertDialog(
+        insetPadding: EdgeInsets.symmetric(
+          horizontal: narrow ? 8 : 24,
+          vertical: narrow ? 8 : 24,
+        ),
+        title: Text('فاتورة شراء - ${widget.supplier.name}'),
+        content: SizedBox(
+          width: narrow ? size.width - 16 : 720,
+          child: SingleChildScrollView(
+            child: Form(
+              key: _formKey,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_errorMessage != null)
+                    Text(
+                      _errorMessage!,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    ),
+                  TextFormField(
+                    controller: _invoiceNumberController,
+                    textInputAction: TextInputAction.next,
+                    decoration: const InputDecoration(labelText: 'رقم الفاتورة'),
+                    validator: (value) => value == null || value.trim().isEmpty
+                        ? 'رقم الفاتورة مطلوب'
+                        : null,
+                    onEditingComplete: () => FocusScope.of(context).nextFocus(),
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _invoiceReferenceController,
+                    enabled: !_isSaving,
+                    textInputAction: TextInputAction.next,
+                    decoration:
+                        const InputDecoration(labelText: 'مرجع الفاتورة الاختياري'),
+                  ),
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    onPressed: _isSaving
+                        ? null
+                        : () async {
+                            final picked = await showDatePicker(
+                              context: context,
+                              initialDate: _operationDate,
+                              firstDate: DateTime(2020),
+                              lastDate: DateTime(2100),
+                            );
+                            if (picked != null) {
+                              setState(() => _operationDate = picked);
+                            }
+                          },
+                    icon: const Icon(Icons.calendar_today_rounded),
+                    label: Text(
+                      'التاريخ: ${_operationDate.year}-${_operationDate.month.toString().padLeft(2, '0')}-${_operationDate.day.toString().padLeft(2, '0')}',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  ..._lines.asMap().entries.map((entry) {
+                    final index = entry.key;
+                    final line = entry.value;
+                    return Card(
+                      margin: const EdgeInsets.only(bottom: 12),
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    'البند ${index + 1}',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .titleMedium,
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: 'حذف البند',
+                                  onPressed: _isSaving
+                                      ? null
+                                      : () => _removeLine(index),
+                                  icon: const Icon(Icons.delete_outline_rounded),
+                                ),
+                              ],
+                            ),
+                            TextFormField(
+                              controller: line.descriptionController,
+                              focusNode: line.descriptionFocus,
+                              enabled: !_isSaving,
+                              textInputAction: TextInputAction.next,
+                              decoration:
+                                  const InputDecoration(labelText: 'وصف البند أو المادة'),
+                              validator: (value) => value == null ||
+                                      value.trim().isEmpty
+                                  ? 'وصف البند مطلوب'
+                                  : null,
+                              onChanged: (_) => setState(() {}),
+                              onFieldSubmitted: (_) => line.quantityFocus.requestFocus(),
+                            ),
+                            const SizedBox(height: 12),
+                            LayoutBuilder(
+                              builder: (context, constraints) {
+                                final stackFields = constraints.maxWidth < 520;
+                                final quantityField = TextFormField(
+                                  controller: line.quantityController,
+                                  focusNode: line.quantityFocus,
+                                  enabled: !_isSaving,
+                                  textInputAction: TextInputAction.next,
+                                  decoration:
+                                      const InputDecoration(labelText: 'الكمية'),
+                                  keyboardType:
+                                      const TextInputType.numberWithOptions(
+                                    decimal: true,
+                                  ),
+                                  validator: (value) {
+                                    final parsed =
+                                        double.tryParse(value?.trim() ?? '');
+                                    return parsed == null || parsed <= 0
+                                        ? 'كمية صالحة مطلوبة'
+                                        : null;
+                                  },
+                                  onChanged: (_) => setState(() {}),
+                                  onFieldSubmitted: (_) =>
+                                      line.unitPriceFocus.requestFocus(),
+                                );
+                                final unitPriceField = TextFormField(
+                                  controller: line.unitPriceController,
+                                  focusNode: line.unitPriceFocus,
+                                  enabled: !_isSaving,
+                                  textInputAction: TextInputAction.next,
+                                  decoration:
+                                      const InputDecoration(labelText: 'سعر الوحدة'),
+                                  keyboardType:
+                                      const TextInputType.numberWithOptions(
+                                    decimal: true,
+                                  ),
+                                  validator: (value) {
+                                    final parsed =
+                                        double.tryParse(value?.trim() ?? '');
+                                    return parsed == null || parsed < 0
+                                        ? 'سعر صالح مطلوب'
+                                        : null;
+                                  },
+                                  onChanged: (_) => setState(() {}),
+                                  onFieldSubmitted: (_) =>
+                                      line.referenceFocus.requestFocus(),
+                                );
+                                if (stackFields) {
+                                  return Column(
+                                    children: [
+                                      quantityField,
+                                      const SizedBox(height: 12),
+                                      unitPriceField,
+                                    ],
+                                  );
+                                }
+                                return Row(
+                                  children: [
+                                    Expanded(child: quantityField),
+                                    const SizedBox(width: 12),
+                                    Expanded(child: unitPriceField),
+                                  ],
+                                );
+                              },
+                            ),
+                            const SizedBox(height: 12),
+                            TextFormField(
+                              controller: line.referenceController,
+                              focusNode: line.referenceFocus,
+                              enabled: !_isSaving,
+                              textInputAction: TextInputAction.next,
+                              decoration:
+                                  const InputDecoration(labelText: 'المرجع الاختياري'),
+                              onFieldSubmitted: (_) => _moveToNextReference(index),
+                            ),
+                            const SizedBox(height: 8),
+                            Align(
+                              alignment: AlignmentDirectional.centerEnd,
+                              child: Text(
+                                'إجمالي البند: ${line.lineTotal.toStringAsFixed(2)} ر.س',
+                                style: Theme.of(context).textTheme.titleSmall,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     );
-                    if (picked != null) setState(() => _operationDate = picked);
-                  },
-                  icon: const Icon(Icons.calendar_today_rounded),
-                  label: Text('التاريخ: ${_operationDate.year}-${_operationDate.month.toString().padLeft(2, '0')}-${_operationDate.day.toString().padLeft(2, '0')}'),
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: _descriptionController,
-                  decoration: const InputDecoration(labelText: 'وصف بند الفاتورة'),
-                  validator: (value) => value == null || value.trim().isEmpty
-                      ? 'وصف البند مطلوب'
-                      : null,
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextFormField(
-                        controller: _quantityController,
-                        decoration: const InputDecoration(labelText: 'الكمية'),
-                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                        validator: (value) {
-                          final parsed = double.tryParse(value?.trim() ?? '');
-                          return parsed == null || parsed <= 0
-                              ? 'كمية صالحة مطلوبة'
-                              : null;
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: TextFormField(
-                        controller: _unitPriceController,
-                        decoration: const InputDecoration(labelText: 'سعر الوحدة'),
-                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                        validator: (value) {
-                          final parsed = double.tryParse(value?.trim() ?? '');
-                          return parsed == null || parsed < 0
-                              ? 'سعر صالح مطلوب'
-                              : null;
-                        },
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: _referenceController,
-                  decoration: const InputDecoration(labelText: 'مرجع اختياري'),
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: _notesController,
-                  decoration: const InputDecoration(labelText: 'ملاحظات'),
-                  maxLines: 2,
-                ),
-              ],
+                  }),
+                  OutlinedButton.icon(
+                    onPressed: _isSaving ? null : _addLine,
+                    icon: const Icon(Icons.add_rounded),
+                    label: const Text('إضافة بند جديد'),
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _notesController,
+                    enabled: !_isSaving,
+                    decoration:
+                        const InputDecoration(labelText: 'ملاحظات الفاتورة'),
+                    maxLines: 2,
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    'إجمالي الفاتورة: ${_invoiceTotal.toStringAsFixed(2)} ر.س',
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                ],
+              ),
             ),
           ),
         ),
+        actions: [
+          TextButton(
+            onPressed: _isSaving ? null : _close,
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: _isSaving ? null : _submit,
+            child: Text(_isSaving ? 'جارٍ الحفظ...' : 'حفظ الفاتورة'),
+          ),
+        ],
       ),
-      actions: [
-        TextButton(
-          onPressed: _isSaving ? null : () => Navigator.of(context).pop(),
-          child: const Text('إلغاء'),
-        ),
-        FilledButton(
-          onPressed: _isSaving ? null : _submit,
-          child: Text(_isSaving ? 'جارٍ الحفظ...' : 'حفظ الفاتورة'),
-        ),
-      ],
     );
   }
 }

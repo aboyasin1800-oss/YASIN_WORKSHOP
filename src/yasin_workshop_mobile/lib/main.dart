@@ -7,10 +7,13 @@ import 'core/offline/local_sync_store.dart';
 import 'features/auth/login_screen.dart';
 import 'features/customers/models/customer.dart';
 import 'features/customers/customer_piece_batches_dialog.dart';
+import 'features/customers/customer_add_payment_screen.dart';
+import 'features/customers/customer_pieces_screen.dart';
 import 'features/customers/services/customer_api_service.dart';
 import 'features/customers/services/customer_monthly_price_offline_service.dart';
 import 'features/customers/services/customer_piece_batch_offline_service.dart';
 import 'features/customers/services/customer_offline_service.dart';
+import 'features/customers/services/customer_payment_offline_service.dart';
 import 'features/employees/models/employee.dart';
 import 'features/employees/services/employee_api_service.dart';
 import 'features/employees/services/employee_financial_api_service.dart';
@@ -318,6 +321,8 @@ class CustomerModuleViewState extends State<CustomerModuleView> {
       CustomerOfflineService(databasePath: 'yasin_workshop_customer_local.db');
   late final CustomerPieceBatchOfflineService _pieceBatchOfflineService =
       CustomerPieceBatchOfflineService(databasePath: 'yasin_workshop_customer_local.db');
+  late final CustomerPaymentOfflineService _paymentOfflineService =
+      CustomerPaymentOfflineService(store: LocalSqliteStore(databasePath: 'yasin_workshop_customer_local.db'));
 
   bool _isLoading = true;
   String? _errorMessage;
@@ -444,12 +449,58 @@ class CustomerModuleViewState extends State<CustomerModuleView> {
     );
   }
 
+  Future<void> _openAddCustomerPayment(Customer customer, double remainingBalance) async {
+    await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (_) => CustomerAddPaymentScreen(
+          customer: customer,
+          remainingBalance: remainingBalance,
+          apiService: widget.apiService,
+          offlineService: _paymentOfflineService,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openCustomerPieces(Customer customer) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => CustomerPiecesScreen(
+          customer: customer,
+          apiService: widget.apiService,
+          offlineService: _pieceBatchOfflineService,
+        ),
+      ),
+    );
+  }
+
   Future<void> _showStatementDialog(Customer customer) async {
     await showDialog<void>(
       context: context,
+      barrierDismissible: false,
       builder: (_) => _CustomerStatementDialog(
         customer: customer,
         apiService: widget.apiService,
+      ),
+    );
+  }
+
+  Future<void> _openCustomerDetails(Customer customer) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => CustomerDetailsScreen(
+          customer: customer,
+          apiService: widget.apiService,
+          offlinePieceBatchService: _pieceBatchOfflineService,
+          offlinePaymentService: _paymentOfflineService,
+          onEdit: () => _showEditCustomerDialog(customer),
+          onMonthlyPrice: () => _showMonthlyPriceDialog(customer),
+          onPieceBatches: () => _showPieceBatchesDialog(customer),
+          onPieces: () => _openCustomerPieces(customer),
+          onAddPayment: (remaining) =>
+              _openAddCustomerPayment(customer, remaining),
+          onStatement: () => _showStatementDialog(customer),
+        ),
       ),
     );
   }
@@ -573,6 +624,7 @@ class CustomerModuleViewState extends State<CustomerModuleView> {
                           final customer = _customers[index];
                           return Card(
                             child: ListTile(
+                              onTap: () => _openCustomerDetails(customer),
                               title: Text(customer.name),
                               subtitle: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -896,6 +948,25 @@ class EmployeeModuleViewState extends State<EmployeeModuleView> {
     );
   }
 
+  Future<void> _openEmployeeDetails(Employee employee) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => EmployeeDetailsScreen(
+          employee: employee,
+          apiService: widget.apiService,
+          financialApiService: widget.financialApiService,
+          onEdit: () => _showEditEmployeeDialog(employee),
+          onProduction: () => _showProductionDialog(employee),
+          onExpense: () => _showExpenseDialog(employee),
+          onCompensation: () => _showCompensationDialog(employee),
+          onCorrection: () => _showExpenseCorrectionDialog(employee),
+          onSettlement: () => _showSettlementDialog(employee),
+          onStatement: () => _showStatementDialog(employee),
+        ),
+      ),
+    );
+  }
+
   Future<void> _showStatementDialog(Employee employee) async {
     final financialApiService = widget.financialApiService;
     if (financialApiService == null) {
@@ -1027,6 +1098,7 @@ class EmployeeModuleViewState extends State<EmployeeModuleView> {
                           final employee = _employees[index];
                           return Card(
                             child: ListTile(
+                              onTap: () => _openEmployeeDetails(employee),
                               title: Text(employee.name),
                               subtitle: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1965,6 +2037,41 @@ class _CustomerStatementDialogState extends State<_CustomerStatementDialog> {
     }
   }
 
+  List<Widget> _postingTiles() {
+    final value = _value(const ['Lines', 'lines']);
+    if (value is! List) return const [];
+
+    return value.whereType<Map<String, dynamic>>().map((line) {
+      final type = line['PostingType']?.toString() ??
+          line['postingType']?.toString() ??
+          '-';
+      final amount = (line['Amount'] as num?)?.toDouble() ??
+          (line['amount'] as num?)?.toDouble() ?? 0;
+      final direction = line['Direction']?.toString() ??
+          line['direction']?.toString() ?? '-';
+      final date = DateTime.tryParse(
+            line['OperationDate']?.toString() ??
+                line['operationDate']?.toString() ??
+                '',
+          )?.toLocal();
+      final dateLabel = date == null
+          ? '-'
+          : '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+      final label = type == 'CustomerPayment'
+          ? 'دفعة مالية من العميل'
+          : type == 'CustomerPieceBatchCharge'
+              ? 'استحقاق دفعة قطع'
+              : type;
+
+      return ListTile(
+        dense: true,
+        title: Text('$dateLabel - $label'),
+        subtitle: Text(direction == 'Credit' ? 'تخفيض المستحق' : 'حركة مستحق'),
+        trailing: Text('${amount.toStringAsFixed(amount % 1 == 0 ? 0 : 2)} ر.س'),
+      );
+    }).toList(growable: false);
+  }
+
   List<Widget> _pieceBatchTiles() {
     final value = _value(const ['PieceBatches', 'pieceBatches']);
     if (value is! List) return const [];
@@ -2021,35 +2128,37 @@ class _CustomerStatementDialogState extends State<_CustomerStatementDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    final narrow = size.width < 600;
     return AlertDialog(
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: narrow ? 8 : 24,
+        vertical: narrow ? 8 : 24,
+      ),
       title: Text('كشف العميل - ${widget.customer.name}'),
       content: SizedBox(
-        width: 520,
-        height: 460,
+        width: narrow ? size.width - 16 : 520,
+        height: narrow ? size.height - 32 : 460,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: DropdownButtonFormField<int>(
-                    initialValue: _year,
-                    decoration: const InputDecoration(labelText: 'السنة'),
-                    items: List.generate(11, (index) {
-                      final year = DateTime.now().year - 10 + index;
-                      return DropdownMenuItem(
-                        value: year,
-                        child: Text('$year'),
-                      );
-                    }),
-                    onChanged: (value) {
-                      if (value != null) setState(() => _year = value);
-                    },
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: DropdownButtonFormField<int>(
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final yearField = DropdownButtonFormField<int>(
+                  initialValue: _year,
+                  decoration: const InputDecoration(labelText: 'السنة'),
+                  items: List.generate(11, (index) {
+                    final year = DateTime.now().year - 10 + index;
+                    return DropdownMenuItem(
+                      value: year,
+                      child: Text('$year'),
+                    );
+                  }),
+                  onChanged: (value) {
+                    if (value != null) setState(() => _year = value);
+                  },
+                );
+                final monthField = DropdownButtonFormField<int>(
                     initialValue: _month,
                     decoration: const InputDecoration(labelText: 'الشهر'),
                     items: List.generate(12, (index) {
@@ -2062,9 +2171,21 @@ class _CustomerStatementDialogState extends State<_CustomerStatementDialog> {
                     onChanged: (value) {
                       if (value != null) setState(() => _month = value);
                     },
-                  ),
-                ),
-              ],
+                  );
+                if (constraints.maxWidth < 520) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [yearField, const SizedBox(height: 12), monthField],
+                  );
+                }
+                return Row(
+                  children: [
+                    Expanded(child: yearField),
+                    const SizedBox(width: 12),
+                    Expanded(child: monthField),
+                  ],
+                );
+              },
             ),
             const SizedBox(height: 12),
             FilledButton.icon(
@@ -2096,7 +2217,19 @@ class _CustomerStatementDialogState extends State<_CustomerStatementDialog> {
                                   ),
                                 ),
                                 ListTile(
-                                  title: const Text('الرصيد المشتق'),
+                                  title: const Text('إجمالي الاستحقاقات'),
+                                  trailing: Text(
+                                    '${_value(const ['TotalDebits', 'totalDebits']) ?? 0}',
+                                  ),
+                                ),
+                                ListTile(
+                                  title: const Text('إجمالي المدفوع'),
+                                  trailing: Text(
+                                    '${_value(const ['TotalCredits', 'totalCredits']) ?? 0}',
+                                  ),
+                                ),
+                                ListTile(
+                                  title: const Text('الرصيد المتبقي'),
                                   trailing: Text(
                                     '${_value(const ['DerivedBalance', 'derivedBalance']) ?? '-'}',
                                   ),
@@ -2125,6 +2258,9 @@ class _CustomerStatementDialogState extends State<_CustomerStatementDialog> {
                                     '${_value(const ['PieceBatchTotal', 'pieceBatchTotal']) ?? 0}',
                                   ),
                                 ),
+                                const Divider(),
+                                const ListTile(title: Text('حركات الكشف')),
+                                ..._postingTiles(),
                                 ..._pieceBatchTiles(),
                               ],
                             ),
@@ -2138,6 +2274,604 @@ class _CustomerStatementDialogState extends State<_CustomerStatementDialog> {
           child: const Text('إغلاق'),
         ),
       ],
+    );
+  }
+}
+
+class CustomerDetailsScreen extends StatefulWidget {
+  const CustomerDetailsScreen({
+    super.key,
+    required this.customer,
+    required this.apiService,
+    required this.offlinePieceBatchService,
+    required this.offlinePaymentService,
+    required this.onEdit,
+    required this.onMonthlyPrice,
+    required this.onPieceBatches,
+    required this.onPieces,
+    required this.onAddPayment,
+    required this.onStatement,
+  });
+
+  final Customer customer;
+  final CustomerApiService apiService;
+  final CustomerPieceBatchOfflineService offlinePieceBatchService;
+  final CustomerPaymentOfflineService offlinePaymentService;
+  final VoidCallback onEdit;
+  final VoidCallback onMonthlyPrice;
+  final VoidCallback onPieceBatches;
+  final VoidCallback onPieces;
+  final Future<void> Function(double remainingBalance) onAddPayment;
+  final VoidCallback onStatement;
+
+  @override
+  State<CustomerDetailsScreen> createState() => _CustomerDetailsScreenState();
+}
+
+class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
+  late Customer _customer;
+  bool _isLoading = true;
+  String? _errorMessage;
+  List<Map<String, dynamic>> _monthlyPrices = const [];
+  List<Map<String, dynamic>> _pieceBatches = const [];
+  List<Map<String, dynamic>> _payments = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    _customer = widget.customer;
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final customer = await widget.apiService.fetchCustomer(_customer.id);
+      final prices = await widget.apiService.fetchMonthlyPrices(
+        customerId: _customer.id,
+      );
+      final batches = await widget.apiService.fetchPieceBatches(
+        customerId: _customer.id,
+      );
+      final payments = await widget.apiService.fetchPayments(
+        customerId: _customer.id,
+      );
+      if (!mounted) return;
+      setState(() {
+        _customer = customer;
+        _monthlyPrices = prices;
+        _pieceBatches = batches;
+        _payments = payments;
+        _isLoading = false;
+      });
+    } catch (_) {
+      try {
+        final localBatches = await widget.offlinePieceBatchService
+            .getLocalPieceBatches(_customer.id);
+        final localPayments = await widget.offlinePaymentService
+            .getLocalPayments(_customer.id);
+        if (!mounted) return;
+        setState(() {
+          _pieceBatches = localBatches
+              .map((batch) => <String, dynamic>{
+                    'id': batch.batchId,
+                    'operationDate': batch.operationDate.toIso8601String(),
+                    'pieceCount': batch.pieceCount,
+                    'appliedUnitPrice': batch.appliedUnitPrice,
+                    'totalAmount': batch.totalAmount,
+                    'syncState': batch.syncState.name,
+                  })
+              .toList(growable: false);
+          _payments = localPayments
+              .map((payment) => <String, dynamic>{
+                    'Id': payment.paymentId,
+                    'OperationDate': payment.operationDate.toIso8601String(),
+                    'Amount': payment.amount,
+                    'Reference': payment.reference,
+                    'Notes': payment.notes,
+                    'syncState': payment.syncState.name,
+                  })
+              .toList(growable: false);
+          _isLoading = false;
+          _errorMessage = 'يعرض الشاشة آخر بيانات محلية موثوقة.';
+        });
+      } catch (_) {
+        if (!mounted) return;
+        setState(() {
+          _isLoading = false;
+          _errorMessage = 'تعذر تحميل البيانات الحالية أو المحلية.';
+        });
+      }
+    }
+  }
+
+  Map<String, dynamic>? get _currentMonthlyPrice {
+    final now = DateTime.now();
+    for (final price in _monthlyPrices) {
+      final year = (price['Year'] as num?)?.toInt() ??
+          (price['year'] as num?)?.toInt();
+      final month = (price['Month'] as num?)?.toInt() ??
+          (price['month'] as num?)?.toInt();
+      if (year == now.year && month == now.month) return price;
+    }
+    return null;
+  }
+
+  double get _totalCharges {
+    return _pieceBatches.fold<double>(0, (total, batch) {
+      final amount = (batch['totalAmount'] as num?)?.toDouble() ??
+          (batch['TotalAmount'] as num?)?.toDouble() ?? 0;
+      return total + amount;
+    });
+  }
+
+  double get _totalPayments {
+    return _payments.fold<double>(0, (total, payment) {
+      final amount = (payment['Amount'] as num?)?.toDouble() ??
+          (payment['amount'] as num?)?.toDouble() ?? 0;
+      return total + amount;
+    });
+  }
+
+  double get _remainingBalance {
+    final remaining = _totalCharges - _totalPayments;
+    return remaining > 0 ? remaining : 0;
+  }
+
+  String _paymentDate(Map<String, dynamic> payment) {
+    final raw = payment['OperationDate']?.toString() ??
+        payment['operationDate']?.toString();
+    final date = DateTime.tryParse(raw ?? '')?.toLocal();
+    return date == null
+        ? '-'
+        : '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+  }
+
+  String _batchDate(Map<String, dynamic> batch) {
+    final raw = batch['operationDate']?.toString() ??
+        batch['OperationDate']?.toString();
+    final date = DateTime.tryParse(raw ?? '')?.toLocal();
+    return date == null
+        ? '-'
+        : '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final now = DateTime.now();
+    final currentPrice = _currentMonthlyPrice;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('تفاصيل العميل'),
+        actions: [
+          IconButton(
+            tooltip: 'تعديل بيانات العميل',
+            onPressed: widget.onEdit,
+            icon: const Icon(Icons.edit_rounded),
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: _isLoading
+            ? const Center(child: CircularProgressIndicator())
+            : LayoutBuilder(
+                builder: (context, constraints) {
+                  final sections = <Widget>[
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _customer.name,
+                              style: Theme.of(context).textTheme.headlineSmall,
+                            ),
+                            const SizedBox(height: 12),
+                            if (_customer.contactName != null)
+                              Text('جهة التواصل: ${_customer.contactName}'),
+                            if (_customer.phone != null)
+                              Text('الهاتف: ${_customer.phone}'),
+                            if (_customer.whatsApp != null)
+                              Text('واتساب: ${_customer.whatsApp}'),
+                            if (_customer.email != null)
+                              Text('البريد: ${_customer.email}'),
+                            Text('نوع العلاقة: ${_customer.relationshipType}'),
+                            if (_customer.deliveryLocation != null)
+                              Text('مكان التسليم: ${_customer.deliveryLocation}'),
+                            Text('الحالة: ${_customer.status}'),
+                            if (_customer.notes != null)
+                              Text('ملاحظات: ${_customer.notes}'),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text(
+                              'سعر القطعة للشهر',
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                            const SizedBox(height: 8),
+                            Text('السنة: ${now.year}  -  الشهر: ${now.month}'),
+                            const SizedBox(height: 8),
+                            Text(
+                              currentPrice == null
+                                  ? 'لا يوجد سعر معتمد لهذا الشهر.'
+                                  : '${(currentPrice['MonthlyRate'] ?? currentPrice['monthlyRate'] ?? '-')} ${(currentPrice['Currency'] ?? currentPrice['currency'] ?? 'SAR')}',
+                            ),
+                            const SizedBox(height: 12),
+                            OutlinedButton.icon(
+                              onPressed: widget.onMonthlyPrice,
+                              icon: const Icon(Icons.price_change_outlined),
+                              label: const Text('تحديد سعر الشهر'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text(
+                              'دفعات القطع',
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                            const SizedBox(height: 8),
+                            if (_pieceBatches.isEmpty)
+                              const Text('لا توجد دفعات قطع مسجلة.')
+                            else
+                              ..._pieceBatches.take(5).map((batch) {
+                                final count = (batch['pieceCount'] as num?)?.toInt() ??
+                                    (batch['PieceCount'] as num?)?.toInt() ?? 0;
+                                final total = (batch['totalAmount'] as num?)?.toDouble() ??
+                                    (batch['TotalAmount'] as num?)?.toDouble() ?? 0;
+                                final sync = batch['syncState']?.toString() ??
+                                    batch['SyncState']?.toString() ?? '-';
+                                return ListTile(
+                                  contentPadding: EdgeInsets.zero,
+                                  title: Text('دفعة ${_batchDate(batch)}'),
+                                  subtitle: Text('عدد القطع: $count  •  الإجمالي: ${total.toStringAsFixed(2)}'),
+                                  trailing: Text(sync),
+                                  onTap: widget.onPieceBatches,
+                                );
+                              }),
+                            const SizedBox(height: 8),
+                            FilledButton.icon(
+                              onPressed: widget.onPieceBatches,
+                              icon: const Icon(Icons.inventory_2_outlined),
+                              label: const Text('عرض وإضافة دفعات القطع'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text(
+                              'قطع العميل',
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                            const SizedBox(height: 8),
+                            const Text('عرض قطع هذا العميل وتتبع التسليم لكل قطعة.'),
+                            const SizedBox(height: 12),
+                            FilledButton.tonalIcon(
+                              onPressed: widget.onPieces,
+                              icon: const Icon(Icons.checklist_rtl_rounded),
+                              label: const Text('قطع العميل'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text(
+                              'الدفعات المالية للعميل',
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                            const SizedBox(height: 8),
+                            Text('إجمالي المستحقات: ${_totalCharges.toStringAsFixed(2)} ر.س'),
+                            Text('إجمالي المدفوع: ${_totalPayments.toStringAsFixed(2)} ر.س'),
+                            Text('الرصيد المتبقي: ${_remainingBalance.toStringAsFixed(2)} ر.س'),
+                            const SizedBox(height: 8),
+                            if (_payments.isEmpty)
+                              const Text('لا توجد دفعات مالية مسجلة.')
+                            else
+                              ..._payments.take(5).map((payment) {
+                                final amount = (payment['Amount'] as num?)?.toDouble() ??
+                                    (payment['amount'] as num?)?.toDouble() ?? 0;
+                                final reference = payment['Reference']?.toString() ??
+                                    payment['reference']?.toString();
+                                final notes = payment['Notes']?.toString() ??
+                                    payment['notes']?.toString();
+                                final sync = payment['syncState']?.toString() ??
+                                    payment['SyncState']?.toString() ?? 'synced';
+                                return ListTile(
+                                  contentPadding: EdgeInsets.zero,
+                                  title: Text('دفعة مالية ${_paymentDate(payment)}'),
+                                  subtitle: Text([
+                                    'المبلغ: ${amount.toStringAsFixed(2)} ر.س',
+                                    if (reference != null && reference.isNotEmpty)
+                                      'المرجع: $reference',
+                                    if (notes != null && notes.isNotEmpty)
+                                      'ملاحظة: $notes',
+                                  ].join('  •  ')),
+                                  trailing: Text(sync == 'pending' || sync == 'syncing'
+                                      ? 'بانتظار المزامنة'
+                                      : sync),
+                                );
+                              }),
+                            const SizedBox(height: 8),
+                            FilledButton.icon(
+                              onPressed: () async {
+                                await widget.onAddPayment(_remainingBalance);
+                                await _load();
+                              },
+                              icon: const Icon(Icons.payments_outlined),
+                              label: const Text('إضافة دفعة مالية'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text(
+                              'كشف العميل',
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                            const SizedBox(height: 8),
+                            if (_errorMessage != null)
+                              Text(_errorMessage!),
+                            const SizedBox(height: 8),
+                            FilledButton.tonalIcon(
+                              onPressed: widget.onStatement,
+                              icon: const Icon(Icons.receipt_long_rounded),
+                              label: const Text('فتح كشف العميل'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ];
+
+                  return SingleChildScrollView(
+                    padding: const EdgeInsets.all(16),
+                    child: constraints.maxWidth >= 900
+                        ? Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              SizedBox(
+                                width: 320,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [sections[0], sections[2]],
+                                ),
+                              ),
+                              const SizedBox(width: 16),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [sections[4], sections[6], sections[8], sections[10]],
+                                ),
+                              ),
+                            ],
+                          )
+                        : Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: sections,
+                          ),
+                  );
+                },
+              ),
+      ),
+    );
+  }
+}
+
+class EmployeeDetailsScreen extends StatelessWidget {
+  const EmployeeDetailsScreen({
+    super.key,
+    required this.employee,
+    required this.apiService,
+    required this.financialApiService,
+    required this.onEdit,
+    required this.onProduction,
+    required this.onExpense,
+    required this.onCompensation,
+    required this.onCorrection,
+    required this.onSettlement,
+    required this.onStatement,
+  });
+
+  final Employee employee;
+  final EmployeeApiServiceContract apiService;
+  final EmployeeFinancialApiService? financialApiService;
+  final VoidCallback onEdit;
+  final VoidCallback onProduction;
+  final VoidCallback onExpense;
+  final VoidCallback onCompensation;
+  final VoidCallback onCorrection;
+  final VoidCallback onSettlement;
+  final VoidCallback onStatement;
+
+  @override
+  Widget build(BuildContext context) {
+    final actionEnabled = financialApiService != null;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('تفاصيل الموظف'),
+        actions: [
+          IconButton(
+            tooltip: 'تعديل بيانات الموظف',
+            onPressed: onEdit,
+            icon: const Icon(Icons.edit_rounded),
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            Widget basicCard = Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(employee.name,
+                        style: Theme.of(context).textTheme.headlineSmall),
+                    const SizedBox(height: 12),
+                    Text('رمز الموظف: ${employee.employeeCode}'),
+                    Text('نوع الموظف: ${employee.employeeType}'),
+                    Text('الحالة: ${employee.status}'),
+                    if (employee.phone != null) Text('الهاتف: ${employee.phone}'),
+                    if (employee.whatsApp != null)
+                      Text('واتساب: ${employee.whatsApp}'),
+                    if (employee.email != null) Text('البريد: ${employee.email}'),
+                    if (employee.startDate != null)
+                      Text('تاريخ البدء: ${employee.startDate!.year}-${employee.startDate!.month.toString().padLeft(2, '0')}-${employee.startDate!.day.toString().padLeft(2, '0')}'),
+                    if (employee.notes != null)
+                      Text('ملاحظات: ${employee.notes}'),
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: onEdit,
+                      icon: const Icon(Icons.edit_outlined),
+                      label: const Text('تعديل بيانات الموظف'),
+                    ),
+                  ],
+                ),
+              ),
+            );
+
+            Widget operationsCard = Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'عمليات الموظف',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        FilledButton.tonalIcon(
+                          onPressed: actionEnabled ? onProduction : null,
+                          icon: const Icon(Icons.engineering_outlined),
+                          label: const Text('الإنتاج اليومي'),
+                        ),
+                        FilledButton.tonalIcon(
+                          onPressed: actionEnabled ? onExpense : null,
+                          icon: const Icon(Icons.money_off_csred_rounded),
+                          label: const Text('المصروف / السحب'),
+                        ),
+                        FilledButton.tonalIcon(
+                          onPressed: actionEnabled ? onCompensation : null,
+                          icon: const Icon(Icons.payments_outlined),
+                          label: const Text('تعويض شهري'),
+                        ),
+                        FilledButton.tonalIcon(
+                          onPressed: actionEnabled ? onCorrection : null,
+                          icon: const Icon(Icons.edit_calendar_outlined),
+                          label: const Text('تصحيح المصروف'),
+                        ),
+                        FilledButton.tonalIcon(
+                          onPressed: actionEnabled ? onSettlement : null,
+                          icon: const Icon(Icons.account_balance_outlined),
+                          label: const Text('تسوية الموظف'),
+                        ),
+                      ],
+                    ),
+                    if (!actionEnabled) ...[
+                      const SizedBox(height: 12),
+                      const Text('خدمة العمليات المالية غير متاحة حاليًا.'),
+                    ],
+                  ],
+                ),
+              ),
+            );
+
+            Widget statementCard = Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'كشف الموظف',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 8),
+                    const Text('عرض الإنتاج والمصروف والتعويض والتسويات والرصيد حسب الشهر.'),
+                    const SizedBox(height: 12),
+                    FilledButton.icon(
+                      onPressed: actionEnabled ? onStatement : null,
+                      icon: const Icon(Icons.receipt_long_rounded),
+                      label: const Text('فتح كشف الموظف'),
+                    ),
+                  ],
+                ),
+              ),
+            );
+
+            return SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: constraints.maxWidth >= 900
+                  ? Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SizedBox(width: 320, child: basicCard),
+                        const SizedBox(width: 16),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [operationsCard, const SizedBox(height: 12), statementCard],
+                          ),
+                        ),
+                      ],
+                    )
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [basicCard, const SizedBox(height: 12), operationsCard, const SizedBox(height: 12), statementCard],
+                    ),
+            );
+          },
+        ),
+      ),
     );
   }
 }

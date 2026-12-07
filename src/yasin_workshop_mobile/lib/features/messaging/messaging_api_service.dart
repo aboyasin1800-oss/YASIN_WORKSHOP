@@ -52,6 +52,53 @@ class MessagingApiService {
     return _decodedList(response, 'استجابة معالجة الرسائل غير صالحة.');
   }
 
+  Future<Map<String, dynamic>> createTemplate({
+    required String templateCode,
+    required String templateName,
+    String? subject,
+    required String bodyTemplate,
+    bool isActive = true,
+  }) async {
+    final response = await client
+        .post(
+          Uri.parse('${config.baseUrl}/api/messages/templates'),
+          headers: _headers,
+          body: jsonEncode({
+            'TemplateCode': templateCode,
+            'TemplateName': templateName,
+            'Subject': subject,
+            'Channel': 'WhatsApp',
+            'BodyTemplate': bodyTemplate,
+            'IsActive': isActive,
+          }),
+        )
+        .timeout(const Duration(seconds: 8));
+    return _decodedMap(response, 'استجابة إنشاء قالب الرسالة غير صالحة.');
+  }
+
+  Future<Map<String, dynamic>> updateTemplate({
+    required String templateId,
+    required String templateName,
+    String? subject,
+    required String bodyTemplate,
+    required bool isActive,
+  }) async {
+    final response = await client
+        .patch(
+          Uri.parse('${config.baseUrl}/api/messages/templates/$templateId'),
+          headers: _headers,
+          body: jsonEncode({
+            'TemplateName': templateName,
+            'Subject': subject,
+            'Channel': 'WhatsApp',
+            'BodyTemplate': bodyTemplate,
+            'IsActive': isActive,
+          }),
+        )
+        .timeout(const Duration(seconds: 8));
+    return _decodedMap(response, 'استجابة تحديث قالب الرسالة غير صالحة.');
+  }
+
   Future<Map<String, dynamic>> retry(String messageId) async {
     final response = await client
         .post(

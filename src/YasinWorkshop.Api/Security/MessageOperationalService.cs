@@ -927,6 +927,9 @@ public sealed record CustomerStatementPostingLine
     public string Direction { get; init; } = string.Empty;
     public string Status { get; init; } = string.Empty;
     public string? BatchId { get; init; }
+    public string? PaymentMethod { get; init; }
+    public string? Reference { get; init; }
+    public string? Notes { get; init; }
 }
 
 public sealed record CustomerStatementPieceBatchLine
@@ -946,6 +949,9 @@ public sealed record CustomerStatementPieceLine
     public string PieceName { get; init; } = string.Empty;
     public string PageNumber { get; init; } = string.Empty;
     public decimal AppliedUnitPrice { get; init; }
+    public bool IsDelivered { get; init; }
+    public DateTime? DeliveredAt { get; init; }
+    public string? DeliveredBy { get; init; }
 }
 
 public sealed record CustomerStatementSummary
@@ -1042,7 +1048,10 @@ public sealed class StatementOperationalService
                 Amount = posting.Amount,
                 Direction = posting.Direction,
                 Status = posting.Status,
-                BatchId = posting.ReversalReference
+                BatchId = posting.ReversalReference,
+                PaymentMethod = posting.PaymentMethod,
+                Reference = posting.Reference,
+                Notes = posting.Notes
             })
             .ToList();
 
@@ -1062,7 +1071,10 @@ public sealed class StatementOperationalService
                         PieceId = piece.Id,
                         PieceName = piece.PieceName,
                         PageNumber = piece.PageNumber,
-                        AppliedUnitPrice = piece.AppliedUnitPrice
+                        AppliedUnitPrice = piece.AppliedUnitPrice,
+                        IsDelivered = piece.IsDelivered,
+                        DeliveredAt = piece.DeliveredAt,
+                        DeliveredBy = piece.DeliveredBy
                     })
                     .ToList()
             })

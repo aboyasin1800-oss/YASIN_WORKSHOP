@@ -336,6 +336,9 @@ public sealed class CustomerSyncService
                     currency = piece.Currency,
                     operationDate = piece.OperationDate,
                     status = piece.Status,
+                    isDelivered = piece.IsDelivered,
+                    deliveredAt = piece.DeliveredAt,
+                    deliveredBy = piece.DeliveredBy,
                     createdAt = piece.CreatedAt
                 }).ToList()
             })

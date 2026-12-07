@@ -362,6 +362,201 @@ public static class CustomerOperationalEndpoints
             });
         });
 
+        app.MapPost("/api/customers/{id:guid}/payments", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid id, CreateCustomerPaymentInput input, CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "customers.write", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            var idempotencyKey = !string.IsNullOrWhiteSpace(input.IdempotencyKey)
+                ? input.IdempotencyKey
+                : httpContext.Request.Headers["Idempotency-Key"].FirstOrDefault();
+
+            var service = new CustomerPaymentService(dbContext);
+            var result = await service.CreateAsync(new CreateCustomerPaymentRequest
+            {
+                CustomerId = id,
+                OperationDate = input.OperationDate,
+                Amount = input.Amount,
+                PaymentMethod = input.PaymentMethod,
+                Reference = input.Reference,
+                Notes = input.Notes,
+                IdempotencyKey = idempotencyKey,
+                CreatedBy = auth.UserName
+            }, cancellationToken);
+
+            if (!result.IsSuccess)
+            {
+                return result.ResultCode switch
+                {
+                    "customer-not-found" => Results.NotFound(new { result.ResultCode, result.Message }),
+                    "invalid-request" or "invalid-amount" or "overpayment" or "customer-inactive" => Results.BadRequest(new { result.ResultCode, result.Message }),
+                    _ => Results.BadRequest(new { result.ResultCode, result.Message })
+                };
+            }
+
+            if (result.ResultCode == "created")
+            {
+                await userSecurityService.WriteAuditAsync(new WriteAuditRequest
+                {
+                    EntityName = "customer_payments",
+                    EntityId = result.Payment!.Id.ToString("D"),
+                    Action = "create",
+                    ActorUserName = auth.UserName,
+                    Reason = "Customer financial payment posted.",
+                    AfterJson = $"{{\"customerId\":\"{id}\",\"operationDate\":\"{result.Payment.OperationDate:yyyy-MM-dd}\",\"amount\":{result.Payment.Amount.ToString(System.Globalization.CultureInfo.InvariantCulture)}}}"
+                });
+            }
+
+            return Results.Ok(new
+            {
+                result.IsSuccess,
+                result.ResultCode,
+                result.Message,
+                Payment = result.Payment is null ? null : new
+                {
+                    result.Payment.Id,
+                    CustomerId = id,
+                    result.Payment.OperationDate,
+                    result.Payment.Year,
+                    result.Payment.Month,
+                    result.Payment.Amount,
+                    result.Payment.PaymentMethod,
+                    result.Payment.Reference,
+                    result.Payment.Notes,
+                    result.Payment.Status,
+                    result.Payment.CreatedBy,
+                    result.Payment.CreatedAt,
+                    result.Payment.IdempotencyKey
+                }
+            });
+        });
+
+        app.MapGet("/api/customers/{id:guid}/payments", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid id, CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "customers.read", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            var service = new CustomerPaymentService(dbContext);
+            var payments = await service.ListAsync(id, cancellationToken);
+            return Results.Ok(payments.Select(payment => new
+            {
+                payment.Id,
+                CustomerId = id,
+                payment.OperationDate,
+                payment.Year,
+                payment.Month,
+                payment.Amount,
+                payment.PaymentMethod,
+                payment.Reference,
+                payment.Notes,
+                payment.Status,
+                payment.CreatedBy,
+                payment.CreatedAt,
+                payment.IdempotencyKey
+            }));
+        });
+
+        app.MapGet("/api/customers/{id:guid}/pieces", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid id, CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "customers.read", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            var service = new CustomerPieceDeliveryService(dbContext);
+            var pieces = await service.ListAsync(id, cancellationToken);
+            return Results.Ok(pieces.Select(piece => new
+            {
+                piece.Id,
+                piece.BatchId,
+                piece.CustomerId,
+                piece.OperationDate,
+                piece.PieceName,
+                piece.PageNumber,
+                piece.AppliedUnitPrice,
+                piece.Currency,
+                piece.Status,
+                piece.IsDelivered,
+                piece.DeliveredAt,
+                piece.DeliveredBy,
+                piece.CreatedAt
+            }));
+        });
+
+        app.MapPost("/api/customers/{id:guid}/pieces/{pieceId:guid}/deliver", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid id, Guid pieceId, DeliverCustomerPieceInput input, CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "customers.write", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            var idempotencyKey = !string.IsNullOrWhiteSpace(input.IdempotencyKey)
+                ? input.IdempotencyKey
+                : httpContext.Request.Headers["Idempotency-Key"].FirstOrDefault();
+
+            var service = new CustomerPieceDeliveryService(dbContext);
+            var result = await service.DeliverAsync(new DeliverCustomerPieceRequest
+            {
+                CustomerId = id,
+                PieceId = pieceId,
+                IdempotencyKey = idempotencyKey,
+                DeliveredBy = auth.UserName
+            }, cancellationToken);
+
+            if (!result.IsSuccess)
+            {
+                return result.ResultCode switch
+                {
+                    "customer-not-found" or "piece-not-found" => Results.NotFound(new { result.ResultCode, result.Message }),
+                    _ => Results.BadRequest(new { result.ResultCode, result.Message })
+                };
+            }
+
+            if (result.ResultCode == "delivered")
+            {
+                await userSecurityService.WriteAuditAsync(new WriteAuditRequest
+                {
+                    EntityName = "customer_pieces",
+                    EntityId = result.Piece!.Id.ToString("D"),
+                    Action = "deliver",
+                    ActorUserName = auth.UserName,
+                    Reason = "Customer piece delivery confirmed.",
+                    AfterJson = $"{{\"customerId\":\"{id}\",\"pieceId\":\"{pieceId}\",\"pieceName\":\"{result.Piece.PieceName.Replace("\\", "\\\\")}\",\"pageNumber\":\"{result.Piece.PageNumber.Replace("\\", "\\\\")}\",\"deliveredAt\":\"{result.Piece.DeliveredAt:O}\"}}"
+                });
+            }
+
+            return Results.Ok(new
+            {
+                result.IsSuccess,
+                result.ResultCode,
+                result.Message,
+                Piece = result.Piece is null ? null : new
+                {
+                    result.Piece.Id,
+                    result.Piece.BatchId,
+                    result.Piece.CustomerId,
+                    result.Piece.OperationDate,
+                    result.Piece.PieceName,
+                    result.Piece.PageNumber,
+                    result.Piece.AppliedUnitPrice,
+                    result.Piece.Currency,
+                    result.Piece.Status,
+                    result.Piece.IsDelivered,
+                    result.Piece.DeliveredAt,
+                    result.Piece.DeliveredBy,
+                    result.Piece.CreatedAt
+                }
+            });
+        });
+
         app.MapGet("/api/customers/{id:guid}/statement", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid id, [FromQuery] int year, [FromQuery] int month, CancellationToken cancellationToken) =>
         {
             var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "customers.read", cancellationToken);
@@ -456,6 +651,21 @@ public static class CustomerOperationalEndpoints
         public int Month { get; init; }
         public decimal MonthlyRate { get; init; }
         public string? Currency { get; init; }
+    }
+
+    public sealed record DeliverCustomerPieceInput
+    {
+        public string? IdempotencyKey { get; init; }
+    }
+
+    public sealed record CreateCustomerPaymentInput
+    {
+        public DateTime OperationDate { get; init; }
+        public decimal Amount { get; init; }
+        public string? PaymentMethod { get; init; }
+        public string? Reference { get; init; }
+        public string? Notes { get; init; }
+        public string? IdempotencyKey { get; init; }
     }
 
     public sealed record CreateCustomerPieceBatchInput

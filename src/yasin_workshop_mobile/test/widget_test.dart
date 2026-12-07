@@ -11,6 +11,11 @@ import 'package:yasin_workshop_mobile/data/api_client.dart';
 import 'package:yasin_workshop_mobile/features/customers/models/customer.dart';
 import 'package:yasin_workshop_mobile/features/customers/services/customer_api_service.dart';
 import 'package:yasin_workshop_mobile/features/customers/services/customer_offline_service.dart';
+import 'package:yasin_workshop_mobile/features/customers/services/customer_payment_offline_service.dart';
+import 'package:yasin_workshop_mobile/features/customers/services/customer_piece_batch_offline_service.dart';
+import 'package:yasin_workshop_mobile/features/customers/customer_add_payment_screen.dart';
+import 'package:yasin_workshop_mobile/features/customers/customer_piece_batches_dialog.dart';
+import 'package:yasin_workshop_mobile/features/customers/customer_pieces_screen.dart';
 import 'package:yasin_workshop_mobile/features/employees/models/employee.dart';
 import 'package:yasin_workshop_mobile/features/employees/services/employee_api_service.dart';
 import 'package:yasin_workshop_mobile/features/employees/services/employee_offline_service.dart';
@@ -449,6 +454,265 @@ void main() {
 
     expect(find.text('مورد النور'), findsOneWidget);
     expect(find.text('الرمز: SUP-001'), findsOneWidget);
+  });
+
+  testWidgets('Supplier invoice dialog exposes multiple invoice lines', (
+    tester,
+  ) async {
+    final service = SupplierApiService(
+      config: const AppConfig(
+        baseUrl: 'https://localhost:7262',
+        defaultUserName: 'admin',
+      ),
+      client: _FakeClient({
+        'https://localhost:7262/api/suppliers': jsonEncode([
+          {
+            'Id': '33333333-3333-3333-3333-333333333333',
+            'SupplierCode': 'SUP-001',
+            'Name': 'مورد النور',
+            'SupplierType': 'General',
+            'Status': 'Active',
+            'IsArchived': false,
+          },
+        ]),
+      }),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('ar'),
+        home: Scaffold(body: SupplierModuleView(apiService: service)),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    await tester.tap(find.byTooltip('عمليات المورد'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('فاتورة شراء'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('فاتورة شراء'), findsWidgets);
+    expect(find.text('البند 1'), findsOneWidget);
+    await tester.ensureVisible(find.text('إضافة بند جديد'));
+    await tester.pump();
+    await tester.tap(find.text('إضافة بند جديد'));
+    await tester.pump();
+    expect(find.text('البند 2'), findsOneWidget);
+  });
+
+  testWidgets('Customer card opens independent customer details screen', (
+    tester,
+  ) async {
+    const customerId = '22222222-2222-2222-2222-222222222222';
+    final service = CustomerApiService(
+      config: const AppConfig(
+        baseUrl: 'https://localhost:7262',
+        defaultUserName: 'admin',
+      ),
+      client: _FakeClient({
+        'https://localhost:7262/api/customers': jsonEncode([
+          {
+            'Id': customerId,
+            'Name': 'عميل الاختبار',
+            'Phone': '0555555555',
+            'RelationshipType': 'Wholesale',
+            'Status': 'Active',
+            'IsArchived': false,
+          },
+        ]),
+        'https://localhost:7262/api/customers/$customerId': jsonEncode({
+          'Id': customerId,
+          'Name': 'عميل الاختبار',
+          'Phone': '0555555555',
+          'RelationshipType': 'Wholesale',
+          'Status': 'Active',
+          'IsArchived': false,
+        }),
+        'https://localhost:7262/api/customers/$customerId/monthly-prices': jsonEncode(const []),
+        'https://localhost:7262/api/customers/$customerId/piece-batches': jsonEncode(const []),
+      }),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('ar'),
+        home: Scaffold(body: CustomerModuleView(apiService: service)),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    await tester.tap(find.text('عميل الاختبار'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('تفاصيل العميل'), findsOneWidget);
+    expect(find.text('دفعات القطع'), findsOneWidget);
+    expect(find.text('كشف العميل'), findsWidgets);
+  });
+
+  testWidgets('Customer payment screen posts 20000 and closes safely', (
+    tester,
+  ) async {
+    final store = LocalSqliteStore(databasePath: await LocalSqliteStore.createTestDatabasePath());
+    final offlineService = CustomerPaymentOfflineService(store: store);
+    final customer = const Customer(
+      id: '22222222-2222-2222-2222-222222222222',
+      name: 'عميل الدفع',
+      relationshipType: 'Wholesale',
+      status: 'Active',
+    );
+    final service = CustomerApiService(
+      config: const AppConfig(
+        baseUrl: 'https://localhost:7262',
+        defaultUserName: 'admin',
+      ),
+      client: _FakeClient({
+        'https://localhost:7262/api/customers/22222222-2222-2222-2222-222222222222/payments': jsonEncode({
+          'Payment': {
+            'Id': 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+            'OperationDate': '2026-12-07T00:00:00Z',
+            'Amount': 20000,
+            'Status': 'Posted',
+          },
+        }),
+      }),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('ar'),
+        home: CustomerAddPaymentScreen(
+          customer: customer,
+          remainingBalance: 30000,
+          apiService: service,
+          offlineService: offlineService,
+        ),
+      ),
+    );
+
+    await tester.enterText(find.byType(TextFormField).first, '20000');
+    await tester.ensureVisible(find.text('حفظ دفعة العميل'));
+    await tester.pump();
+    await tester.tap(find.text('حفظ دفعة العميل'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(find.byType(CustomerAddPaymentScreen), findsNothing);
+    await offlineService.close();
+  });
+
+  testWidgets('Independent customer piece batch screen renders Scaffold', (
+    tester,
+  ) async {
+    final customer = const Customer(
+      id: '22222222-2222-2222-2222-222222222222',
+      name: 'عميل القطع',
+      relationshipType: 'Wholesale',
+      status: 'Active',
+    );
+    final store = LocalSqliteStore(databasePath: await LocalSqliteStore.createTestDatabasePath());
+    final apiService = CustomerApiService(
+      config: const AppConfig(
+        baseUrl: 'https://localhost:7262',
+        defaultUserName: 'admin',
+      ),
+      client: _FakeClient({
+        'https://localhost:7262/api/customers/22222222-2222-2222-2222-222222222222/monthly-prices': jsonEncode([
+          {'Year': 2026, 'Month': 12, 'MonthlyRate': 5000, 'Currency': 'SAR'},
+        ]),
+      }),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('ar'),
+        home: CustomerAddPieceBatchScreen(
+          customer: customer,
+          apiService: apiService,
+          offlineService: CustomerPieceBatchOfflineService(store: store),
+          onSetMonthlyPrice: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(find.byType(Scaffold), findsOneWidget);
+    expect(find.textContaining('إضافة دفعة قطع للعميل'), findsOneWidget);
+  });
+
+  test('Customer payment offline record survives store reopening', () async {
+    final store = LocalSqliteStore(databasePath: await LocalSqliteStore.createTestDatabasePath());
+    final first = CustomerPaymentOfflineService(store: store);
+    await first.savePaymentOffline(
+      customerId: 'offline-customer-1',
+      operationDate: DateTime.utc(2026, 12, 7),
+      amount: 20000,
+      reference: 'REC-OFFLINE',
+      notes: 'offline proof',
+    );
+
+    await first.close();
+
+    final reopened = CustomerPaymentOfflineService(store: LocalSqliteStore(databasePath: store.databasePath));
+    final payments = await reopened.getLocalPayments('offline-customer-1');
+
+    expect(payments, hasLength(1));
+    expect(payments.first.amount, 20000);
+    expect(payments.first.syncState, SyncState.pending);
+    await reopened.close();
+  });
+
+  test('Customer pieces search and counters match 5 pieces example', () {
+    final pieces = <Map<String, dynamic>>[
+      {'PieceName': 'عباية نواف', 'PageNumber': '001', 'IsDelivered': true},
+      {'PieceName': 'قميص أبيض', 'PageNumber': '002', 'IsDelivered': true},
+      {'PieceName': 'فستان مخمل', 'PageNumber': '003', 'IsDelivered': false},
+      {'PieceName': 'بنطلون جينز', 'PageNumber': '004', 'IsDelivered': false},
+      {'PieceName': 'جاكيت جلد', 'PageNumber': '005', 'IsDelivered': false},
+    ];
+
+    expect(pieces.length, 5);
+    expect(customerPiecesDeliveredCount(pieces), 2);
+    expect(pieces.length - customerPiecesDeliveredCount(pieces), 3);
+    expect(pieces.where((piece) => customerPieceMatchesSearch(piece, 'نواف')).length, 1);
+    expect(pieces.where((piece) => customerPieceMatchesSearch(piece, '002')).length, 1);
+  });
+
+  test('Customer piece delivery persists locally after reopening store', () async {
+    final path = await LocalSqliteStore.createTestDatabasePath();
+    final firstStore = LocalSqliteStore(databasePath: path);
+    final first = CustomerPieceBatchOfflineService(store: firstStore);
+
+    await first.savePieceBatchOffline(
+      customerId: 'offline-piece-customer',
+      operationDate: DateTime.utc(2026, 12, 7),
+      appliedUnitPrice: 5000,
+      currency: 'SAR',
+      pieces: [
+        {'pieceName': 'عباية نواف', 'pageNumber': '001'},
+        {'pieceName': 'قميص أبيض', 'pageNumber': '002'},
+      ],
+    );
+
+    final batches = await first.getLocalPieceBatches('offline-piece-customer');
+    final pieceId = batches.expand((batch) => batch.pieces).first.pieceId;
+    await first.markPieceDeliveredOffline(
+      pieceId: pieceId,
+      customerId: 'offline-piece-customer',
+    );
+
+    await firstStore.close();
+
+    final reopenedStore = LocalSqliteStore(databasePath: path);
+    final reopened = CustomerPieceBatchOfflineService(store: reopenedStore);
+    final pieces = await reopened.getLocalPieces('offline-piece-customer');
+
+    expect(pieces, hasLength(2));
+    expect(pieces.where((piece) => piece.isDelivered), hasLength(1));
+    expect(pieces.firstWhere((piece) => piece.pieceId == pieceId).deliverySyncState, SyncState.pending);
+    await reopenedStore.close();
   });
 
   testWidgets('Statement module renders source and period controls', (

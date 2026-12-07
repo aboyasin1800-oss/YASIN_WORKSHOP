@@ -17,8 +17,6 @@ class SettingsModuleView extends StatefulWidget {
 }
 
 class SettingsModuleViewState extends State<SettingsModuleView> {
-  final _keyController = TextEditingController();
-  final _valueController = TextEditingController();
   final _confirmController = TextEditingController();
 
   bool _isLoading = true;
@@ -31,6 +29,7 @@ class SettingsModuleViewState extends State<SettingsModuleView> {
   Map<String, dynamic>? _status;
   List<Map<String, dynamic>> _settings = const [];
   Map<String, dynamic>? _resetPreview;
+  final Map<String, String> _settingEditorValues = {};
 
   @override
   void initState() {
@@ -40,8 +39,6 @@ class SettingsModuleViewState extends State<SettingsModuleView> {
 
   @override
   void dispose() {
-    _keyController.dispose();
-    _valueController.dispose();
     _confirmController.dispose();
     super.dispose();
   }
@@ -68,6 +65,13 @@ class SettingsModuleViewState extends State<SettingsModuleView> {
       setState(() {
         _status = status;
         _settings = settings;
+        _settingEditorValues
+          ..clear()
+          ..addEntries(settings.map((item) {
+            final key = _value(item, const ['Key', 'key']);
+            final value = _value(item, const ['Value', 'value']);
+            return MapEntry(key, value == '-' ? '' : value);
+          }));
         _isLoading = false;
       });
     } catch (error) {
@@ -78,39 +82,6 @@ class SettingsModuleViewState extends State<SettingsModuleView> {
             ? error.message
             : 'تعذر تحميل الإعدادات.';
       });
-    }
-  }
-
-  Future<void> _saveSetting() async {
-    final key = _keyController.text.trim();
-    final value = _valueController.text.trim();
-    if (key.isEmpty || value.isEmpty) {
-      setState(() => _actionMessage = 'المفتاح والقيمة مطلوبان.');
-      return;
-    }
-    if (_isSaving) return;
-
-    setState(() {
-      _isSaving = true;
-      _actionMessage = null;
-    });
-
-    try {
-      await widget.apiService.saveSetting(key: key, value: value);
-      _keyController.clear();
-      _valueController.clear();
-      await _load();
-      if (!mounted) return;
-      setState(() => _actionMessage = 'تم حفظ الإعداد.');
-    } catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _actionMessage = error is OperationalApiException
-            ? error.message
-            : 'تعذر حفظ الإعداد.';
-      });
-    } finally {
-      if (mounted) setState(() => _isSaving = false);
     }
   }
 
@@ -195,6 +166,196 @@ class SettingsModuleViewState extends State<SettingsModuleView> {
     }
   }
 
+  bool _isSecretKey(String key) {
+    final lower = key.toLowerCase();
+    return lower.contains('secret') ||
+        lower.contains('password') ||
+        lower.contains('token') ||
+        lower.contains('credential') ||
+        lower.contains('api_key') ||
+        lower.contains('apikey');
+  }
+
+  String _friendlySettingLabel(String key) {
+    final lower = key.toLowerCase();
+    if (lower.contains('company') && lower.contains('name')) {
+      return 'اسم المنشأة';
+    }
+    if (lower.contains('governance') || lower.contains('proof')) {
+      return 'إثبات الحوكمة الداخلي';
+    }
+    if (lower.contains('message') || lower.contains('template')) {
+      return 'إعداد الرسائل';
+    }
+    if (lower.contains('whatsapp')) return 'إعداد واتساب';
+    if (lower.contains('timezone') || lower.contains('time')) {
+      return 'المنطقة الزمنية';
+    }
+    if (lower.contains('currency')) return 'عملة النظام';
+    if (lower.contains('language') || lower.contains('locale')) {
+      return 'لغة النظام';
+    }
+    return key;
+  }
+
+  String _settingDescription(String key) {
+    final lower = key.toLowerCase();
+    if (lower.contains('company') && lower.contains('name')) {
+      return 'الاسم الذي يظهر للمستخدم والرسائل والسجلات.';
+    }
+    if (lower.contains('governance') || lower.contains('proof')) {
+      return 'إثبات تشغيلي داخلي غير مخصص للتعديل التشغيلي.';
+    }
+    if (lower.contains('message') || lower.contains('template') ||
+        lower.contains('whatsapp')) {
+      return 'إعداد مرتبط بتكوين الرسائل المعتمد.';
+    }
+    if (lower.contains('timezone') || lower.contains('time')) {
+      return 'تحديد التوقيت المستخدم في عرض البيانات.';
+    }
+    if (lower.contains('currency')) return 'العملة المعتمدة للنظام.';
+    return 'إعداد تشغيلي موجود فعليًا في محرك الإعدادات.';
+  }
+
+  String _settingGroup(String key) {
+    final lower = key.toLowerCase();
+    if (lower.contains('company') || lower.contains('organization') ||
+        lower.contains('establishment')) {
+      return 'facility';
+    }
+    if (lower.contains('message') || lower.contains('template') ||
+        lower.contains('whatsapp') || lower.contains('sms')) {
+      return 'messages';
+    }
+    return 'system';
+  }
+
+  Future<void> _saveSettingItem(String key, String valueType) async {
+    if (_isSaving) return;
+    final value = (_settingEditorValues[key] ?? '').trim();
+    if (value.isEmpty) {
+      setState(() => _actionMessage = 'القيمة مطلوبة لهذا الإعداد.');
+      return;
+    }
+
+    setState(() {
+      _isSaving = true;
+      _actionMessage = null;
+    });
+    try {
+      await widget.apiService.saveSetting(
+        key: key,
+        value: value,
+        valueType: valueType,
+      );
+      await _load();
+      if (!mounted) return;
+      setState(() => _actionMessage = 'تم حفظ الإعداد التشغيلي.');
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _actionMessage = error is OperationalApiException
+            ? error.message
+            : 'تعذر حفظ الإعداد.';
+      });
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
+    }
+  }
+
+  Widget _settingsGroupCard({
+    required String title,
+    required String group,
+  }) {
+    final visible = _settings.where((item) {
+      final key = _value(item, const ['Key', 'key']);
+      if (_isSecretKey(key)) return false;
+      if (_settingGroup(key) != group) return false;
+      final lower = key.toLowerCase();
+      if (lower.contains('governance') || lower.contains('proof')) {
+        return _isDevelopment;
+      }
+      return true;
+    }).toList(growable: false);
+
+    if (visible.isEmpty) {
+      return OperationalSectionCard(
+        title: title,
+        child: const Text('لا توجد إعدادات معتمدة لهذه المجموعة حاليًا.'),
+      );
+    }
+
+    return OperationalSectionCard(
+      title: title,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: visible.map((item) {
+          final key = _value(item, const ['Key', 'key']);
+          final valueType = _value(item, const ['ValueType', 'valueType']).toLowerCase();
+          final effectiveType = valueType == '-' ? 'string' : valueType;
+          final value = _settingEditorValues[key] ?? '';
+          final boolValue = value.toLowerCase() == 'true' || value == '1';
+
+          if (effectiveType == 'bool' || effectiveType == 'boolean') {
+            return SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              value: boolValue,
+              onChanged: _isSaving
+                  ? null
+                  : (newValue) {
+                      setState(() {
+                        _settingEditorValues[key] = newValue ? 'true' : 'false';
+                      });
+                      _saveSettingItem(key, 'bool');
+                    },
+              title: Text(_friendlySettingLabel(key)),
+              subtitle: Text(_settingDescription(key)),
+            );
+          }
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                _friendlySettingLabel(key),
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+              const SizedBox(height: 4),
+              Text(_settingDescription(key)),
+              const SizedBox(height: 8),
+              TextFormField(
+                initialValue: value,
+                enabled: !_isSaving,
+                keyboardType: effectiveType == 'number' ||
+                        effectiveType == 'int' ||
+                        effectiveType == 'decimal'
+                    ? const TextInputType.numberWithOptions(decimal: true)
+                    : TextInputType.text,
+                decoration: InputDecoration(
+                  labelText: _friendlySettingLabel(key),
+                  helperText: _isDevelopment ? 'المفتاح التشخيصي: $key' : null,
+                ),
+                onChanged: (newValue) => _settingEditorValues[key] = newValue,
+              ),
+              const SizedBox(height: 8),
+              Align(
+                alignment: AlignmentDirectional.centerEnd,
+                child: OutlinedButton.icon(
+                  onPressed: _isSaving
+                      ? null
+                      : () => _saveSettingItem(key, effectiveType),
+                  icon: const Icon(Icons.save_outlined),
+                  label: const Text('حفظ'),
+                ),
+              ),
+              const Divider(height: 24),
+            ],
+          );
+        }).toList(growable: false),
+      ),
+    );
+  }
+
   String _value(Map<String, dynamic> item, List<String> names) {
     for (final name in names) {
       if (item[name] != null) return item[name].toString();
@@ -225,54 +386,22 @@ class SettingsModuleViewState extends State<SettingsModuleView> {
               child: Text('البيئة: $environment'),
             ),
             const SizedBox(height: 12),
-            OperationalSectionCard(
-              title: 'الإعدادات',
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  TextFormField(
-                    controller: _keyController,
-                    enabled: !_isSaving,
-                    decoration: const InputDecoration(labelText: 'مفتاح الإعداد'),
-                  ),
-                  const SizedBox(height: 12),
-                  TextFormField(
-                    controller: _valueController,
-                    enabled: !_isSaving,
-                    decoration: const InputDecoration(labelText: 'القيمة'),
-                  ),
-                  const SizedBox(height: 12),
-                  FilledButton.icon(
-                    onPressed: _isSaving ? null : _saveSetting,
-                    icon: const Icon(Icons.save_rounded),
-                    label: Text(_isSaving ? 'جارٍ الحفظ...' : 'حفظ الإعداد'),
-                  ),
-                  if (_actionMessage != null) ...[
-                    const SizedBox(height: 12),
-                    Text(
-                      _actionMessage!,
-                      style: TextStyle(
-                        color: _actionMessage!.contains('تم')
-                            ? Colors.green
-                            : Theme.of(context).colorScheme.error,
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 12),
-                  if (_settings.isEmpty)
-                    const OperationalEmptyPanel(message: 'لا توجد إعدادات محفوظة.')
-                  else
-                    ..._settings.map(
-                      (item) => ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(_value(item, const ['Key', 'key'])),
-                        subtitle: Text(_value(item, const ['ValueType', 'valueType'])),
-                        trailing: Text(_value(item, const ['Value', 'value'])),
-                      ),
-                    ),
-                ],
+            _settingsGroupCard(title: 'بيانات المنشأة', group: 'facility'),
+            const SizedBox(height: 12),
+            _settingsGroupCard(title: 'إعدادات الرسائل', group: 'messages'),
+            const SizedBox(height: 12),
+            _settingsGroupCard(title: 'إعدادات النظام', group: 'system'),
+            if (_actionMessage != null) ...[
+              const SizedBox(height: 12),
+              Text(
+                _actionMessage!,
+                style: TextStyle(
+                  color: _actionMessage!.contains('تم')
+                      ? Colors.green
+                      : Theme.of(context).colorScheme.error,
+                ),
               ),
-            ),
+            ],
             if (_isDevelopment) ...[
               const SizedBox(height: 12),
               OperationalSectionCard(

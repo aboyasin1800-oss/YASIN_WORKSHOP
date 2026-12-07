@@ -69,10 +69,13 @@ class _EmployeeProductionDialogState extends State<EmployeeProductionDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    final narrow = size.width < 600;
     return AlertDialog(
+      insetPadding: EdgeInsets.symmetric(horizontal: narrow ? 8 : 24, vertical: narrow ? 8 : 24),
       title: Text('إنتاج يومي - ${widget.employee.name}'),
       content: SizedBox(
-        width: 460,
+        width: narrow ? size.width - 16 : 460,
         child: SingleChildScrollView(
           child: Form(
             key: _formKey,
@@ -218,10 +221,13 @@ class _EmployeeExpenseDialogState extends State<EmployeeExpenseDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    final narrow = size.width < 600;
     return AlertDialog(
+      insetPadding: EdgeInsets.symmetric(horizontal: narrow ? 8 : 24, vertical: narrow ? 8 : 24),
       title: Text('مصروف/سحب - ${widget.employee.name}'),
       content: SizedBox(
-        width: 440,
+        width: narrow ? size.width - 16 : 440,
         child: SingleChildScrollView(
           child: Form(
             key: _formKey,
@@ -351,35 +357,34 @@ class _EmployeeStatementDialogState extends State<EmployeeStatementDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    final narrow = size.width < 600;
     return AlertDialog(
+      insetPadding: EdgeInsets.symmetric(horizontal: narrow ? 8 : 24, vertical: narrow ? 8 : 24),
       title: Text('كشف الموظف - ${widget.employee.name}'),
       content: SizedBox(
-        width: 520,
-        height: 480,
+        width: narrow ? size.width - 16 : 520,
+        height: narrow ? size.height - 32 : 480,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: DropdownButtonFormField<int>(
-                    initialValue: _year,
-                    decoration: const InputDecoration(labelText: 'السنة'),
-                    items: List.generate(11, (index) {
-                      final year = DateTime.now().year - 10 + index;
-                      return DropdownMenuItem(
-                        value: year,
-                        child: Text('$year'),
-                      );
-                    }),
-                    onChanged: (value) {
-                      if (value != null) setState(() => _year = value);
-                    },
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: DropdownButtonFormField<int>(
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final yearField = DropdownButtonFormField<int>(
+                  initialValue: _year,
+                  decoration: const InputDecoration(labelText: 'السنة'),
+                  items: List.generate(11, (index) {
+                    final year = DateTime.now().year - 10 + index;
+                    return DropdownMenuItem(
+                      value: year,
+                      child: Text('$year'),
+                    );
+                  }),
+                  onChanged: (value) {
+                    if (value != null) setState(() => _year = value);
+                  },
+                );
+                final monthField = DropdownButtonFormField<int>(
                     initialValue: _month,
                     decoration: const InputDecoration(labelText: 'الشهر'),
                     items: List.generate(12, (index) {
@@ -392,9 +397,21 @@ class _EmployeeStatementDialogState extends State<EmployeeStatementDialog> {
                     onChanged: (value) {
                       if (value != null) setState(() => _month = value);
                     },
-                  ),
-                ),
-              ],
+                  );
+                if (constraints.maxWidth < 520) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [yearField, const SizedBox(height: 12), monthField],
+                  );
+                }
+                return Row(
+                  children: [
+                    Expanded(child: yearField),
+                    const SizedBox(width: 12),
+                    Expanded(child: monthField),
+                  ],
+                );
+              },
             ),
             const SizedBox(height: 12),
             FilledButton.icon(
@@ -512,10 +529,13 @@ class _EmployeeCompensationDialogState
 
   @override
   Widget build(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    final narrow = size.width < 600;
     return AlertDialog(
+      insetPadding: EdgeInsets.symmetric(horizontal: narrow ? 8 : 24, vertical: narrow ? 8 : 24),
       title: Text('تعويض شهري - ${widget.employee.name}'),
       content: SizedBox(
-        width: 460,
+        width: narrow ? size.width - 16 : 460,
         child: Form(
           key: _formKey,
           child: Column(
@@ -526,36 +546,44 @@ class _EmployeeCompensationDialogState
                   _errorMessage!,
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
-              Row(
-                children: [
-                  Expanded(
-                    child: DropdownButtonFormField<int>(
-                      initialValue: _year,
-                      decoration: const InputDecoration(labelText: 'السنة'),
-                      items: List.generate(11, (index) {
-                        final year = DateTime.now().year - 10 + index;
-                        return DropdownMenuItem(value: year, child: Text('$year'));
-                      }),
-                      onChanged: (value) {
-                        if (value != null) setState(() => _year = value);
-                      },
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: DropdownButtonFormField<int>(
-                      initialValue: _month,
-                      decoration: const InputDecoration(labelText: 'الشهر'),
-                      items: List.generate(12, (index) {
-                        final month = index + 1;
-                        return DropdownMenuItem(value: month, child: Text('$month'));
-                      }),
-                      onChanged: (value) {
-                        if (value != null) setState(() => _month = value);
-                      },
-                    ),
-                  ),
-                ],
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final yearField = DropdownButtonFormField<int>(
+                    initialValue: _year,
+                    decoration: const InputDecoration(labelText: 'السنة'),
+                    items: List.generate(11, (index) {
+                      final year = DateTime.now().year - 10 + index;
+                      return DropdownMenuItem(value: year, child: Text('$year'));
+                    }),
+                    onChanged: (value) {
+                      if (value != null) setState(() => _year = value);
+                    },
+                  );
+                  final monthField = DropdownButtonFormField<int>(
+                    initialValue: _month,
+                    decoration: const InputDecoration(labelText: 'الشهر'),
+                    items: List.generate(12, (index) {
+                      final month = index + 1;
+                      return DropdownMenuItem(value: month, child: Text('$month'));
+                    }),
+                    onChanged: (value) {
+                      if (value != null) setState(() => _month = value);
+                    },
+                  );
+                  if (constraints.maxWidth < 520) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [yearField, const SizedBox(height: 12), monthField],
+                    );
+                  }
+                  return Row(
+                    children: [
+                      Expanded(child: yearField),
+                      const SizedBox(width: 12),
+                      Expanded(child: monthField),
+                    ],
+                  );
+                },
               ),
               const SizedBox(height: 12),
               DropdownButtonFormField<String>(
@@ -665,10 +693,13 @@ class _EmployeeSettlementDialogState extends State<EmployeeSettlementDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    final narrow = size.width < 600;
     return AlertDialog(
+      insetPadding: EdgeInsets.symmetric(horizontal: narrow ? 8 : 24, vertical: narrow ? 8 : 24),
       title: Text('تسوية موظف - ${widget.employee.name}'),
       content: SizedBox(
-        width: 460,
+        width: narrow ? size.width - 16 : 460,
         child: Form(
           key: _formKey,
           child: Column(
@@ -797,10 +828,13 @@ class _EmployeeExpenseCorrectionDialogState
 
   @override
   Widget build(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    final narrow = size.width < 600;
     return AlertDialog(
+      insetPadding: EdgeInsets.symmetric(horizontal: narrow ? 8 : 24, vertical: narrow ? 8 : 24),
       title: Text('تصحيح مصروف - ${widget.employee.name}'),
       content: SizedBox(
-        width: 460,
+        width: narrow ? size.width - 16 : 460,
         child: Form(
           key: _formKey,
           child: Column(

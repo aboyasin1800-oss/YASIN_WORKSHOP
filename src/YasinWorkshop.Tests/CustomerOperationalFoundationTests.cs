@@ -434,4 +434,197 @@ public sealed class CustomerOperationalFoundationTests
         Assert.Equal(2, statement.PieceBatches[0].Pieces.Count);
         Assert.Contains(statement.PieceBatches[0].Pieces, piece => piece.PieceName == "عباية" && piece.PageNumber == "A-1");
     }
+
+    [Fact]
+    public async Task CustomerPieceDelivery_ExampleFivePiecesTwoDeliveredThreeRemaining()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        var customerService = new CustomerOperationalService(dbContext);
+        var customer = await customerService.CreateCustomerAsync(new CreateCustomerRequest
+        {
+            Name = "Delivery Customer",
+            RelationshipType = "Wholesale",
+            Status = "Active"
+        });
+        Assert.True(customer.IsSuccess);
+
+        await customerService.SetMonthlyPriceAsync(customer.Customer!.Id, 2026, 12, 5000m, "SAR");
+
+        var batchService = new CustomerPieceBatchService(dbContext);
+        var batch = await batchService.CreateAsync(new CreateCustomerPieceBatchRequest
+        {
+            CustomerId = customer.Customer.Id,
+            OperationDate = new DateTime(2026, 12, 7),
+            IdempotencyKey = "delivery-proof-batch",
+            Pieces = Enumerable.Range(1, 5)
+                .Select(index => new CustomerPieceInput
+                {
+                    PieceName = index switch
+                    {
+                        1 => "عباية نواف",
+                        2 => "قميص أبيض",
+                        3 => "فستان مخمل",
+                        4 => "بنطلون جينز",
+                        _ => "جاكيت جلد"
+                    },
+                    PageNumber = index.ToString("D3")
+                })
+                .ToList()
+        });
+
+        Assert.True(batch.IsSuccess, batch.Message);
+        Assert.Equal(5, batch.Batch!.PieceCount);
+
+        var financialPostingCount = await dbContext.FinancialPostings.CountAsync();
+        var pieceOne = batch.Batch.Pieces.Single(piece => piece.PageNumber == "001");
+        var pieceTwo = batch.Batch.Pieces.Single(piece => piece.PageNumber == "002");
+
+        var deliveryService = new CustomerPieceDeliveryService(dbContext);
+        var first = await deliveryService.DeliverAsync(new DeliverCustomerPieceRequest
+        {
+            CustomerId = customer.Customer.Id,
+            PieceId = pieceOne.Id,
+            IdempotencyKey = "deliver-proof-001",
+            DeliveredBy = "admin"
+        });
+        var replay = await deliveryService.DeliverAsync(new DeliverCustomerPieceRequest
+        {
+            CustomerId = customer.Customer.Id,
+            PieceId = pieceOne.Id,
+            IdempotencyKey = "deliver-proof-001",
+            DeliveredBy = "admin"
+        });
+        var second = await deliveryService.DeliverAsync(new DeliverCustomerPieceRequest
+        {
+            CustomerId = customer.Customer.Id,
+            PieceId = pieceTwo.Id,
+            IdempotencyKey = "deliver-proof-002",
+            DeliveredBy = "admin"
+        });
+
+        Assert.True(first.IsSuccess);
+        Assert.True(replay.IsSuccess);
+        Assert.True(second.IsSuccess);
+        Assert.Equal("idempotent-replay", replay.ResultCode);
+        Assert.NotNull(first.Piece!.DeliveredAt);
+        Assert.Equal("admin", first.Piece.DeliveredBy);
+
+        var pieces = await deliveryService.ListAsync(customer.Customer.Id);
+        Assert.Equal(5, pieces.Count);
+        Assert.Equal(2, pieces.Count(piece => piece.IsDelivered));
+        Assert.Equal(3, pieces.Count(piece => !piece.IsDelivered));
+        Assert.Contains(pieces, piece => piece.PieceName.Contains("نواف", StringComparison.Ordinal));
+        Assert.Contains(pieces, piece => piece.PageNumber == "002");
+        Assert.Equal(financialPostingCount, await dbContext.FinancialPostings.CountAsync());
+
+        var statement = await new StatementOperationalService(dbContext)
+            .GetCustomerStatementAsync(customer.Customer.Id, 2026, 12);
+        Assert.NotNull(statement);
+        Assert.Equal(25000m, statement!.PieceBatchTotal);
+        Assert.Equal(25000m, statement.TotalDebits);
+    }
+
+    [Fact]
+    public async Task CustomerPayment_Example50000Minus20000Equals30000AndIsIdempotent()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        var customerService = new CustomerOperationalService(dbContext);
+        var customer = await customerService.CreateCustomerAsync(new CreateCustomerRequest
+        {
+            Name = "Payment Proof Customer",
+            RelationshipType = "Wholesale",
+            Status = "Active"
+        });
+        Assert.True(customer.IsSuccess);
+
+        await customerService.SetMonthlyPriceAsync(customer.Customer!.Id, 2026, 12, 5000m, "SAR");
+
+        var batchService = new CustomerPieceBatchService(dbContext);
+        var batch = await batchService.CreateAsync(new CreateCustomerPieceBatchRequest
+        {
+            CustomerId = customer.Customer.Id,
+            OperationDate = new DateTime(2026, 12, 6),
+            IdempotencyKey = "payment-proof-charge",
+            Pieces = Enumerable.Range(1, 10)
+                .Select(index => new CustomerPieceInput
+                {
+                    PieceName = $"قطعة {index}",
+                    PageNumber = index.ToString("D2")
+                })
+                .ToList()
+        });
+        Assert.True(batch.IsSuccess);
+        Assert.Equal(50000m, batch.Batch!.TotalAmount);
+
+        var paymentService = new CustomerPaymentService(dbContext);
+        var zero = await paymentService.CreateAsync(new CreateCustomerPaymentRequest
+        {
+            CustomerId = customer.Customer.Id,
+            OperationDate = new DateTime(2026, 12, 6),
+            Amount = 0m,
+            IdempotencyKey = "payment-zero"
+        });
+        Assert.False(zero.IsSuccess);
+
+        var negative = await paymentService.CreateAsync(new CreateCustomerPaymentRequest
+        {
+            CustomerId = customer.Customer.Id,
+            OperationDate = new DateTime(2026, 12, 6),
+            Amount = -1m,
+            IdempotencyKey = "payment-negative"
+        });
+        Assert.False(negative.IsSuccess);
+
+        var paymentRequest = new CreateCustomerPaymentRequest
+        {
+            CustomerId = customer.Customer.Id,
+            OperationDate = new DateTime(2026, 12, 6),
+            Amount = 20000m,
+            PaymentMethod = "Cash",
+            Reference = "REC-20000",
+            Notes = "Proof payment",
+            IdempotencyKey = "payment-proof-20000",
+            CreatedBy = "admin"
+        };
+
+        var first = await paymentService.CreateAsync(paymentRequest);
+        var replay = await paymentService.CreateAsync(paymentRequest);
+
+        Assert.True(first.IsSuccess, first.Message);
+        Assert.True(replay.IsSuccess);
+        Assert.Equal("idempotent-replay", replay.ResultCode);
+        Assert.Equal(first.Payment!.Id, replay.Payment!.Id);
+
+        var overpayment = await paymentService.CreateAsync(new CreateCustomerPaymentRequest
+        {
+            CustomerId = customer.Customer.Id,
+            OperationDate = new DateTime(2026, 12, 6),
+            Amount = 30001m,
+            IdempotencyKey = "payment-overproof"
+        });
+        Assert.False(overpayment.IsSuccess);
+        Assert.Equal("overpayment", overpayment.ResultCode);
+
+        var payments = await paymentService.ListAsync(customer.Customer.Id);
+        Assert.Single(payments);
+
+        var statement = await new StatementOperationalService(dbContext)
+            .GetCustomerStatementAsync(customer.Customer.Id, 2026, 12);
+
+        Assert.NotNull(statement);
+        Assert.Equal(50000m, statement!.TotalDebits);
+        Assert.Equal(20000m, statement.TotalCredits);
+        Assert.Equal(30000m, statement.DerivedBalance);
+        Assert.Equal(2, statement.EntryCount);
+        Assert.Contains(statement.Lines, line => line.PostingType == "CustomerPayment" && line.Amount == 20000m && line.Direction == "Credit");
+        Assert.Equal(50000m, statement.PieceBatchTotal);
+    }
 }

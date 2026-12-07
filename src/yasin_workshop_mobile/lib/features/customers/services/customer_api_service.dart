@@ -225,6 +225,109 @@ class CustomerApiService {
     return decoded;
   }
 
+  Future<Map<String, dynamic>> createPayment({
+    required String customerId,
+    required DateTime operationDate,
+    required double amount,
+    String? paymentMethod,
+    String? reference,
+    String? notes,
+    required String idempotencyKey,
+  }) async {
+    final response = await client
+        .post(
+          Uri.parse('${config.customerUrl(customerId)}/payments'),
+          headers: {..._headers, 'Idempotency-Key': idempotencyKey},
+          body: jsonEncode(<String, dynamic>{
+            'OperationDate': operationDate.toUtc().toIso8601String(),
+            'Amount': amount,
+            'PaymentMethod': paymentMethod,
+            'Reference': reference,
+            'Notes': notes,
+            'IdempotencyKey': idempotencyKey,
+          }),
+        )
+        .timeout(const Duration(seconds: 8));
+
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw Exception(_errorMessage(response));
+    }
+
+    final decoded = jsonDecode(response.body);
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException('Customer payment response is invalid.');
+    }
+    return decoded;
+  }
+
+  Future<List<Map<String, dynamic>>> fetchPayments({
+    required String customerId,
+  }) async {
+    final response = await client
+        .get(
+          Uri.parse('${config.customerUrl(customerId)}/payments'),
+          headers: _headers,
+        )
+        .timeout(const Duration(seconds: 8));
+
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw Exception(_errorMessage(response));
+    }
+
+    final decoded = jsonDecode(response.body);
+    if (decoded is! List) {
+      throw const FormatException('Customer payments payload is invalid.');
+    }
+    return decoded.whereType<Map<String, dynamic>>().toList(growable: false);
+  }
+
+  Future<List<Map<String, dynamic>>> fetchPieces({
+    required String customerId,
+  }) async {
+    final response = await client
+        .get(
+          Uri.parse('${config.customerUrl(customerId)}/pieces'),
+          headers: _headers,
+        )
+        .timeout(const Duration(seconds: 8));
+
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw Exception(_errorMessage(response));
+    }
+
+    final decoded = jsonDecode(response.body);
+    if (decoded is! List) {
+      throw const FormatException('Customer pieces payload is invalid.');
+    }
+    return decoded.whereType<Map<String, dynamic>>().toList(growable: false);
+  }
+
+  Future<Map<String, dynamic>> deliverPiece({
+    required String customerId,
+    required String pieceId,
+    required String idempotencyKey,
+  }) async {
+    final response = await client
+        .post(
+          Uri.parse('${config.customerUrl(customerId)}/pieces/$pieceId/deliver'),
+          headers: {..._headers, 'Idempotency-Key': idempotencyKey},
+          body: jsonEncode(<String, dynamic>{
+            'IdempotencyKey': idempotencyKey,
+          }),
+        )
+        .timeout(const Duration(seconds: 8));
+
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw Exception(_errorMessage(response));
+    }
+
+    final decoded = jsonDecode(response.body);
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException('Customer piece delivery response is invalid.');
+    }
+    return decoded;
+  }
+
   Future<Map<String, dynamic>> fetchStatement({
     required String customerId,
     required int year,

@@ -140,6 +140,11 @@ class CustomerPieceBatchOfflineService {
               appliedUnitPrice: appliedUnitPrice,
               currency: currency,
               status: 'Posted',
+              isDelivered: piece['isDelivered'] == true || piece['IsDelivered'] == true,
+              deliveredAt: DateTime.tryParse(piece['deliveredAt']?.toString() ?? piece['DeliveredAt']?.toString() ?? ''),
+              deliveredBy: piece['deliveredBy']?.toString() ?? piece['DeliveredBy']?.toString(),
+              deliverySyncState: SyncState.synced,
+              deliveryIdempotencyKey: piece['deliveryIdempotencyKey']?.toString() ?? piece['DeliveryIdempotencyKey']?.toString(),
               createdAt: now,
             ))
         .where((piece) =>
@@ -173,6 +178,159 @@ class CustomerPieceBatchOfflineService {
 
   Future<List<LocalCustomerPieceBatchRecord>> getLocalPieceBatches(String customerId) {
     return _store.getLocalCustomerPieceBatches(customerId);
+  }
+
+  Future<List<LocalCustomerPieceRecord>> getLocalPieces(String customerId) async {
+    final batches = await _store.getLocalCustomerPieceBatches(customerId);
+    return batches
+        .expand((batch) => batch.pieces)
+        .toList(growable: false);
+  }
+
+  Future<LocalCustomerPieceRecord> markPieceDeliveredOffline({
+    required String pieceId,
+    required String customerId,
+    String? deliveredBy,
+  }) async {
+    final batches = await _store.getLocalCustomerPieceBatches(customerId);
+    LocalCustomerPieceRecord? target;
+    for (final batch in batches) {
+      for (final piece in batch.pieces) {
+        if (piece.pieceId == pieceId) {
+          target = piece;
+          break;
+        }
+      }
+      if (target != null) break;
+    }
+    if (target == null) {
+      throw const FormatException('The local piece was not found for this customer.');
+    }
+    if (target.isDelivered) return target;
+
+    final now = DateTime.now().toUtc();
+    final idempotencyKey = 'customer-piece-delivery-$customerId-$pieceId';
+    await _store.updateLocalCustomerPieceDelivery(
+      pieceId,
+      isDelivered: true,
+      deliveredAt: now,
+      deliveredBy: deliveredBy ?? 'offline',
+      idempotencyKey: idempotencyKey,
+      syncState: SyncState.pending,
+    );
+    await _store.saveOutboxOperation(SyncOutboxOperation(
+      operationId: idempotencyKey,
+      entityType: 'customer_piece_delivery',
+      entityId: customerId,
+      operationType: SyncOperationType.update,
+      payload: jsonEncode(<String, dynamic>{
+        'pieceId': pieceId,
+        'customerId': customerId,
+        'deliveredAt': now.toIso8601String(),
+      }),
+      createdAt: now,
+      attemptCount: 0,
+      syncState: SyncState.pending,
+      idempotencyKey: idempotencyKey,
+    ));
+
+    return LocalCustomerPieceRecord(
+      pieceId: target.pieceId,
+      batchId: target.batchId,
+      customerId: target.customerId,
+      operationDate: target.operationDate,
+      pieceName: target.pieceName,
+      pageNumber: target.pageNumber,
+      appliedUnitPrice: target.appliedUnitPrice,
+      currency: target.currency,
+      status: target.status,
+      isDelivered: true,
+      deliveredAt: now,
+      deliveredBy: deliveredBy ?? 'offline',
+      deliverySyncState: SyncState.pending,
+      deliveryIdempotencyKey: idempotencyKey,
+      createdAt: target.createdAt,
+    );
+  }
+
+  Future<void> markPieceDeliveredSynced({
+    required String pieceId,
+    required String idempotencyKey,
+    required DateTime deliveredAt,
+    String? deliveredBy,
+  }) async {
+    await _store.updateLocalCustomerPieceDelivery(
+      pieceId,
+      isDelivered: true,
+      deliveredAt: deliveredAt,
+      deliveredBy: deliveredBy,
+      idempotencyKey: idempotencyKey,
+      syncState: SyncState.synced,
+    );
+  }
+
+  Future<int> pushPendingPieceDeliveries({
+    required String baseUrl,
+    required String userName,
+    http.Client? client,
+  }) async {
+    final pending = await _store.getPendingOperations();
+    final clientToUse = client ?? http.Client();
+    var pushed = 0;
+
+    for (final operation in pending) {
+      if (operation.entityType != 'customer_piece_delivery') continue;
+      final payload = jsonDecode(operation.payload);
+      if (payload is! Map<String, dynamic>) continue;
+      final pieceId = payload['pieceId']?.toString() ?? '';
+      if (pieceId.isEmpty) continue;
+
+      await _store.updateOutboxOperationState(operation.operationId, SyncState.syncing);
+      final response = await clientToUse
+          .post(
+            Uri.parse('$baseUrl/api/customers/${operation.entityId}/pieces/$pieceId/deliver'),
+            headers: {
+              'Content-Type': 'application/json',
+              'X-User-Name': userName,
+              'Idempotency-Key': operation.idempotencyKey,
+            },
+            body: jsonEncode(<String, dynamic>{
+              'IdempotencyKey': operation.idempotencyKey,
+            }),
+          )
+          .timeout(const Duration(seconds: 8));
+
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        var deliveredAt = DateTime.tryParse(payload['deliveredAt']?.toString() ?? '') ?? DateTime.now().toUtc();
+        String? deliveredBy;
+        try {
+          final decoded = jsonDecode(response.body);
+          if (decoded is Map<String, dynamic>) {
+            final piece = decoded['Piece'] is Map<String, dynamic>
+                ? decoded['Piece'] as Map<String, dynamic>
+                : null;
+            if (piece != null) {
+              deliveredAt = DateTime.tryParse(piece['DeliveredAt']?.toString() ?? '') ?? deliveredAt;
+              deliveredBy = piece['DeliveredBy']?.toString();
+            }
+          }
+        } catch (_) {}
+        await markPieceDeliveredSynced(
+          pieceId: pieceId,
+          idempotencyKey: operation.idempotencyKey,
+          deliveredAt: deliveredAt,
+          deliveredBy: deliveredBy,
+        );
+        await _store.updateOutboxOperationState(operation.operationId, SyncState.synced);
+        pushed += 1;
+      } else if (response.statusCode == 409) {
+        await _store.updateOutboxOperationState(operation.operationId, SyncState.conflict, lastError: response.body);
+      } else {
+        await _store.updateOutboxOperationState(operation.operationId, SyncState.failed, lastError: response.body);
+      }
+    }
+
+    return pushed;
   }
 
   Future<int> pushPendingPieceBatches({

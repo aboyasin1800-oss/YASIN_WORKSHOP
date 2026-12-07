@@ -1,0 +1,393 @@
+import 'package:flutter/material.dart';
+
+import 'models/customer.dart';
+import 'services/customer_api_service.dart';
+import 'services/customer_piece_batch_offline_service.dart';
+
+bool customerPieceMatchesSearch(Map<String, dynamic> piece, String query) {
+  final normalized = query.trim().toLowerCase();
+  if (normalized.isEmpty) return true;
+  final name = (piece['PieceName'] ?? piece['pieceName'] ?? '')
+      .toString()
+      .toLowerCase();
+  final page = (piece['PageNumber'] ?? piece['pageNumber'] ?? '')
+      .toString()
+      .toLowerCase();
+  return name.contains(normalized) || page.contains(normalized);
+}
+
+bool customerPieceIsDelivered(Map<String, dynamic> piece) {
+  return piece['IsDelivered'] == true || piece['isDelivered'] == true;
+}
+
+int customerPiecesDeliveredCount(List<Map<String, dynamic>> pieces) {
+  return pieces.where(customerPieceIsDelivered).length;
+}
+
+class CustomerPiecesScreen extends StatefulWidget {
+  const CustomerPiecesScreen({
+    super.key,
+    required this.customer,
+    required this.apiService,
+    required this.offlineService,
+  });
+
+  final Customer customer;
+  final CustomerApiService apiService;
+  final CustomerPieceBatchOfflineService offlineService;
+
+  @override
+  State<CustomerPiecesScreen> createState() => _CustomerPiecesScreenState();
+}
+
+class _CustomerPiecesScreenState extends State<CustomerPiecesScreen> {
+  final _searchController = TextEditingController();
+  List<Map<String, dynamic>> _pieces = const [];
+  bool _isLoading = true;
+  bool _isSyncing = false;
+  String? _errorMessage;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final online = await widget.apiService.fetchPieces(
+        customerId: widget.customer.id,
+      );
+      if (!mounted) return;
+      setState(() {
+        _pieces = online;
+        _isLoading = false;
+      });
+    } catch (_) {
+      final local = await widget.offlineService.getLocalPieces(widget.customer.id);
+      if (!mounted) return;
+      setState(() {
+        _pieces = local
+            .map((piece) => <String, dynamic>{
+                  'Id': piece.pieceId,
+                  'BatchId': piece.batchId,
+                  'CustomerId': piece.customerId,
+                  'OperationDate': piece.operationDate.toIso8601String(),
+                  'PieceName': piece.pieceName,
+                  'PageNumber': piece.pageNumber,
+                  'Status': piece.status,
+                  'IsDelivered': piece.isDelivered,
+                  'DeliveredAt': piece.deliveredAt?.toIso8601String(),
+                  'DeliveredBy': piece.deliveredBy,
+                  'DeliverySyncState': piece.deliverySyncState.name,
+                  'CreatedAt': piece.createdAt.toIso8601String(),
+                })
+            .toList(growable: false);
+        _isLoading = false;
+        _errorMessage = 'يعرض الشاشة آخر قطع محفوظة محليًا.';
+      });
+    }
+  }
+
+  List<Map<String, dynamic>> get _filteredPieces {
+    final query = _searchController.text.trim().toLowerCase();
+    final filtered = query.isEmpty
+        ? _pieces
+        : _pieces
+            .where((piece) => customerPieceMatchesSearch(piece, query))
+            .toList(growable: false);
+
+    filtered.sort((left, right) {
+      final leftDelivered = left['IsDelivered'] == true || left['isDelivered'] == true;
+      final rightDelivered = right['IsDelivered'] == true || right['isDelivered'] == true;
+      if (leftDelivered != rightDelivered) return leftDelivered ? 1 : -1;
+      final leftDate = DateTime.tryParse(left['OperationDate']?.toString() ?? left['operationDate']?.toString() ?? '') ?? DateTime.fromMillisecondsSinceEpoch(0);
+      final rightDate = DateTime.tryParse(right['OperationDate']?.toString() ?? right['operationDate']?.toString() ?? '') ?? DateTime.fromMillisecondsSinceEpoch(0);
+      return rightDate.compareTo(leftDate);
+    });
+    return filtered;
+  }
+
+  int get _deliveredCount {
+    return customerPiecesDeliveredCount(_pieces);
+  }
+
+  Future<void> _confirmDelivery(Map<String, dynamic> piece) async {
+    final isDelivered = piece['IsDelivered'] == true || piece['isDelivered'] == true;
+    if (isDelivered) return;
+
+    final pieceId = (piece['Id'] ?? piece['id'] ?? '').toString();
+    final pieceName = (piece['PieceName'] ?? piece['pieceName'] ?? '').toString();
+    final pageNumber = (piece['PageNumber'] ?? piece['pageNumber'] ?? '').toString();
+    if (pieceId.isEmpty) return;
+
+    final confirm = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => AlertDialog(
+        title: const Text('تأكيد التسليم'),
+        content: Text('هل تريد تأكيد تسليم هذه القطعة للعميل؟\n$pieceName - صفحة $pageNumber'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('تأكيد التسليم'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+
+    final now = DateTime.now().toUtc();
+    final idempotencyKey = 'customer-piece-delivery-${widget.customer.id}-$pieceId';
+
+    try {
+      await widget.apiService.deliverPiece(
+        customerId: widget.customer.id,
+        pieceId: pieceId,
+        idempotencyKey: idempotencyKey,
+      );
+      await widget.offlineService.markPieceDeliveredSynced(
+        pieceId: pieceId,
+        idempotencyKey: idempotencyKey,
+        deliveredAt: now,
+        deliveredBy: widget.apiService.userName,
+      );
+      if (!mounted) return;
+      setState(() {
+        final index = _pieces.indexWhere((item) =>
+            (item['Id'] ?? item['id'] ?? '').toString() == pieceId);
+        if (index >= 0) {
+          _pieces[index] = {
+            ..._pieces[index],
+            'IsDelivered': true,
+            'isDelivered': true,
+            'DeliveredAt': now.toIso8601String(),
+            'DeliveredBy': widget.apiService.userName,
+            'DeliverySyncState': 'synced',
+          };
+        }
+      });
+    } catch (_) {
+      try {
+        final localPiece = await widget.offlineService.markPieceDeliveredOffline(
+          pieceId: pieceId,
+          customerId: widget.customer.id,
+          deliveredBy: widget.apiService.userName,
+        );
+        if (!mounted) return;
+        setState(() {
+          final index = _pieces.indexWhere((item) =>
+              (item['Id'] ?? item['id'] ?? '').toString() == pieceId);
+          if (index >= 0) {
+            _pieces[index] = {
+              ..._pieces[index],
+              'IsDelivered': true,
+              'isDelivered': true,
+              'DeliveredAt': localPiece.deliveredAt?.toIso8601String(),
+              'DeliveredBy': localPiece.deliveredBy,
+              'DeliverySyncState': 'pending',
+            };
+          }
+        });
+      } catch (error) {
+        if (!mounted) return;
+        setState(() => _errorMessage = 'تعذر حفظ حالة التسليم: $error');
+      }
+    }
+  }
+
+  Future<void> _sync() async {
+    if (_isSyncing) return;
+    setState(() => _isSyncing = true);
+    try {
+      await widget.offlineService.pushPendingPieceDeliveries(
+        baseUrl: widget.apiService.config.baseUrl,
+        userName: widget.apiService.userName,
+      );
+      await _load();
+    } finally {
+      if (mounted) setState(() => _isSyncing = false);
+    }
+  }
+
+  String _dateLabel(dynamic value) {
+    final date = DateTime.tryParse(value?.toString() ?? '')?.toLocal();
+    return date == null
+        ? '-'
+        : '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final narrow = MediaQuery.sizeOf(context).width < 600;
+    final filtered = _filteredPieces;
+    final deliveredCount = _deliveredCount;
+    final remaining = _pieces.length - deliveredCount;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text('قطع العميل — ${widget.customer.name}'),
+        actions: [
+          IconButton(
+            tooltip: 'مزامنة التسليمات',
+            onPressed: _isSyncing ? null : _sync,
+            icon: _isSyncing
+                ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.sync_rounded),
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: Padding(
+          padding: EdgeInsets.all(narrow ? 12 : 24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final counters = <Widget>[
+                    _CounterChip(label: 'إجمالي القطع', value: _pieces.length),
+                    _CounterChip(label: 'تم تسليمها', value: deliveredCount),
+                    _CounterChip(label: 'المتبقي للتسليم', value: remaining),
+                  ];
+                  if (constraints.maxWidth < 600) {
+                    return Wrap(spacing: 8, runSpacing: 8, children: counters);
+                  }
+                  return Row(
+                    children: counters
+                        .map((counter) => Expanded(child: Padding(padding: const EdgeInsetsDirectional.only(end: 8), child: counter)))
+                        .toList(growable: false),
+                  );
+                },
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _searchController,
+                onChanged: (_) => setState(() {}),
+                decoration: InputDecoration(
+                  labelText: 'البحث بالاسم أو رقم الصفحة',
+                  prefixIcon: const Icon(Icons.search_rounded),
+                  suffixIcon: _searchController.text.isEmpty
+                      ? null
+                      : IconButton(
+                          tooltip: 'مسح البحث',
+                          onPressed: () {
+                            _searchController.clear();
+                            setState(() {});
+                          },
+                          icon: const Icon(Icons.clear_rounded),
+                        ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              if (_errorMessage != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(_errorMessage!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+                ),
+              Expanded(
+                child: _isLoading
+                    ? const Center(child: CircularProgressIndicator())
+                    : filtered.isEmpty
+                        ? const Center(child: Text('لا توجد قطع تطابق البحث الحالي.'))
+                        : ListView.separated(
+                            itemCount: filtered.length,
+                            separatorBuilder: (_, _) => const SizedBox(height: 8),
+                            itemBuilder: (context, index) {
+                              final piece = filtered[index];
+                              final name = (piece['PieceName'] ?? piece['pieceName'] ?? '').toString();
+                              final page = (piece['PageNumber'] ?? piece['pageNumber'] ?? '').toString();
+                              final isDelivered = piece['IsDelivered'] == true || piece['isDelivered'] == true;
+                              final operationDate = piece['OperationDate'] ?? piece['operationDate'];
+                              final deliveredAt = piece['DeliveredAt'] ?? piece['deliveredAt'];
+                              final sync = piece['DeliverySyncState']?.toString() ?? piece['deliverySyncState']?.toString();
+
+                              return Card(
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                  child: Row(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Checkbox(
+                                        value: isDelivered,
+                                        onChanged: isDelivered ? null : (_) => _confirmDelivery(piece),
+                                      ),
+                                      Expanded(
+                                        child: Padding(
+                                          padding: const EdgeInsets.only(top: 8),
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text(name, style: Theme.of(context).textTheme.titleMedium),
+                                              const SizedBox(height: 4),
+                                              Wrap(
+                                                spacing: 12,
+                                                runSpacing: 4,
+                                                children: [
+                                                  Text('رقم الصفحة: $page'),
+                                                  Text('تاريخ التسجيل: ${_dateLabel(operationDate)}'),
+                                                  Text(isDelivered ? 'تم تسليمها' : 'لم تُسلّم'),
+                                                  if (isDelivered)
+                                                    Text('تاريخ التسليم: ${_dateLabel(deliveredAt)}'),
+                                                  if (sync == 'pending' || sync == 'syncing')
+                                                    const Text('بانتظار المزامنة'),
+                                                ],
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CounterChip extends StatelessWidget {
+  const _CounterChip({required this.label, required this.value});
+
+  final String label;
+  final int value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(label),
+            const SizedBox(height: 4),
+            Text('$value', style: Theme.of(context).textTheme.titleLarge),
+          ],
+        ),
+      ),
+    );
+  }
+}

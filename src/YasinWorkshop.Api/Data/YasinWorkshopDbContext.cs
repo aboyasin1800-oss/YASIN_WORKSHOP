@@ -172,6 +172,11 @@ public sealed class YasinWorkshopDbContext : DbContext
             entity.Property(x => x.Direction).HasMaxLength(32).IsRequired();
             entity.Property(x => x.Status).HasMaxLength(32).IsRequired();
             entity.Property(x => x.ReversalReference).HasMaxLength(128);
+            entity.Property(x => x.PaymentMethod).HasMaxLength(64);
+            entity.Property(x => x.Reference).HasMaxLength(128);
+            entity.Property(x => x.Notes).HasColumnType("nvarchar(max)");
+            entity.Property(x => x.CreatedBy).HasMaxLength(128);
+            entity.Property(x => x.IdempotencyKey).HasMaxLength(256);
             entity.Property(x => x.CreatedAt).HasColumnType("datetime2").IsRequired();
             entity.HasIndex(x => x.SourceType);
             entity.HasIndex(x => new { x.SourceType, x.SourceReference, x.OperationDate });
@@ -527,9 +532,15 @@ public sealed class YasinWorkshopDbContext : DbContext
             entity.Property(x => x.AppliedUnitPrice).HasColumnType("decimal(18,4)").IsRequired();
             entity.Property(x => x.Currency).HasMaxLength(16).IsRequired();
             entity.Property(x => x.Status).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.IsDelivered).IsRequired();
+            entity.Property(x => x.DeliveredAt).HasColumnType("datetime2");
+            entity.Property(x => x.DeliveredBy).HasMaxLength(128);
+            entity.Property(x => x.DeliveryIdempotencyKey).HasMaxLength(256);
             entity.Property(x => x.CreatedAt).HasColumnType("datetime2").IsRequired();
             entity.HasIndex(x => x.BatchId);
             entity.HasIndex(x => new { x.CustomerId, x.OperationDate });
+            entity.HasIndex(x => new { x.CustomerId, x.IsDelivered });
+            entity.HasIndex(x => x.DeliveryIdempotencyKey).IsUnique();
             entity.HasOne(x => x.Batch)
                 .WithMany(x => x.Pieces)
                 .HasForeignKey(x => x.BatchId)
@@ -716,6 +727,11 @@ public sealed class FinancialPosting
     public string Direction { get; set; } = "Debit";
     public string Status { get; set; } = "Pending";
     public string? ReversalReference { get; set; }
+    public string? PaymentMethod { get; set; }
+    public string? Reference { get; set; }
+    public string? Notes { get; set; }
+    public string? CreatedBy { get; set; }
+    public string? IdempotencyKey { get; set; }
     public DateTime CreatedAt { get; set; }
 }
 
@@ -1010,6 +1026,10 @@ public sealed class CustomerPiece
     public decimal AppliedUnitPrice { get; set; }
     public string Currency { get; set; } = "SAR";
     public string Status { get; set; } = "Posted";
+    public bool IsDelivered { get; set; }
+    public DateTime? DeliveredAt { get; set; }
+    public string? DeliveredBy { get; set; }
+    public string? DeliveryIdempotencyKey { get; set; }
     public DateTime CreatedAt { get; set; }
     public CustomerPieceBatch Batch { get; set; } = null!;
     public Customer Customer { get; set; } = null!;

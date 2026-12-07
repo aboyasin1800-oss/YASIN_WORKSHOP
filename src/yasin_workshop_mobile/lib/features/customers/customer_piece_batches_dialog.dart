@@ -1,6 +1,7 @@
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:speech_to_text/speech_recognition_error.dart';
 import 'package:speech_to_text/speech_recognition_result.dart';
 
@@ -132,17 +133,17 @@ class _CustomerPieceBatchesDialogState
   }
 
   Future<void> _showCreate() async {
-    final saved = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => _CreateCustomerPieceBatchDialog(
-        customer: widget.customer,
-        apiService: widget.apiService,
-        offlineService: widget.offlineService,
-        onSetMonthlyPrice: () {
-          Navigator.of(context).pop(false);
-          widget.onSetMonthlyPrice();
-        },
+    final saved = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (_) => CustomerAddPieceBatchScreen(
+          customer: widget.customer,
+          apiService: widget.apiService,
+          offlineService: widget.offlineService,
+          onSetMonthlyPrice: () {
+            Navigator.of(context).pop(false);
+            widget.onSetMonthlyPrice();
+          },
+        ),
       ),
     );
 
@@ -194,20 +195,28 @@ class _CustomerPieceBatchesDialogState
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => AlertDialog(
-        title: const Text('تفاصيل دفعة القطع'),
-        content: SizedBox(
-          width: 620,
-          height: 480,
-          child: _PieceBatchDetailView(detail: detail),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('إغلاق'),
+      builder: (_) {
+        final size = MediaQuery.sizeOf(context);
+        final narrow = size.width < 600;
+        return AlertDialog(
+          insetPadding: EdgeInsets.symmetric(
+            horizontal: narrow ? 8 : 24,
+            vertical: narrow ? 8 : 24,
           ),
-        ],
-      ),
+          title: const Text('تفاصيل دفعة القطع'),
+          content: SizedBox(
+            width: narrow ? size.width - 16 : 620,
+            height: narrow ? size.height - 32 : 480,
+            child: _PieceBatchDetailView(detail: detail),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('إغلاق'),
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -229,11 +238,14 @@ class _CustomerPieceBatchesDialogState
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final size = MediaQuery.sizeOf(context);
+    final narrow = size.width < 600;
     return AlertDialog(
+      insetPadding: EdgeInsets.symmetric(horizontal: narrow ? 8 : 24, vertical: narrow ? 8 : 24),
       title: Text('دفعات القطع - ${widget.customer.name}'),
       content: SizedBox(
-        width: 760,
-        height: 620,
+        width: narrow ? size.width - 16 : 760,
+        height: narrow ? size.height - 32 : 620,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -536,8 +548,9 @@ class _PieceDraft {
   }
 }
 
-class _CreateCustomerPieceBatchDialog extends StatefulWidget {
-  const _CreateCustomerPieceBatchDialog({
+class CustomerAddPieceBatchScreen extends StatefulWidget {
+  const CustomerAddPieceBatchScreen({
+    super.key,
     required this.customer,
     required this.apiService,
     required this.offlineService,
@@ -550,12 +563,12 @@ class _CreateCustomerPieceBatchDialog extends StatefulWidget {
   final VoidCallback onSetMonthlyPrice;
 
   @override
-  State<_CreateCustomerPieceBatchDialog> createState() =>
-      _CreateCustomerPieceBatchDialogState();
+  State<CustomerAddPieceBatchScreen> createState() =>
+      _CustomerAddPieceBatchScreenState();
 }
 
-class _CreateCustomerPieceBatchDialogState
-    extends State<_CreateCustomerPieceBatchDialog> {
+class _CustomerAddPieceBatchScreenState
+    extends State<CustomerAddPieceBatchScreen> {
   final _notesController = TextEditingController();
   DateTime _operationDate = DateTime.now();
   double? _appliedUnitPrice;
@@ -1099,16 +1112,28 @@ class _CreateCustomerPieceBatchDialogState
         .length;
     final total = _appliedUnitPrice == null ? null : _appliedUnitPrice! * count;
 
-    return PopScope<void>(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _tryClose();
-      },
-      child: AlertDialog(
-        title: Text('إضافة دفعة قطع - ${widget.customer.name}'),
-        content: SizedBox(
-          width: 760,
-          height: 620,
+    return Scaffold(
+        appBar: AppBar(
+          title: Text('إضافة دفعة قطع للعميل - ${widget.customer.name}'),
+          leading: IconButton(
+            tooltip: 'رجوع',
+            onPressed: _tryClose,
+            icon: const Icon(Icons.arrow_back_rounded),
+          ),
+          actions: [
+            TextButton.icon(
+              onPressed: _isSaving || _appliedUnitPrice == null ? null : _save,
+              icon: _isSaving
+                  ? const SizedBox.square(
+                      dimension: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.save_rounded),
+              label: Text(_isSaving ? 'جارٍ الاعتماد...' : 'اعتماد الدفعة'),
+            ),
+          ],
+        ),
+        body: SafeArea(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -1272,7 +1297,12 @@ class _CreateCustomerPieceBatchDialogState
                           controller: piece.pageController,
                           focusNode: piece.pageFocus,
                           textInputAction: TextInputAction.next,
-                          keyboardType: TextInputType.text,
+                          keyboardType: TextInputType.number,
+                          maxLength: 3,
+                          inputFormatters: [
+                            FilteringTextInputFormatter.digitsOnly,
+                            LengthLimitingTextInputFormatter(3),
+                          ],
                           onChanged: (_) => _markDirty(),
                           onSubmitted: (_) {
                             if (index == _pieces.length - 1) {
@@ -1336,24 +1366,7 @@ class _CreateCustomerPieceBatchDialogState
             ],
           ),
         ),
-        actions: [
-          TextButton(
-            onPressed: _isSaving ? null : _tryClose,
-            child: const Text('إلغاء'),
-          ),
-          FilledButton.icon(
-            onPressed: _isSaving || _appliedUnitPrice == null ? null : _save,
-            icon: _isSaving
-                ? const SizedBox.square(
-                    dimension: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.save_rounded),
-            label: Text(_isSaving ? 'جارٍ الاعتماد...' : 'اعتماد الدفعة'),
-          ),
-        ],
-      ),
-    );
+      );
   }
 
   Widget _buildVoiceMicButton(
