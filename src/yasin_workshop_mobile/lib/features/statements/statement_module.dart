@@ -165,13 +165,46 @@ class StatementModuleViewState extends State<StatementModuleView> {
 
   Future<void> _queueStatement() async {
     if (_selectedId == null || _selectedId!.isEmpty) return;
+
     try {
-      final result = await widget.messagingApiService.queueStatement(
-        sourceType: _sourceType,
-        sourceReference: _selectedId!,
-        year: _year,
-        month: _month,
-      );
+      final Map<String, dynamic> result;
+      if (_sourceType == 'supplier') {
+        final confirmed = await showDialog<bool>(
+          context: context,
+          barrierDismissible: false,
+          builder: (_) => AlertDialog(
+            title: const Text('إرسال كشف المورد؟'),
+            content: const Text(
+              'سيتم إنشاء PDF للفترة المحددة ووضع رسالة واحدة فقط في Outbox. لن يتم إرسال رسالة WhatsApp مباشرة من هذه الشاشة.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(false),
+                child: const Text('إلغاء'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(context).pop(true),
+                child: const Text('تأكيد وإنشاء الكشف'),
+              ),
+            ],
+          ),
+        );
+        if (confirmed != true) return;
+
+        result = await widget.messagingApiService.queueSupplierStatement(
+          supplierId: _selectedId!,
+          from: _from,
+          to: _to,
+        );
+      } else {
+        result = await widget.messagingApiService.queueStatement(
+          sourceType: _sourceType,
+          sourceReference: _selectedId!,
+          year: _year,
+          month: _month,
+        );
+      }
+
       if (!mounted) return;
       final status = (result['Status'] ?? result['status'] ?? '-').toString();
       ScaffoldMessenger.of(context).showSnackBar(

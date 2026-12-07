@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../core/operational_api_error.dart';
 import '../../core/operational_ui.dart';
@@ -19,14 +22,19 @@ class MessagingModuleView extends StatefulWidget {
 class MessagingModuleViewState extends State<MessagingModuleView> {
   bool _isLoading = true;
   bool _isProcessing = false;
+  bool _isGatewayProcessing = false;
   String? _errorMessage;
+  String? _gatewayError;
   List<Map<String, dynamic>> _pending = const [];
   List<Map<String, dynamic>> _templates = const [];
+  Map<String, dynamic>? _gatewayStatus;
+  Map<String, dynamic>? _linkMaterial;
 
   @override
   void initState() {
     super.initState();
     _load();
+    _loadGatewayStatus();
   }
 
   Future<void> _load() async {
@@ -53,6 +61,226 @@ class MessagingModuleViewState extends State<MessagingModuleView> {
             : 'تعذر تحميل مراقبة الرسائل.';
       });
     }
+  }
+
+  Future<void> _loadGatewayStatus() async {
+    try {
+      final status = await widget.apiService.fetchGatewayStatus();
+      if (!mounted) return;
+      setState(() {
+        _gatewayStatus = status;
+        _gatewayError = null;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _gatewayError = error is OperationalApiException
+            ? error.message
+            : 'تعذر تحميل حالة قناة واتساب المحلية.';
+      });
+    }
+  }
+
+  Future<void> _gatewayAction(String action) async {
+    if (_isGatewayProcessing) return;
+
+    if (action == 'replace') {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => AlertDialog(
+          title: const Text('استبدال حساب واتساب؟'),
+          content: const Text(
+            'سيتم تسجيل خروج الحساب الحالي وربط حساب جديد. لن يتم إرسال أي رسالة حقيقية من هذه الشاشة.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('إلغاء'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('استبدال الحساب'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true) return;
+    }
+
+    if (action == 'link') {
+      try {
+        final currentStatus = await widget.apiService.fetchGatewayStatus();
+        final currentState = _value(currentStatus, const ['State', 'state']);
+        if (currentState == 'Linking') {
+          setState(() {
+            _gatewayStatus = currentStatus;
+            _isGatewayProcessing = true;
+            _gatewayError = null;
+          });
+          await _waitForQrAndShow();
+          if (!mounted) return;
+          setState(() => _isGatewayProcessing = false);
+          await _loadGatewayStatus();
+          return;
+        }
+        if (currentState == 'Connected') {
+          setState(() {
+            _gatewayStatus = currentStatus;
+            _isGatewayProcessing = false;
+          });
+          return;
+        }
+      } catch (_) {
+      }
+    }
+
+    setState(() {
+      _isGatewayProcessing = true;
+      _gatewayError = null;
+    });
+
+    try {
+      final status = await widget.apiService.gatewaySessionAction(action);
+      if (!mounted) return;
+      setState(() {
+        _gatewayStatus = status;
+        _isGatewayProcessing = false;
+      });
+
+      if (action == 'link' || action == 'replace') {
+        await _waitForQrAndShow();
+      }
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('تم تنفيذ إجراء قناة واتساب المحلية.')),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _isGatewayProcessing = false;
+        _gatewayError = error is OperationalApiException
+            ? error.message
+            : 'تعذر تنفيذ إجراء قناة واتساب المحلية.';
+      });
+    }
+  }
+
+  Future<void> _waitForQrAndShow() async {
+    final deadline = DateTime.now().add(const Duration(seconds: 180));
+
+    while (DateTime.now().isBefore(deadline) && mounted) {
+      try {
+        final status = await widget.apiService.fetchGatewayStatus();
+        final state = _value(status, const ['State', 'state']);
+        if (state != 'Linking') {
+          if (!mounted) return;
+          setState(() => _gatewayStatus = status);
+          return;
+        }
+
+        final material = await widget.apiService.fetchLinkMaterial();
+        final kind = (material['kind'] ?? material['Kind'] ?? '').toString();
+        final qr = (material['qr'] ?? '').toString();
+        final expiresRaw = (material['expiresAt'] ?? material['ExpiresAt'] ?? '').toString();
+        final expiresAt = DateTime.tryParse(expiresRaw);
+
+        if (kind == 'qr' && qr.isNotEmpty &&
+            (expiresAt == null || expiresAt.isAfter(DateTime.now()))) {
+          if (!mounted) return;
+          setState(() => _linkMaterial = material);
+          await _showQrMaterial(material);
+          await _loadGatewayStatus();
+          return;
+        }
+      } catch (_) {
+        // Keep the bounded QR polling loop; the user can retry from the channel panel.
+      }
+
+      await Future<void>.delayed(const Duration(seconds: 1));
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _gatewayError = 'تعذر ظهور رمز الربط حاليًا. تأكد من جاهزية القناة وحاول مرة أخرى.';
+    });
+  }
+
+  Future<void> _showQrMaterial(Map<String, dynamic> material) async {
+    final kind = (material['kind'] ?? material['Kind'] ?? '').toString();
+    if (kind != 'qr') return;
+    final qr = (material['qr'] ?? '').toString();
+    if (qr.isEmpty) return;
+
+    final expiresRaw = (material['expiresAt'] ?? material['ExpiresAt'] ?? '').toString();
+    final expiresAt = DateTime.tryParse(expiresRaw);
+    if (expiresAt != null && !expiresAt.isAfter(DateTime.now())) return;
+
+    Timer? statusTimer;
+    Timer? expiryTimer;
+
+    statusTimer = Timer.periodic(const Duration(seconds: 1), (_) async {
+      if (!mounted) {
+        statusTimer?.cancel();
+        return;
+      }
+      try {
+        final status = await widget.apiService.fetchGatewayStatus();
+        final state = _value(status, const ['State', 'state']);
+        if (state != 'Linking') {
+          statusTimer?.cancel();
+          if (mounted && Navigator.of(context).canPop()) {
+            Navigator.of(context).pop();
+          }
+          await _loadGatewayStatus();
+        }
+      } catch (_) {
+        statusTimer?.cancel();
+      }
+    });
+
+    if (expiresAt != null) {
+      final remaining = expiresAt.difference(DateTime.now());
+      if (remaining.isNegative) {
+        statusTimer.cancel();
+        return;
+      }
+      expiryTimer = Timer(remaining, () {
+        statusTimer?.cancel();
+        if (mounted && Navigator.of(context).canPop()) {
+          Navigator.of(context).pop();
+        }
+      });
+    }
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => AlertDialog(
+        title: const Text('ربط حساب واتساب'),
+        content: SizedBox(
+          width: 280,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              QrImageView(data: qr, size: 240, backgroundColor: Colors.white),
+              const SizedBox(height: 12),
+              const Text('امسح رمز الربط من الأجهزة المرتبطة بحساب الاختبار المصرح به.'),
+            ],
+          ),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('إغلاق'),
+          ),
+        ],
+      ),
+    );
+
+    statusTimer.cancel();
+    expiryTimer?.cancel();
   }
 
   Future<void> _process() async {
@@ -150,7 +378,7 @@ class MessagingModuleViewState extends State<MessagingModuleView> {
     }
 
     return DefaultTabController(
-      length: 2,
+      length: 3,
       child: SafeArea(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -159,6 +387,7 @@ class MessagingModuleViewState extends State<MessagingModuleView> {
               tabs: [
                 Tab(text: 'Outbox'),
                 Tab(text: 'القوالب'),
+                Tab(text: 'قناة واتساب'),
               ],
             ),
             Expanded(
@@ -304,6 +533,109 @@ class MessagingModuleViewState extends State<MessagingModuleView> {
                       ],
                     ),
                   ),
+                  Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (_gatewayError != null)
+                          OperationalErrorPanel(
+                            message: _gatewayError!,
+                            onRetry: _loadGatewayStatus,
+                          ),
+                        if (_gatewayError == null)
+                          Expanded(
+                            child: ListView(
+                              children: [
+                                Card(
+                                  child: ListTile(
+                                    leading: const Icon(Icons.router_rounded),
+                                    title: const Text('قناة واتساب المحلية'),
+                                    subtitle: Text(
+                                      _gatewayStatus == null
+                                          ? 'جارٍ فحص الحالة'
+                                          : 'حالة الجلسة: ${_value(_gatewayStatus!, const ['State', 'state'])}',
+                                    ),
+                                    trailing: OperationalStatusChip(
+                                      label: (_gatewayStatus?['gatewayHealthy'] == true ||
+                                              _gatewayStatus?['gatewayHealthy'] == 'true')
+                                          ? 'Gateway متاح'
+                                          : 'Gateway غير متاح',
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                Card(
+                                  child: ListTile(
+                                    leading: const Icon(Icons.phone_android_rounded),
+                                    title: const Text('الحساب المرتبط'),
+                                    subtitle: Text(
+                                      'الرقم: ${_value(_gatewayStatus ?? const {}, const ['currentNumberMasked', 'CurrentNumberMasked'])}',
+                                    ),
+                                    trailing: OperationalStatusChip(
+                                      label: (_gatewayStatus?['readyToSend'] == true ||
+                                              _gatewayStatus?['readyToSend'] == 'true')
+                                          ? 'جاهز للإرسال'
+                                          : 'غير جاهز',
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  children: [
+                                    FilledButton.icon(
+                                      onPressed: _isGatewayProcessing
+                                          ? null
+                                          : () => _gatewayAction('link'),
+                                      icon: const Icon(Icons.link_rounded),
+                                      label: const Text('ربط الحساب'),
+                                    ),
+                                    OutlinedButton.icon(
+                                      onPressed: _isGatewayProcessing
+                                          ? null
+                                          : () => _gatewayAction('reconnect'),
+                                      icon: const Icon(Icons.refresh_rounded),
+                                      label: const Text('إعادة الاتصال'),
+                                    ),
+                                    OutlinedButton.icon(
+                                      onPressed: _isGatewayProcessing
+                                          ? null
+                                          : () => _gatewayAction('disconnect'),
+                                      icon: const Icon(Icons.link_off_rounded),
+                                      label: const Text('فصل مؤقت'),
+                                    ),
+                                    OutlinedButton.icon(
+                                      onPressed: _isGatewayProcessing
+                                          ? null
+                                          : () => _gatewayAction('logout'),
+                                      icon: const Icon(Icons.logout_rounded),
+                                      label: const Text('تسجيل الخروج'),
+                                    ),
+                                    OutlinedButton.icon(
+                                      onPressed: _isGatewayProcessing
+                                          ? null
+                                          : () => _gatewayAction('replace'),
+                                      icon: const Icon(Icons.swap_horiz_rounded),
+                                      label: const Text('استبدال الحساب'),
+                                    ),
+                                  ],
+                                ),
+                                if (_linkMaterial != null) ...[
+                                  const SizedBox(height: 12),
+                                  OutlinedButton.icon(
+                                    onPressed: () => _showQrMaterial(_linkMaterial!),
+                                    icon: const Icon(Icons.qr_code_2_rounded),
+                                    label: const Text('عرض QR الحالي'),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -343,6 +675,19 @@ class _TemplateEditorDialogState extends State<_TemplateEditorDialog> {
     'paymentAmount',
     'settlementAmount',
     'debtAmount',
+    'date',
+    'pieceCount',
+    'pieceTotal',
+    'productionQuantity',
+    'productionValue',
+    'expenseAmount',
+    'establishmentName',
+    'employeeCode',
+    'invoiceItemCount',
+    'invoiceTotal',
+    'paymentReference',
+    'allocatedInvoices',
+    'reference',
   ];
 
   final _formKey = GlobalKey<FormState>();
@@ -407,6 +752,19 @@ class _TemplateEditorDialogState extends State<_TemplateEditorDialog> {
       'paymentAmount': '500',
       'settlementAmount': '300',
       'debtAmount': '200',
+      'date': '2026-12-07',
+      'pieceCount': '12',
+      'pieceTotal': '1,200',
+      'productionQuantity': '25',
+      'productionValue': '750',
+      'expenseAmount': '100',
+      'establishmentName': 'اسم المنشأة',
+      'employeeCode': 'EMP-001',
+      'invoiceItemCount': '4',
+      'invoiceTotal': '2,500',
+      'paymentReference': 'PAY-001',
+      'allocatedInvoices': 'INV-001، INV-002',
+      'reference': 'مرجع رسمي',
     };
     examples.forEach((key, value) {
       text = text.replaceAll('{{$key}}', value);

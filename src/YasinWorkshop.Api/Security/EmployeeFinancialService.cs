@@ -137,7 +137,20 @@ public sealed class EmployeeFinancialService
             .FirstOrDefaultAsync(x => x.EmployeeId == employeeId && x.Year == year && x.Month == month);
         if (existing is not null)
         {
-            return new EmployeeFinancialActionResult { IsSuccess = false, Message = $"A compensation contract already exists for {year}-{month:00}." };
+            existing.CompensationType = normalizedType;
+            existing.Amount = amount;
+            existing.Currency = string.IsNullOrWhiteSpace(currency) ? "SAR" : currency.Trim();
+            existing.IsCurrent = true;
+            existing.Notes = string.IsNullOrWhiteSpace(notes) ? null : notes.Trim();
+            existing.UpdatedAt = _clock.UtcNow;
+            await _dbContext.SaveChangesAsync();
+
+            return new EmployeeFinancialActionResult
+            {
+                IsSuccess = true,
+                Message = "Compensation contract updated successfully.",
+                Compensation = existing
+            };
         }
 
         var contract = new EmployeeMonthlyCompensation
@@ -210,11 +223,6 @@ public sealed class EmployeeFinancialService
             return new EmployeeFinancialActionResult { IsSuccess = false, Message = "Quantity cannot be negative." };
         }
 
-        if (request.ResolvedUnitRate < 0)
-        {
-            return new EmployeeFinancialActionResult { IsSuccess = false, Message = "Resolved unit rate cannot be negative." };
-        }
-
         var normalizedIdempotencyKey = string.IsNullOrWhiteSpace(request.IdempotencyKey) ? null : request.IdempotencyKey.Trim();
         if (!string.IsNullOrWhiteSpace(normalizedIdempotencyKey))
         {
@@ -233,7 +241,15 @@ public sealed class EmployeeFinancialService
         var contract = await GetEffectiveCompensationAsync(employee.Id, request.OperationDate.Year, request.OperationDate.Month);
         if (contract is null)
         {
-            return new EmployeeFinancialActionResult { IsSuccess = false, Message = "No valid monthly compensation contract exists for the operation month." };
+            return new EmployeeFinancialActionResult { IsSuccess = false, Message = "No valid Piece unit rate exists for the operation month." };
+        }
+        if (!string.Equals(contract.CompensationType, "Piece", StringComparison.OrdinalIgnoreCase))
+        {
+            return new EmployeeFinancialActionResult { IsSuccess = false, Message = "No valid Piece unit rate exists for the operation month." };
+        }
+        if (contract.Amount <= 0m)
+        {
+            return new EmployeeFinancialActionResult { IsSuccess = false, Message = "The official Piece unit rate must be greater than zero." };
         }
 
         var now = _clock.UtcNow;
@@ -243,8 +259,8 @@ public sealed class EmployeeFinancialService
             EmployeeId = employee.Id,
             OperationDate = request.OperationDate.Date,
             Quantity = request.Quantity,
-            ResolvedUnitRate = request.ResolvedUnitRate,
-            CalculatedAmount = request.Quantity * request.ResolvedUnitRate,
+            ResolvedUnitRate = contract.Amount,
+            CalculatedAmount = request.Quantity * contract.Amount,
             FirstSavedAt = now,
             CreatedAt = now,
             UpdatedAt = now,

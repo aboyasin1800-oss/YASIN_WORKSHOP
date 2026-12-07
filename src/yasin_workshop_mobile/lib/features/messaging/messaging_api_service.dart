@@ -99,6 +99,37 @@ class MessagingApiService {
     return _decodedMap(response, 'استجابة تحديث قالب الرسالة غير صالحة.');
   }
 
+  Future<Map<String, dynamic>> fetchGatewayStatus() async {
+    final response = await client
+        .get(
+          Uri.parse('${config.baseUrl}/api/messages/whatsapp/gateway/status'),
+          headers: _headers,
+        )
+        .timeout(const Duration(seconds: 8));
+    return _decodedMap(response, 'استجابة حالة قناة واتساب غير صالحة.');
+  }
+
+  Future<Map<String, dynamic>> fetchLinkMaterial() async {
+    final response = await client
+        .get(
+          Uri.parse('${config.baseUrl}/api/messages/whatsapp/session/link-material'),
+          headers: _headers,
+        )
+        .timeout(const Duration(seconds: 8));
+    return _decodedMap(response, 'استجابة مادة الربط غير صالحة.');
+  }
+
+  Future<Map<String, dynamic>> gatewaySessionAction(String action) async {
+    final response = await client
+        .post(
+          Uri.parse('${config.baseUrl}/api/messages/whatsapp/session/$action'),
+          headers: _headers,
+          body: '{}',
+        )
+        .timeout(const Duration(seconds: 35));
+    return _decodedMap(response, 'تعذر تنفيذ إجراء قناة واتساب المحلية.');
+  }
+
   Future<Map<String, dynamic>> retry(String messageId) async {
     final response = await client
         .post(
@@ -107,6 +138,24 @@ class MessagingApiService {
         )
         .timeout(const Duration(seconds: 8));
     return _decodedMap(response, 'استجابة إعادة المحاولة غير صالحة.');
+  }
+
+  Future<Map<String, dynamic>> queueSupplierStatement({
+    required String supplierId,
+    DateTime? from,
+    DateTime? to,
+  }) async {
+    final response = await client
+        .post(
+          Uri.parse('${config.baseUrl}/api/messages/suppliers/$supplierId/statement/queue'),
+          headers: _headers,
+          body: jsonEncode({
+            'From': from?.toUtc().toIso8601String(),
+            'To': to?.toUtc().toIso8601String(),
+          }),
+        )
+        .timeout(const Duration(seconds: 12));
+    return _decodedMap(response, 'استجابة وضع كشف المورد في الرسائل غير صالحة.');
   }
 
   Future<Map<String, dynamic>> queueStatement({

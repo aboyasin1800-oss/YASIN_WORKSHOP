@@ -27,18 +27,27 @@ OperationalApiException operationalApiError(http.Response response) {
     }
   } catch (_) {}
 
+  message = arabicContractMessage(message);
+
   switch (response.statusCode) {
     case 401:
       return const OperationalApiException(401, 'انتهت الجلسة أو لم يتم تسجيل الدخول.');
     case 403:
       return const OperationalApiException(403, 'لا تملك صلاحية تنفيذ هذه العملية.');
     case 409:
-      return OperationalApiException(409, message ?? 'تعارضت البيانات مع نسخة الخادم الأحدث.');
+      return OperationalApiException(
+        409,
+        message.isNotEmpty
+            ? message
+            : 'تعارضت البيانات مع نسخة الخادم الأحدث.',
+      );
     case 400:
     case 422:
       return OperationalApiException(
         response.statusCode,
-        message ?? 'البيانات المدخلة غير صالحة. راجع الحقول وحاول مرة أخرى.',
+        message.isNotEmpty
+            ? message
+            : 'البيانات المدخلة غير صالحة. راجع الحقول وحاول مرة أخرى.',
       );
     default:
       return OperationalApiException(
@@ -46,6 +55,61 @@ OperationalApiException operationalApiError(http.Response response) {
         'فشل الخادم في تنفيذ العملية. حاول مرة أخرى.',
       );
   }
+}
+
+String arabicContractMessage(String? rawMessage) {
+  final text = (rawMessage ?? '').trim();
+  if (text.isEmpty) return '';
+  final lower = text.toLowerCase();
+
+  if (lower.contains('compensation contract already exists') ||
+      lower.contains('monthly compensation already exists')) {
+    return 'يوجد تعويض شهري مسجل مسبقًا لهذا الموظف في الشهر المحدد.';
+  }
+  if (lower.contains('only piece workers') ||
+      lower.contains('only piece worker')) {
+    return 'لا يمكن تسجيل الإنتاج إلا لموظف يعمل بنظام أجر القطعة.';
+  }
+  if (lower.contains('no valid piece unit rate') ||
+      lower.contains('piece unit rate')) {
+    return 'لا يوجد سعر قطعة رسمي فعال لموظف القطعة في فترة العملية.';
+  }
+  if (lower.contains('monthly compensation') ||
+      lower.contains('compensation contract')) {
+    return 'تعذر حفظ تعويض الموظف الشهري. راجع بيانات العقد وحاول مرة أخرى.';
+  }
+  if (lower.contains('quantity cannot be negative') ||
+      lower.contains('quantity must be')) {
+    return 'كمية الإنتاج يجب أن تكون قيمة موجبة.';
+  }
+  if (lower.contains('resolved unit rate')) {
+    return 'لا يجوز إدخال سعر الوحدة يدويًا؛ يستخدم النظام السعر الرسمي للموظف.';
+  }
+  if (lower.contains('employee was not found')) {
+    return 'الموظف غير موجود.';
+  }
+  if (lower.contains('customer was not found')) {
+    return 'العميل غير موجود.';
+  }
+  if (lower.contains('overpayment')) {
+    return 'المبلغ المدفوع يتجاوز الرصيد المستحق.';
+  }
+  if (lower.contains('idempotencykey is required')) {
+    return 'تعذر تحديد هوية العملية لمنع التكرار.';
+  }
+  if (lower.contains('already exists')) {
+    return 'السجل موجود مسبقًا ولا يمكن تكراره.';
+  }
+  if (lower.contains('conflict') || lower.contains('treat')) {
+    return 'تعارضت البيانات مع نسخة الخادم الأحدث.';
+  }
+  if (lower.contains('successfully') || lower.contains('created')) {
+    return 'تمت العملية بنجاح.';
+  }
+  if (RegExp(r'[A-Za-z]').hasMatch(text)) {
+    return 'تعذر تنفيذ العملية. راجع البيانات وحاول مرة أخرى.';
+  }
+  return text;
 }
 
 OperationalApiException networkOperationalApiError(Object? error) {

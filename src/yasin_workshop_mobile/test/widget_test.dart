@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:qr_flutter/qr_flutter.dart';
 import 'package:yasin_workshop_mobile/core/app_config.dart';
 import 'package:yasin_workshop_mobile/core/auth/auth_session.dart';
 import 'package:yasin_workshop_mobile/core/offline/local_sync_store.dart';
@@ -715,6 +716,18 @@ void main() {
     await reopenedStore.close();
   });
 
+  test('Employee Piece draft serializes official unit rate', () {
+    const draft = EmployeeDraft(
+      employeeCode: 'EMP-RATE-1',
+      name: 'عامل السعر الرسمي',
+      employeeType: 'Piece',
+      status: 'Active',
+      pieceUnitRate: 500,
+    );
+
+    expect(draft.toJson()['PieceUnitRate'], 500);
+  });
+
   testWidgets('Statement module renders source and period controls', (
     tester,
   ) async {
@@ -790,6 +803,66 @@ void main() {
 
     expect(find.text('customer_statement'), findsWidgets);
     expect(find.text('فشل'), findsOneWidget);
+  });
+
+  testWidgets('WhatsApp channel displays QR dialog from backend qr field without duplicate link post', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1200));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final client = _FakeClient({
+      'https://localhost:7262/api/messages/outbox/pending': jsonEncode(const []),
+      'https://localhost:7262/api/messages/templates': jsonEncode(const []),
+      'https://localhost:7262/api/messages/whatsapp/gateway/status': jsonEncode({
+        'gatewayHealthy': true,
+        'State': 'Linking',
+        'Linked': false,
+        'ReadyToSend': false,
+        'GatewayAvailable': true,
+        'OwnerActionRequired': false,
+      }),
+      'https://localhost:7262/api/messages/whatsapp/session/link-material': jsonEncode({
+        'kind': 'qr',
+        'qr': 'fixture-whatsapp-qr-value',
+        'expiresAt': '2099-12-07T23:59:00Z',
+      }),
+    });
+    final service = MessagingApiService(
+      config: const AppConfig(
+        baseUrl: 'https://localhost:7262',
+        defaultUserName: 'yasin',
+      ),
+      client: client,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('ar'),
+        home: Scaffold(body: MessagingModuleView(apiService: service)),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    await tester.tap(find.textContaining('قناة واتساب').last);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    final linkButton = find.text('ربط الحساب');
+    expect(linkButton, findsOneWidget);
+    await tester.ensureVisible(linkButton);
+    await tester.pump();
+    await tester.tap(linkButton);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(find.text('ربط حساب واتساب'), findsOneWidget);
+    expect(find.byType(QrImageView), findsOneWidget);
+
+    await tester.tap(find.text('إغلاق'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
   });
 
   testWidgets('Development reset preview shows strong warning before execute', (

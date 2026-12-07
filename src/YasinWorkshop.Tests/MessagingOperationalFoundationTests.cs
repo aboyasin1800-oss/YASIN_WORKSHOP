@@ -276,6 +276,59 @@ public sealed class MessagingOperationalFoundationTests
     }
 
     [Fact]
+    public async Task UnconfirmedProviderResult_DoesNotScheduleAutomaticRetry()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        var customerId = Guid.NewGuid();
+        dbContext.Customers.Add(new Customer
+        {
+            Id = customerId,
+            Name = "Al Noor Textile",
+            WhatsApp = "0501111111",
+            Status = "Active",
+            IsArchived = false,
+            CreatedAt = DateTime.UtcNow
+        });
+        dbContext.MessageTemplates.Add(new MessageTemplate
+        {
+            Id = Guid.NewGuid(),
+            TemplateCode = "customer_statement",
+            TemplateName = "Customer Statement",
+            Channel = "WhatsApp",
+            BodyTemplate = "Statement for {{customerName}}",
+            IsActive = true,
+            CreatedAt = DateTime.UtcNow
+        });
+        await dbContext.SaveChangesAsync();
+
+        var service = new MessageOperationalService(dbContext, new FakeMessageTransport { ShouldUnconfirmed = true });
+        var queued = await service.QueueMessageAsync(new EnqueueMessageRequest
+        {
+            IdempotencyKey = "unconfirmed-1",
+            TemplateCode = "customer_statement",
+            RecipientType = "Customer",
+            RecipientReference = customerId.ToString("D"),
+            Payload = "{\"customerName\":\"Al Noor Textile\"}"
+        });
+
+        var processed = await service.ProcessPendingMessagesAsync();
+
+        Assert.True(queued.IsSuccess);
+        Assert.Single(processed);
+        var entry = processed.Single();
+        Assert.Equal("Failed", entry.Status);
+        Assert.Equal(1, entry.AttemptCount);
+        Assert.Null(entry.NextAttemptAt);
+        Assert.NotNull(entry.CompletedAt);
+        Assert.StartsWith("UNCONFIRMED:", entry.FailureMessage, StringComparison.Ordinal);
+        Assert.Single(await dbContext.MessageAttempts.Where(x => x.MessageOutboxId == entry.Id).ToListAsync());
+    }
+
+    [Fact]
     public async Task BuildStatementSummary_UsesFinancialPostingsAsSourceOfTruth()
     {
         var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
@@ -329,14 +382,29 @@ public sealed class MessagingOperationalFoundationTests
     private sealed class FakeMessageTransport : IMessageTransport
     {
         public bool ShouldFail { get; set; }
+        public bool ShouldUnconfirmed { get; set; }
 
         public Task<MessageTransportResult> SendAsync(MessageTransportRequest request, CancellationToken cancellationToken = default)
         {
+            if (ShouldUnconfirmed)
+            {
+                return Task.FromResult(new MessageTransportResult
+                {
+                    IsSuccess = false,
+                    IsUnconfirmed = true,
+                    IsRetryable = false,
+                    Outcome = MessageTransportOutcome.Unconfirmed,
+                    ErrorMessage = "Gateway result is unconfirmed."
+                });
+            }
+
             if (ShouldFail)
             {
                 return Task.FromResult(new MessageTransportResult
                 {
                     IsSuccess = false,
+                    IsRetryable = true,
+                    Outcome = MessageTransportOutcome.RetryableFailure,
                     ErrorMessage = "Transport unavailable."
                 });
             }

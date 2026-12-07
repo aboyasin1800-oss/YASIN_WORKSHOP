@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:http/http.dart' as http;
+
 import '../../../core/offline/local_sync_store.dart';
 import '../../../core/offline/offline_foundation.dart';
 import '../../../core/offline/sync_models.dart';
@@ -201,10 +203,11 @@ class EmployeeFinancialOfflineService {
     required String createdBy,
     String? notes,
     DateTime? firstSavedAt,
+    String? idempotencyKey,
   }) async {
     final now = DateTime.now().toUtc();
     final safeFirstSavedAt = (firstSavedAt ?? now).toUtc();
-    final id = 'employee-production-$employeeId-${now.microsecondsSinceEpoch}';
+    final id = idempotencyKey ?? 'employee-production-$employeeId-${now.microsecondsSinceEpoch}';
     final payload = {
       'id': id,
       'employeeId': employeeId,
@@ -236,7 +239,7 @@ class EmployeeFinancialOfflineService {
       operationType: 'create',
       payload: payload,
       correlationId: 'employee-production-$id',
-      idempotencyKey: 'employee-production-$id',
+      idempotencyKey: id,
     );
 
     return EmployeeProductionLocalRecord(
@@ -262,10 +265,11 @@ class EmployeeFinancialOfflineService {
     required String createdBy,
     String? notes,
     DateTime? firstSavedAt,
+    String? idempotencyKey,
   }) async {
     final now = DateTime.now().toUtc();
     final safeFirstSavedAt = (firstSavedAt ?? now).toUtc();
-    final id = 'employee-expense-$employeeId-${now.microsecondsSinceEpoch}';
+    final id = idempotencyKey ?? 'employee-expense-$employeeId-${now.microsecondsSinceEpoch}';
     final payload = {
       'id': id,
       'employeeId': employeeId,
@@ -295,7 +299,7 @@ class EmployeeFinancialOfflineService {
       operationType: 'create',
       payload: payload,
       correlationId: 'employee-expense-$id',
-      idempotencyKey: 'employee-expense-$id',
+      idempotencyKey: id,
     );
 
     return EmployeeExpenseLocalRecord(
@@ -338,6 +342,164 @@ class EmployeeFinancialOfflineService {
 
   Future<List<SyncOutboxOperation>> getPendingExpenses() async {
     return _foundation.getPendingOperations(entityType: 'employee-expense');
+  }
+
+  Future<void> cacheEffectivePieceRate({
+    required String employeeId,
+    required int year,
+    required int month,
+    required double unitRate,
+  }) async {
+    await _store.saveLocalEntity(
+      'employee-piece-rate',
+      '$employeeId-$year-${month.toString().padLeft(2, '0')}',
+      {
+        'employeeId': employeeId,
+        'year': year,
+        'month': month,
+        'unitRate': unitRate,
+        'currency': 'SAR',
+      },
+      syncState: SyncState.synced,
+    );
+  }
+
+  Future<double?> getEffectivePieceRate({
+    required String employeeId,
+    required int year,
+    required int month,
+  }) async {
+    final rows = await _store.getLocalEntities('employee-piece-rate');
+    final exactKey = '$employeeId-$year-${month.toString().padLeft(2, '0')}';
+    for (final row in rows) {
+      if (row['entity_key']?.toString() == exactKey) {
+        final payload = jsonDecode(row['payload']?.toString() ?? '{}');
+        if (payload is Map<String, dynamic>) {
+          return (payload['unitRate'] as num?)?.toDouble();
+        }
+      }
+    }
+
+    double? latest;
+    var latestVersion = 0;
+    for (final row in rows) {
+      final payload = jsonDecode(row['payload']?.toString() ?? '{}');
+      if (payload is! Map<String, dynamic>) continue;
+      if (payload['employeeId']?.toString() != employeeId) continue;
+      final priceYear = (payload['year'] as num?)?.toInt() ?? 0;
+      final priceMonth = (payload['month'] as num?)?.toInt() ?? 0;
+      final version = priceYear * 100 + priceMonth;
+      final requestedVersion = year * 100 + month;
+      if (version <= requestedVersion && version > latestVersion) {
+        latestVersion = version;
+        latest = (payload['unitRate'] as num?)?.toDouble();
+      }
+    }
+    return latest;
+  }
+
+  Future<int> pushPendingProduction({
+    required String baseUrl,
+    required String userName,
+    http.Client? client,
+  }) async {
+    final clientToUse = client ?? http.Client();
+    final pending = await _foundation.getPendingOperations(entityType: 'employee-production');
+    var pushed = 0;
+
+    for (final operation in pending) {
+      final payload = jsonDecode(operation.payload);
+      if (payload is! Map<String, dynamic>) continue;
+      await _foundation.updateOperationState(operation.operationId, SyncState.syncing);
+
+      final response = await clientToUse
+          .post(
+            Uri.parse('$baseUrl/api/employees/${payload['employeeId']}/production'),
+            headers: {
+              'Content-Type': 'application/json',
+              'X-User-Name': userName,
+              'Idempotency-Key': operation.idempotencyKey,
+            },
+            body: jsonEncode(<String, dynamic>{
+              'EmployeeId': payload['employeeId'],
+              'OperationDate': payload['operationDate'],
+              'Quantity': payload['quantity'],
+              'Notes': payload['notes'],
+              'IdempotencyKey': operation.idempotencyKey,
+            }),
+          )
+          .timeout(const Duration(seconds: 8));
+
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        await _store.saveLocalEntity(
+          'employee-production',
+          payload['employeeId']?.toString() ?? '',
+          {...payload, 'syncState': SyncState.synced.name},
+          id: payload['id']?.toString(),
+          syncState: SyncState.synced,
+        );
+        await _foundation.updateOperationState(operation.operationId, SyncState.synced);
+        pushed += 1;
+      } else if (response.statusCode == 409) {
+        await _foundation.updateOperationState(operation.operationId, SyncState.conflict, lastError: response.body);
+      } else {
+        await _foundation.updateOperationState(operation.operationId, SyncState.failed, lastError: response.body);
+      }
+    }
+
+    return pushed;
+  }
+
+  Future<int> pushPendingExpenses({
+    required String baseUrl,
+    required String userName,
+    http.Client? client,
+  }) async {
+    final clientToUse = client ?? http.Client();
+    final pending = await _foundation.getPendingOperations(entityType: 'employee-expense');
+    var pushed = 0;
+
+    for (final operation in pending) {
+      final payload = jsonDecode(operation.payload);
+      if (payload is! Map<String, dynamic>) continue;
+      await _foundation.updateOperationState(operation.operationId, SyncState.syncing);
+
+      final response = await clientToUse
+          .post(
+            Uri.parse('$baseUrl/api/employees/${payload['employeeId']}/expenses'),
+            headers: {
+              'Content-Type': 'application/json',
+              'X-User-Name': userName,
+              'Idempotency-Key': operation.idempotencyKey,
+            },
+            body: jsonEncode(<String, dynamic>{
+              'EmployeeId': payload['employeeId'],
+              'OperationDate': payload['operationDate'],
+              'Amount': payload['amount'],
+              'Notes': payload['notes'],
+              'IdempotencyKey': operation.idempotencyKey,
+            }),
+          )
+          .timeout(const Duration(seconds: 8));
+
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        await _store.saveLocalEntity(
+          'employee-expense',
+          payload['employeeId']?.toString() ?? '',
+          {...payload, 'syncState': SyncState.synced.name},
+          id: payload['id']?.toString(),
+          syncState: SyncState.synced,
+        );
+        await _foundation.updateOperationState(operation.operationId, SyncState.synced);
+        pushed += 1;
+      } else if (response.statusCode == 409) {
+        await _foundation.updateOperationState(operation.operationId, SyncState.conflict, lastError: response.body);
+      } else {
+        await _foundation.updateOperationState(operation.operationId, SyncState.failed, lastError: response.body);
+      }
+    }
+
+    return pushed;
   }
 
   Future<void> clear() async {

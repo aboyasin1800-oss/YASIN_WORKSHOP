@@ -242,6 +242,40 @@ public sealed class EmployeeOperationalFoundationTests
     }
 
     [Fact]
+    public async Task DailyProduction_UsesOfficialPieceRate500AndPreservesHistoricalValue()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        var employee = await CreateEmployeeAsync(dbContext, "EMP-5005", "Official Rate Worker");
+        var service = new EmployeeFinancialService(dbContext, new FixedClock(new DateTime(2026, 12, 10, 8, 0, 0, DateTimeKind.Utc)));
+
+        Assert.True((await service.SetMonthlyCompensationAsync(employee.Id, 2026, 12, "Piece", 500m, "SAR")).IsSuccess);
+
+        var first = await service.CreateProductionAsync(new CreateEmployeeProductionRequest
+        {
+            EmployeeId = employee.Id,
+            OperationDate = new DateTime(2026, 12, 7),
+            Quantity = 10,
+            ResolvedUnitRate = 1m,
+            CreatedBy = "admin",
+            Notes = "Flutter must not control the unit rate"
+        });
+
+        Assert.True(first.IsSuccess);
+        Assert.Equal(500m, first.Production!.ResolvedUnitRate);
+        Assert.Equal(5000m, first.Production.CalculatedAmount);
+
+        Assert.True((await service.SetMonthlyCompensationAsync(employee.Id, 2027, 1, "Piece", 600m, "SAR")).IsSuccess);
+
+        var reloaded = await dbContext.EmployeeProductionEntries.SingleAsync(x => x.Id == first.Production.Id);
+        Assert.Equal(500m, reloaded.ResolvedUnitRate);
+        Assert.Equal(5000m, reloaded.CalculatedAmount);
+    }
+
+    [Fact]
     public async Task Production_RequestWithSameIdempotencyKey_IsReplayedWithoutDuplicateRows()
     {
         var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()

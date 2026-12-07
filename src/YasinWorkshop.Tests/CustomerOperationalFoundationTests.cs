@@ -484,34 +484,31 @@ public sealed class CustomerOperationalFoundationTests
         var pieceTwo = batch.Batch.Pieces.Single(piece => piece.PageNumber == "002");
 
         var deliveryService = new CustomerPieceDeliveryService(dbContext);
-        var first = await deliveryService.DeliverAsync(new DeliverCustomerPieceRequest
+        var first = await deliveryService.DeliverManyAsync(new DeliverCustomerPiecesRequest
         {
             CustomerId = customer.Customer.Id,
-            PieceId = pieceOne.Id,
-            IdempotencyKey = "deliver-proof-001",
+            PieceIds = new List<Guid> { pieceOne.Id, pieceTwo.Id },
+            IdempotencyKey = "deliver-proof-bulk-001",
             DeliveredBy = "admin"
         });
-        var replay = await deliveryService.DeliverAsync(new DeliverCustomerPieceRequest
+        var replay = await deliveryService.DeliverManyAsync(new DeliverCustomerPiecesRequest
         {
             CustomerId = customer.Customer.Id,
-            PieceId = pieceOne.Id,
-            IdempotencyKey = "deliver-proof-001",
-            DeliveredBy = "admin"
-        });
-        var second = await deliveryService.DeliverAsync(new DeliverCustomerPieceRequest
-        {
-            CustomerId = customer.Customer.Id,
-            PieceId = pieceTwo.Id,
-            IdempotencyKey = "deliver-proof-002",
+            PieceIds = new List<Guid> { pieceOne.Id, pieceTwo.Id },
+            IdempotencyKey = "deliver-proof-bulk-001",
             DeliveredBy = "admin"
         });
 
         Assert.True(first.IsSuccess);
         Assert.True(replay.IsSuccess);
-        Assert.True(second.IsSuccess);
+        Assert.Equal("delivered", first.ResultCode);
+        Assert.Equal(2, first.DeliveredCount);
+        Assert.Equal(3, first.RemainingCount);
         Assert.Equal("idempotent-replay", replay.ResultCode);
-        Assert.NotNull(first.Piece!.DeliveredAt);
-        Assert.Equal("admin", first.Piece.DeliveredBy);
+        Assert.Equal(0, replay.DeliveredCount);
+        Assert.Equal(3, replay.RemainingCount);
+        Assert.NotNull(first.Pieces.First().DeliveredAt);
+        Assert.Equal("admin", first.Pieces.First().DeliveredBy);
 
         var pieces = await deliveryService.ListAsync(customer.Customer.Id);
         Assert.Equal(5, pieces.Count);
@@ -626,5 +623,101 @@ public sealed class CustomerOperationalFoundationTests
         Assert.Equal(2, statement.EntryCount);
         Assert.Contains(statement.Lines, line => line.PostingType == "CustomerPayment" && line.Amount == 20000m && line.Direction == "Credit");
         Assert.Equal(50000m, statement.PieceBatchTotal);
+    }
+
+    [Fact]
+    public async Task WorkshopRevenueSummary_MatchesPieceValueAndPaymentsWithMultipleRates()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        var customerService = new CustomerOperationalService(dbContext);
+
+        var customerOne = await customerService.CreateCustomerAsync(new CreateCustomerRequest
+        {
+            Name = "Revenue Customer 1",
+            RelationshipType = "Wholesale",
+            Status = "Active"
+        });
+        var customerTwo = await customerService.CreateCustomerAsync(new CreateCustomerRequest
+        {
+            Name = "Revenue Customer 2",
+            RelationshipType = "Wholesale",
+            Status = "Active"
+        });
+
+        await customerService.SetMonthlyPriceAsync(customerOne.Customer!.Id, 2026, 12, 5000m, "SAR");
+        await customerService.SetMonthlyPriceAsync(customerTwo.Customer!.Id, 2026, 12, 4000m, "SAR");
+
+        var batchService = new CustomerPieceBatchService(dbContext);
+        var firstBatch = await batchService.CreateAsync(new CreateCustomerPieceBatchRequest
+        {
+            CustomerId = customerOne.Customer.Id,
+            OperationDate = new DateTime(2026, 12, 6),
+            IdempotencyKey = "revenue-batch-10",
+            Pieces = Enumerable.Range(1, 10)
+                .Select(index => new CustomerPieceInput { PieceName = $"عميل1 قطعة{index}", PageNumber = index.ToString("D2") })
+                .ToList()
+        });
+        var secondBatch = await batchService.CreateAsync(new CreateCustomerPieceBatchRequest
+        {
+            CustomerId = customerTwo.Customer!.Id,
+            OperationDate = new DateTime(2026, 12, 6),
+            IdempotencyKey = "revenue-batch-5",
+            Pieces = Enumerable.Range(1, 5)
+                .Select(index => new CustomerPieceInput { PieceName = $"عميل2 قطعة{index}", PageNumber = index.ToString("D2") })
+                .ToList()
+        });
+
+        Assert.True(firstBatch.IsSuccess);
+        Assert.True(secondBatch.IsSuccess);
+
+        dbContext.FinancialPostings.AddRange(
+            new FinancialPosting
+            {
+                Id = Guid.NewGuid(),
+                PostingType = "CustomerPayment",
+                SourceType = "Customer",
+                SourceReference = customerOne.Customer.Id.ToString("D"),
+                OperationDate = new DateTime(2026, 12, 6),
+                Year = 2026,
+                Month = 12,
+                Amount = 20000m,
+                Direction = "Credit",
+                Status = "Posted",
+                CreatedAt = DateTime.UtcNow
+            },
+            new FinancialPosting
+            {
+                Id = Guid.NewGuid(),
+                PostingType = "CustomerPayment",
+                SourceType = "Customer",
+                SourceReference = customerTwo.Customer.Id.ToString("D"),
+                OperationDate = new DateTime(2026, 12, 6),
+                Year = 2026,
+                Month = 12,
+                Amount = 5000m,
+                Direction = "Credit",
+                Status = "Posted",
+                CreatedAt = DateTime.UtcNow
+            });
+        await dbContext.SaveChangesAsync();
+
+        var revenue = await new WorkshopRevenueService(dbContext).GetSummaryAsync();
+
+        Assert.Equal(15, revenue.TotalPieces);
+        Assert.Equal(70000m, revenue.TotalPieceValue);
+        Assert.Equal(25000m, revenue.TotalPaid);
+        Assert.Equal(45000m, revenue.TotalRemaining);
+
+        var december = Assert.Single(revenue.Monthly.Where(month => month.Year == 2026 && month.Month == 12));
+        Assert.True(december.HasMultipleRates);
+        Assert.Null(december.SingleRate);
+        Assert.Equal(15, december.TotalPieces);
+        Assert.Equal(70000m, december.PieceValue);
+        Assert.Equal(25000m, december.Paid);
+        Assert.Equal(45000m, december.Remaining);
     }
 }

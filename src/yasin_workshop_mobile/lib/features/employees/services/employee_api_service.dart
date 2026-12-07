@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import '../../../core/app_config.dart';
+import '../../../core/operational_api_error.dart';
 import '../models/employee.dart';
 
 abstract interface class EmployeeApiServiceContract {
@@ -124,13 +125,13 @@ class EmployeeApiService implements EmployeeApiServiceContract {
       if (decoded is Map<String, dynamic>) {
         final message = decoded['message'];
         if (message != null && message.toString().isNotEmpty) {
-          return message.toString();
+          return arabicContractMessage(message.toString());
         }
       }
     } catch (_) {
       // Ignore decode errors and return the status code fallback.
     }
 
-    return 'Request failed with status ${response.statusCode}';
+    return 'تعذر تنفيذ الطلب من الخادم.';
   }
 }

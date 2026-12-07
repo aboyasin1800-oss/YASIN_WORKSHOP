@@ -1,0 +1,10 @@
+node_modules/
+.wwebjs_auth/
+.wwebjs_cache/
+auth/
+web-cache/
+state.json
+gateway-token
+*.log
+*.tmp
+artifacts/

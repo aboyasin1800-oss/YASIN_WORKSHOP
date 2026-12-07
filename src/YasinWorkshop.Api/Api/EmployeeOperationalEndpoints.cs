@@ -84,11 +84,32 @@ public static class EmployeeOperationalEndpoints
                 return Results.Forbid();
             }
 
+            if (string.Equals(request.EmployeeType, "Piece", StringComparison.OrdinalIgnoreCase) &&
+                (!request.PieceUnitRate.HasValue || request.PieceUnitRate.Value <= 0m))
+            {
+                return Results.BadRequest(new { Message = "Piece unit rate is required and must be greater than zero." });
+            }
+
             var service = new EmployeeOperationalService(dbContext);
             var result = await service.CreateEmployeeAsync(request);
             if (!result.IsSuccess)
             {
                 return Results.BadRequest(new { result.Message });
+            }
+
+            if (string.Equals(request.EmployeeType, "Piece", StringComparison.OrdinalIgnoreCase) &&
+                request.PieceUnitRate.HasValue && request.PieceUnitRate.Value > 0m)
+            {
+                var now = DateTime.UtcNow;
+                var financialService = new EmployeeFinancialService(dbContext);
+                await financialService.SetMonthlyCompensationAsync(
+                    result.Employee!.Id,
+                    now.Year,
+                    now.Month,
+                    "Piece",
+                    request.PieceUnitRate.Value,
+                    "SAR",
+                    "Official Piece unit rate from employee creation.");
             }
 
             await userSecurityService.WriteAuditAsync(new WriteAuditRequest
@@ -142,6 +163,22 @@ public static class EmployeeOperationalEndpoints
             employee.UpdatedAt = DateTime.UtcNow;
 
             await dbContext.SaveChangesAsync(cancellationToken);
+
+            if (string.Equals(employee.EmployeeType, "Piece", StringComparison.OrdinalIgnoreCase) &&
+                request.PieceUnitRate.HasValue && request.PieceUnitRate.Value > 0m)
+            {
+                var now = DateTime.UtcNow;
+                var financialService = new EmployeeFinancialService(dbContext);
+                await financialService.SetMonthlyCompensationAsync(
+                    employee.Id,
+                    now.Year,
+                    now.Month,
+                    "Piece",
+                    request.PieceUnitRate.Value,
+                    "SAR",
+                    "Official Piece unit rate from employee create/update.");
+            }
+
             await userSecurityService.WriteAuditAsync(new WriteAuditRequest
             {
                 EntityName = "employees",
@@ -212,7 +249,44 @@ public static class EmployeeOperationalEndpoints
             return Results.Ok(result);
         });
 
-        app.MapPost("/api/employees/{employeeId:guid}/production", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid employeeId, CreateEmployeeProductionRequest request, CancellationToken cancellationToken) =>
+        app.MapGet("/api/employees/{employeeId:guid}/effective-piece-rate", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid employeeId, [FromQuery] int year, [FromQuery] int month, CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "employees.read", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            var employee = await dbContext.Employees.AsNoTracking().FirstOrDefaultAsync(x => x.Id == employeeId && !x.IsArchived, cancellationToken);
+            if (employee is null)
+            {
+                return Results.NotFound(new { Message = "Employee was not found." });
+            }
+            if (!string.Equals(employee.EmployeeType, "Piece", StringComparison.OrdinalIgnoreCase))
+            {
+                return Results.BadRequest(new { ResultCode = "not-piece-worker", Message = "Only Piece workers can create production entries." });
+            }
+
+            var service = new EmployeeFinancialService(dbContext);
+            var contract = await service.GetEffectiveCompensationAsync(employeeId, year, month);
+            if (contract is null || !string.Equals(contract.CompensationType, "Piece", StringComparison.OrdinalIgnoreCase) || contract.Amount <= 0m)
+            {
+                return Results.BadRequest(new { ResultCode = "piece-rate-missing", Message = "No valid Piece unit rate exists for the operation month." });
+            }
+
+            return Results.Ok(new
+            {
+                employeeId,
+                year,
+                month,
+                compensationType = contract.CompensationType,
+                unitRate = contract.Amount,
+                currency = contract.Currency,
+                contractId = contract.Id
+            });
+        });
+
+        app.MapPost("/api/employees/{employeeId:guid}/production", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, MessagingAutomationService messagingAutomation, Guid employeeId, CreateEmployeeProductionRequest request, CancellationToken cancellationToken) =>
         {
             var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "employees.write", cancellationToken);
             if (!auth.IsAuthorized)
@@ -226,14 +300,27 @@ public static class EmployeeOperationalEndpoints
                 EmployeeId = employeeId,
                 OperationDate = request.OperationDate,
                 Quantity = request.Quantity,
-                ResolvedUnitRate = request.ResolvedUnitRate,
                 CreatedBy = string.IsNullOrWhiteSpace(request.CreatedBy) ? auth.UserName : request.CreatedBy,
-                Notes = request.Notes
+                Notes = request.Notes,
+                IdempotencyKey = string.IsNullOrWhiteSpace(request.IdempotencyKey)
+                    ? httpContext.Request.Headers["Idempotency-Key"].FirstOrDefault()
+                    : request.IdempotencyKey
             });
 
             if (!result.IsSuccess)
             {
                 return Results.BadRequest(new { result.Message });
+            }
+
+            if (!string.Equals(result.Message, "replay", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    await messagingAutomation.QueueEmployeeProductionNotificationAsync(result.Production!, cancellationToken);
+                }
+                catch
+                {
+                }
             }
 
             return Results.Ok(new
@@ -258,7 +345,7 @@ public static class EmployeeOperationalEndpoints
             });
         });
 
-        app.MapPost("/api/employees/{employeeId:guid}/expenses", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid employeeId, CreateEmployeeExpenseRequest request, CancellationToken cancellationToken) =>
+        app.MapPost("/api/employees/{employeeId:guid}/expenses", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, MessagingAutomationService messagingAutomation, Guid employeeId, CreateEmployeeExpenseRequest request, CancellationToken cancellationToken) =>
         {
             var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "employees.write", cancellationToken);
             if (!auth.IsAuthorized)
@@ -273,12 +360,26 @@ public static class EmployeeOperationalEndpoints
                 OperationDate = request.OperationDate,
                 Amount = request.Amount,
                 CreatedBy = string.IsNullOrWhiteSpace(request.CreatedBy) ? auth.UserName : request.CreatedBy,
-                Notes = request.Notes
+                Notes = request.Notes,
+                IdempotencyKey = string.IsNullOrWhiteSpace(request.IdempotencyKey)
+                    ? httpContext.Request.Headers["Idempotency-Key"].FirstOrDefault()
+                    : request.IdempotencyKey
             });
 
             if (!result.IsSuccess)
             {
                 return Results.BadRequest(new { result.Message });
+            }
+
+            if (!string.Equals(result.Message, "replay", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    await messagingAutomation.QueueEmployeeExpenseNotificationAsync(result.Expense!, cancellationToken);
+                }
+                catch
+                {
+                }
             }
 
             return Results.Ok(new
@@ -484,6 +585,7 @@ public static class EmployeeOperationalEndpoints
         public decimal Amount { get; init; }
         public string? Currency { get; init; }
         public string? Notes { get; init; }
+        public decimal? PieceUnitRate { get; init; }
     }
 
     public sealed record UpdateEmployeeExpenseApiRequest
@@ -517,5 +619,6 @@ public static class EmployeeOperationalEndpoints
         public DateTime? StartDate { get; init; }
         public DateTime? EndDate { get; init; }
         public string? Notes { get; init; }
+        public decimal? PieceUnitRate { get; init; }
     }
 }

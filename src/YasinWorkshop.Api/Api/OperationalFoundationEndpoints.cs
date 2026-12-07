@@ -457,7 +457,7 @@ public static class OperationalFoundationEndpoints
             return Results.Ok(auditEntries);
         });
 
-        app.MapPost("/api/customer-sync/push", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, CustomerSyncRequest request, CancellationToken cancellationToken) =>
+        app.MapPost("/api/customer-sync/push", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, MessagingAutomationService messagingAutomation, CustomerSyncRequest request, CancellationToken cancellationToken) =>
         {
             var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "customers.write", cancellationToken);
             if (!auth.IsAuthorized)
@@ -480,6 +480,17 @@ public static class OperationalFoundationEndpoints
 
             if (result.PieceBatch is not null)
             {
+                if (result.ResultCode == "created")
+                {
+                    try
+                    {
+                        await messagingAutomation.QueueCustomerPieceBatchNotificationAsync(result.PieceBatch, cancellationToken);
+                    }
+                    catch
+                    {
+                    }
+                }
+
                 return Results.Ok(new
                 {
                     result.IsSuccess,

@@ -4,14 +4,17 @@ import '../../core/operational_api_error.dart';
 import '../../core/operational_ui.dart';
 import 'models/supplier.dart';
 import 'services/supplier_api_service.dart';
+import 'services/supplier_offline_service.dart';
 
 class SupplierModuleView extends StatefulWidget {
   const SupplierModuleView({
     super.key,
     required this.apiService,
+    this.offlineService,
   });
 
   final SupplierApiService apiService;
+  final SupplierOfflineService? offlineService;
 
   @override
   State<SupplierModuleView> createState() => SupplierModuleViewState();
@@ -19,6 +22,8 @@ class SupplierModuleView extends StatefulWidget {
 
 class SupplierModuleViewState extends State<SupplierModuleView> {
   final _searchController = TextEditingController();
+  late final SupplierOfflineService _offlineService =
+      widget.offlineService ?? SupplierOfflineService();
   bool _isLoading = true;
   String? _errorMessage;
   List<Supplier> _suppliers = const [];
@@ -42,6 +47,10 @@ class SupplierModuleViewState extends State<SupplierModuleView> {
     });
 
     try {
+      await _offlineService.pushPendingFinancialOperations(
+        baseUrl: widget.apiService.config.baseUrl,
+        userName: widget.apiService.userName,
+      );
       final suppliers = await widget.apiService.fetchSuppliers(search: search);
       if (!mounted) return;
       setState(() {
@@ -109,6 +118,7 @@ class SupplierModuleViewState extends State<SupplierModuleView> {
       builder: (_) => _SupplierInvoiceDialog(
         supplier: supplier,
         apiService: widget.apiService,
+        offlineService: _offlineService,
       ),
     );
     if (result == null) return;
@@ -121,6 +131,7 @@ class SupplierModuleViewState extends State<SupplierModuleView> {
       builder: (_) => _SupplierPaymentDialog(
         supplier: supplier,
         apiService: widget.apiService,
+        offlineService: _offlineService,
       ),
     );
     if (result == null) return;
@@ -475,10 +486,12 @@ class _SupplierInvoiceDialog extends StatefulWidget {
   const _SupplierInvoiceDialog({
     required this.supplier,
     required this.apiService,
+    required this.offlineService,
   });
 
   final Supplier supplier;
   final SupplierApiService apiService;
+  final SupplierOfflineService offlineService;
 
   @override
   State<_SupplierInvoiceDialog> createState() =>
@@ -611,6 +624,35 @@ class _SupplierInvoiceDialogState extends State<_SupplierInvoiceDialog> {
       if (!mounted) return;
       Navigator.of(context).pop(result);
     } catch (error) {
+      try {
+        await widget.offlineService.saveInvoiceOffline(
+          supplierId: widget.supplier.id,
+          invoiceNumber: _invoiceNumberController.text.trim(),
+          operationDate: _operationDate,
+          currency: 'SAR',
+          lines: _lines
+              .map((line) => {
+                    'Description': line.descriptionController.text.trim(),
+                    'Quantity': double.parse(line.quantityController.text.trim()),
+                    'UnitPrice': double.parse(line.unitPriceController.text.trim()),
+                  })
+              .toList(growable: false),
+          reference: _invoiceReferenceController.text.trim().isEmpty
+              ? null
+              : _invoiceReferenceController.text.trim(),
+          notes: _notesController.text.trim().isEmpty
+              ? null
+              : _notesController.text.trim(),
+          idempotencyKey: key,
+        );
+        if (!mounted) return;
+        Navigator.of(context).pop(<String, dynamic>{
+          'offline': true,
+          'idempotencyKey': key,
+        });
+        return;
+      } catch (_) {}
+
       if (!mounted) return;
       setState(() {
         _isSaving = false;
@@ -875,10 +917,12 @@ class _SupplierPaymentDialog extends StatefulWidget {
   const _SupplierPaymentDialog({
     required this.supplier,
     required this.apiService,
+    required this.offlineService,
   });
 
   final Supplier supplier;
   final SupplierApiService apiService;
+  final SupplierOfflineService offlineService;
 
   @override
   State<_SupplierPaymentDialog> createState() =>
@@ -927,6 +971,28 @@ class _SupplierPaymentDialogState extends State<_SupplierPaymentDialog> {
       if (!mounted) return;
       Navigator.of(context).pop(result);
     } catch (error) {
+      try {
+        await widget.offlineService.savePaymentOffline(
+          supplierId: widget.supplier.id,
+          operationDate: _operationDate,
+          amount: double.parse(_amountController.text.trim()),
+          currency: 'SAR',
+          reference: _referenceController.text.trim().isEmpty
+              ? null
+              : _referenceController.text.trim(),
+          notes: _notesController.text.trim().isEmpty
+              ? null
+              : _notesController.text.trim(),
+          idempotencyKey: key,
+        );
+        if (!mounted) return;
+        Navigator.of(context).pop(<String, dynamic>{
+          'offline': true,
+          'idempotencyKey': key,
+        });
+        return;
+      } catch (_) {}
+
       if (!mounted) return;
       setState(() {
         _isSaving = false;

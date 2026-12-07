@@ -9,6 +9,7 @@ import 'features/customers/models/customer.dart';
 import 'features/customers/customer_piece_batches_dialog.dart';
 import 'features/customers/customer_add_payment_screen.dart';
 import 'features/customers/customer_pieces_screen.dart';
+import 'features/revenue/revenue_summary_screen.dart';
 import 'features/customers/services/customer_api_service.dart';
 import 'features/customers/services/customer_monthly_price_offline_service.dart';
 import 'features/customers/services/customer_piece_batch_offline_service.dart';
@@ -17,9 +18,11 @@ import 'features/customers/services/customer_payment_offline_service.dart';
 import 'features/employees/models/employee.dart';
 import 'features/employees/services/employee_api_service.dart';
 import 'features/employees/services/employee_financial_api_service.dart';
+import 'features/employees/services/employee_financial_offline_service.dart';
 import 'features/employees/services/employee_offline_service.dart';
 import 'features/employees/employee_financial_dialogs.dart';
 import 'features/suppliers/services/supplier_api_service.dart';
+import 'features/suppliers/services/supplier_offline_service.dart';
 import 'features/suppliers/supplier_module.dart';
 import 'features/statements/statements_api_service.dart';
 import 'features/statements/statement_module.dart';
@@ -160,6 +163,8 @@ class _FoundationHomeScreenState extends State<FoundationHomeScreen> {
   late final SupplierApiService _supplierApiService = SupplierApiService(
     config: _authenticatedConfig,
   );
+  late final SupplierOfflineService _supplierOfflineService =
+      SupplierOfflineService();
   late final StatementsApiService _statementsApiService =
       StatementsApiService(config: _authenticatedConfig);
   late final MessagingApiService _messagingApiService =
@@ -181,7 +186,10 @@ class _FoundationHomeScreenState extends State<FoundationHomeScreen> {
         baseUrl: _authenticatedConfig.baseUrl,
         userName: _authenticatedConfig.defaultUserName,
       ),
-      SupplierModuleView(apiService: _supplierApiService),
+      SupplierModuleView(
+        apiService: _supplierApiService,
+        offlineService: _supplierOfflineService,
+      ),
       _MessagingAndStatementsView(
         customerApiService: _customerApiService,
         employeeApiService: _employeeApiService,
@@ -189,6 +197,7 @@ class _FoundationHomeScreenState extends State<FoundationHomeScreen> {
         statementsApiService: _statementsApiService,
         messagingApiService: _messagingApiService,
       ),
+      RevenueSummaryScreen(apiService: _customerApiService),
       SettingsModuleView(apiService: _settingsApiService),
     ];
 
@@ -205,6 +214,10 @@ class _FoundationHomeScreenState extends State<FoundationHomeScreen> {
       NavigationDestination(
         icon: Icon(Icons.message_rounded),
         label: 'الكشوف والرسائل',
+      ),
+      NavigationDestination(
+        icon: Icon(Icons.trending_up_rounded),
+        label: 'إيرادات المعمل',
       ),
       NavigationDestination(
         icon: Icon(Icons.settings_rounded),
@@ -726,6 +739,8 @@ class EmployeeModuleView extends StatefulWidget {
 class EmployeeModuleViewState extends State<EmployeeModuleView> {
   late final EmployeeOfflineService _offlineService =
       widget.offlineService ?? EmployeeOfflineService();
+  late final EmployeeFinancialOfflineService _financialOfflineService =
+      EmployeeFinancialOfflineService();
   bool _isLoading = true;
   String? _errorMessage;
   List<Employee> _employees = const [];
@@ -758,6 +773,14 @@ class EmployeeModuleViewState extends State<EmployeeModuleView> {
         userName: widget.userName,
       );
       await _offlineService.pullEmployees(
+        baseUrl: widget.baseUrl,
+        userName: widget.userName,
+      );
+      await _financialOfflineService.pushPendingProduction(
+        baseUrl: widget.baseUrl,
+        userName: widget.userName,
+      );
+      await _financialOfflineService.pushPendingExpenses(
         baseUrl: widget.baseUrl,
         userName: widget.userName,
       );
@@ -850,7 +873,7 @@ class EmployeeModuleViewState extends State<EmployeeModuleView> {
       } catch (_) {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('فشل حفظ الموظف: ${error.toString()}')),
+          const SnackBar(content: Text('تعذر حفظ الموظف حالياً.')),
         );
       }
     }
@@ -870,6 +893,7 @@ class EmployeeModuleViewState extends State<EmployeeModuleView> {
       builder: (_) => EmployeeProductionDialog(
         employee: employee,
         apiService: financialApiService,
+        offlineService: _financialOfflineService,
       ),
     );
     if (saved == true && mounted) {
@@ -893,6 +917,7 @@ class EmployeeModuleViewState extends State<EmployeeModuleView> {
       builder: (_) => EmployeeExpenseDialog(
         employee: employee,
         apiService: financialApiService,
+        offlineService: _financialOfflineService,
       ),
     );
     if (saved == true && mounted) {
@@ -1021,7 +1046,7 @@ class EmployeeModuleViewState extends State<EmployeeModuleView> {
         return;
       }
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('فشل تحديث الموظف: ${error.toString()}')),
+        const SnackBar(content: Text('تعذر تحديث بيانات الموظف.')),
       );
     }
   }
@@ -1231,6 +1256,7 @@ class _EmployeeEditorDialogState extends State<EmployeeEditorDialog> {
   final _employeeTypeFocus = FocusNode();
   final _statusFocus = FocusNode();
   final _notesFocus = FocusNode();
+  final _pieceUnitRateFocus = FocusNode();
   final _formKey = GlobalKey<FormState>();
   final _employeeCodeController = TextEditingController();
   final _nameController = TextEditingController();
@@ -1240,6 +1266,7 @@ class _EmployeeEditorDialogState extends State<EmployeeEditorDialog> {
   final _employeeTypeController = TextEditingController(text: 'Piece');
   final _statusController = TextEditingController(text: 'Active');
   final _notesController = TextEditingController();
+  final _pieceUnitRateController = TextEditingController();
   bool _isSaving = false;
   String? _errorMessage;
   DateTime? _startDate;
@@ -1254,6 +1281,7 @@ class _EmployeeEditorDialogState extends State<EmployeeEditorDialog> {
   late String _initialNotes;
   DateTime? _initialStartDate;
   DateTime? _initialEndDate;
+  late String _initialPieceUnitRate;
 
   @override
   void initState() {
@@ -1280,6 +1308,7 @@ class _EmployeeEditorDialogState extends State<EmployeeEditorDialog> {
     _initialEmployeeType = _employeeTypeController.text;
     _initialStatus = _statusController.text;
     _initialNotes = _notesController.text;
+    _initialPieceUnitRate = _pieceUnitRateController.text;
     _initialStartDate = _startDate;
     _initialEndDate = _endDate;
 
@@ -1310,6 +1339,7 @@ class _EmployeeEditorDialogState extends State<EmployeeEditorDialog> {
     if (_employeeTypeController.text != _initialEmployeeType) return true;
     if (_statusController.text != _initialStatus) return true;
     if (_notesController.text != _initialNotes) return true;
+    if (_pieceUnitRateController.text != _initialPieceUnitRate) return true;
     if (_startDate != _initialStartDate) return true;
     if (_endDate != _initialEndDate) return true;
     return false;
@@ -1431,20 +1461,49 @@ class _EmployeeEditorDialogState extends State<EmployeeEditorDialog> {
                 keyboardType: TextInputType.emailAddress,
               ),
               const SizedBox(height: 12),
-              TextFormField(
-                controller: _employeeTypeController,
-                focusNode: _employeeTypeFocus,
-                textInputAction: TextInputAction.next,
-                onFieldSubmitted: (_) => _statusFocus.requestFocus(),
+              DropdownButtonFormField<String>(
+                initialValue: _employeeTypeController.text,
                 decoration: const InputDecoration(labelText: 'نوع الموظف'),
+                items: const [
+                  DropdownMenuItem(value: 'Piece', child: Text('موظف بالقطعة')),
+                  DropdownMenuItem(value: 'Salary', child: Text('موظف راتب')),
+                ],
+                onChanged: (value) {
+                  if (value == null) return;
+                  _employeeTypeController.text = value;
+                  setState(() {});
+                },
               ),
               const SizedBox(height: 12),
-              TextFormField(
-                controller: _statusController,
-                focusNode: _statusFocus,
-                textInputAction: TextInputAction.next,
-                onFieldSubmitted: (_) => _notesFocus.requestFocus(),
+              if (_employeeTypeController.text.toLowerCase() == 'piece')
+                TextFormField(
+                  controller: _pieceUnitRateController,
+                  focusNode: _pieceUnitRateFocus,
+                  textInputAction: TextInputAction.next,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(labelText: 'سعر القطعة'),
+                  validator: (value) {
+                    final parsed = double.tryParse(value?.trim() ?? '');
+                    return parsed == null || parsed <= 0
+                        ? 'سعر القطعة مطلوب ويجب أن يكون موجبًا'
+                        : null;
+                  },
+                ),
+              if (_employeeTypeController.text.toLowerCase() == 'piece')
+                const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                initialValue: _statusController.text,
                 decoration: const InputDecoration(labelText: 'الحالة'),
+                items: const [
+                  DropdownMenuItem(value: 'Active', child: Text('نشط')),
+                  DropdownMenuItem(value: 'Stopped', child: Text('متوقف')),
+                  DropdownMenuItem(value: 'Archived', child: Text('مؤرشف')),
+                ],
+                onChanged: (value) {
+                  if (value == null) return;
+                  _statusController.text = value;
+                  setState(() {});
+                },
               ),
               const SizedBox(height: 12),
               Row(
@@ -1555,6 +1614,9 @@ class _EmployeeEditorDialogState extends State<EmployeeEditorDialog> {
       notes: _notesController.text.trim().isEmpty
           ? null
           : _notesController.text.trim(),
+      pieceUnitRate: _employeeTypeController.text.toLowerCase() == 'piece'
+          ? double.tryParse(_pieceUnitRateController.text.trim())
+          : null,
     );
 
     try {
@@ -1607,7 +1669,7 @@ class _EmployeeEditorDialogState extends State<EmployeeEditorDialog> {
         return;
       }
       setState(() {
-        _errorMessage = error.toString();
+        _errorMessage = 'تعذر حفظ بيانات الموظف. راجع البيانات وحاول مرة أخرى.';
         _isSaving = false;
       });
     }
@@ -1624,6 +1686,7 @@ class _EmployeeEditorDialogState extends State<EmployeeEditorDialog> {
       _employeeTypeController,
       _statusController,
       _notesController,
+      _pieceUnitRateController,
     ]) {
       controller.removeListener(_onFormChanged);
     }
@@ -1635,6 +1698,7 @@ class _EmployeeEditorDialogState extends State<EmployeeEditorDialog> {
     _employeeTypeFocus.dispose();
     _statusFocus.dispose();
     _notesFocus.dispose();
+    _pieceUnitRateFocus.dispose();
     _employeeCodeController.dispose();
     _nameController.dispose();
     _phoneController.dispose();
@@ -1643,6 +1707,7 @@ class _EmployeeEditorDialogState extends State<EmployeeEditorDialog> {
     _employeeTypeController.dispose();
     _statusController.dispose();
     _notesController.dispose();
+    _pieceUnitRateController.dispose();
     super.dispose();
   }
 }
@@ -1893,7 +1958,7 @@ class _CustomerMonthlyPriceDialogState
         if (!mounted) return;
         setState(() {
           _isSaving = false;
-          _errorMessage = error.toString().replaceFirst('Exception: ', '');
+          _errorMessage = 'تعذر تحميل كشف العميل.';
         });
       }
     }
@@ -2032,7 +2097,7 @@ class _CustomerStatementDialogState extends State<_CustomerStatementDialog> {
       if (!mounted) return;
       setState(() {
         _isLoading = false;
-        _errorMessage = error.toString().replaceFirst('Exception: ', '');
+        _errorMessage = 'تعذر تحميل كشف العميل.';
       });
     }
   }

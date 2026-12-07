@@ -26,19 +26,21 @@ class EmployeeFinancialApiService {
     required String employeeId,
     required DateTime operationDate,
     required double quantity,
-    required double resolvedUnitRate,
     String? notes,
+    String? idempotencyKey,
   }) async {
+    final key = idempotencyKey ??
+        'employee-production-$employeeId-${DateTime.now().microsecondsSinceEpoch}';
     final response = await client
         .post(
           Uri.parse('${config.baseUrl}/api/employees/$employeeId/production'),
-          headers: _headers,
+          headers: {..._headers, 'Idempotency-Key': key},
           body: jsonEncode({
             'EmployeeId': employeeId,
             'OperationDate': operationDate.toUtc().toIso8601String(),
             'Quantity': quantity,
-            'ResolvedUnitRate': resolvedUnitRate,
             'Notes': notes,
+            'IdempotencyKey': key,
           }),
         )
         .timeout(const Duration(seconds: 8));
@@ -46,21 +48,40 @@ class EmployeeFinancialApiService {
     return _decodedMap(response.body, 'استجابة تسجيل الإنتاج غير صالحة.');
   }
 
+  Future<Map<String, dynamic>> fetchEffectivePieceRate({
+    required String employeeId,
+    required int year,
+    required int month,
+  }) async {
+    final uri = Uri.parse(
+      '${config.baseUrl}/api/employees/$employeeId/effective-piece-rate',
+    ).replace(queryParameters: {'year': '$year', 'month': '$month'});
+    final response = await client
+        .get(uri, headers: _headers)
+        .timeout(const Duration(seconds: 8));
+    _ensureSuccess(response);
+    return _decodedMap(response.body, 'استجابة سعر إنتاج الموظف غير صالحة.');
+  }
+
   Future<Map<String, dynamic>> createExpense({
     required String employeeId,
     required DateTime operationDate,
     required double amount,
     String? notes,
+    String? idempotencyKey,
   }) async {
+    final key = idempotencyKey ??
+        'employee-expense-$employeeId-${DateTime.now().microsecondsSinceEpoch}';
     final response = await client
         .post(
           Uri.parse('${config.baseUrl}/api/employees/$employeeId/expenses'),
-          headers: _headers,
+          headers: {..._headers, 'Idempotency-Key': key},
           body: jsonEncode({
             'EmployeeId': employeeId,
             'OperationDate': operationDate.toUtc().toIso8601String(),
             'Amount': amount,
             'Notes': notes,
+            'IdempotencyKey': key,
           }),
         )
         .timeout(const Duration(seconds: 8));

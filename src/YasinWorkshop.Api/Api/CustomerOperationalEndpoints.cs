@@ -199,7 +199,7 @@ public static class CustomerOperationalEndpoints
             });
         });
 
-        app.MapPost("/api/customers/{id:guid}/piece-batches", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid id, CreateCustomerPieceBatchInput input, CancellationToken cancellationToken) =>
+        app.MapPost("/api/customers/{id:guid}/piece-batches", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, MessagingAutomationService messagingAutomation, Guid id, CreateCustomerPieceBatchInput input, CancellationToken cancellationToken) =>
         {
             var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "customers.write", cancellationToken);
             if (!auth.IsAuthorized)
@@ -251,6 +251,14 @@ public static class CustomerOperationalEndpoints
                     Reason = "Customer piece batch created.",
                     AfterJson = $"{{\"customerId\":\"{id}\",\"operationDate\":\"{result.Batch.OperationDate:yyyy-MM-dd}\",\"pieceCount\":{result.Batch.PieceCount},\"appliedUnitPrice\":{result.Batch.AppliedUnitPrice},\"totalAmount\":{result.Batch.TotalAmount}}}"
                 });
+
+                try
+                {
+                    await messagingAutomation.QueueCustomerPieceBatchNotificationAsync(result.Batch, cancellationToken);
+                }
+                catch
+                {
+                }
             }
 
             return Results.Ok(new
@@ -362,7 +370,7 @@ public static class CustomerOperationalEndpoints
             });
         });
 
-        app.MapPost("/api/customers/{id:guid}/payments", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid id, CreateCustomerPaymentInput input, CancellationToken cancellationToken) =>
+        app.MapPost("/api/customers/{id:guid}/payments", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, MessagingAutomationService messagingAutomation, Guid id, CreateCustomerPaymentInput input, CancellationToken cancellationToken) =>
         {
             var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "customers.write", cancellationToken);
             if (!auth.IsAuthorized)
@@ -408,6 +416,14 @@ public static class CustomerOperationalEndpoints
                     Reason = "Customer financial payment posted.",
                     AfterJson = $"{{\"customerId\":\"{id}\",\"operationDate\":\"{result.Payment.OperationDate:yyyy-MM-dd}\",\"amount\":{result.Payment.Amount.ToString(System.Globalization.CultureInfo.InvariantCulture)}}}"
                 });
+
+                try
+                {
+                    await messagingAutomation.QueueCustomerPaymentNotificationAsync(result.Payment, cancellationToken);
+                }
+                catch
+                {
+                }
             }
 
             return Results.Ok(new
@@ -462,6 +478,36 @@ public static class CustomerOperationalEndpoints
             }));
         });
 
+        app.MapGet("/api/revenue/piece-summary", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "customers.read", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            var service = new WorkshopRevenueService(dbContext);
+            var summary = await service.GetSummaryAsync(cancellationToken);
+            return Results.Ok(new
+            {
+                totalPieces = summary.TotalPieces,
+                totalPieceValue = summary.TotalPieceValue,
+                totalPaid = summary.TotalPaid,
+                totalRemaining = summary.TotalRemaining,
+                monthly = summary.Monthly.Select(month => new
+                {
+                    year = month.Year,
+                    month = month.Month,
+                    totalPieces = month.TotalPieces,
+                    pieceValue = month.PieceValue,
+                    paid = month.Paid,
+                    remaining = month.Remaining,
+                    hasMultipleRates = month.HasMultipleRates,
+                    singleRate = month.SingleRate
+                }).ToList()
+            });
+        });
+
         app.MapGet("/api/customers/{id:guid}/pieces", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid id, CancellationToken cancellationToken) =>
         {
             var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "customers.read", cancellationToken);
@@ -490,7 +536,86 @@ public static class CustomerOperationalEndpoints
             }));
         });
 
-        app.MapPost("/api/customers/{id:guid}/pieces/{pieceId:guid}/deliver", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid id, Guid pieceId, DeliverCustomerPieceInput input, CancellationToken cancellationToken) =>
+        app.MapPost("/api/customers/{id:guid}/pieces/deliver", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, MessagingAutomationService messagingAutomation, Guid id, DeliverCustomerPiecesInput input, CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "customers.write", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            var idempotencyKey = !string.IsNullOrWhiteSpace(input.IdempotencyKey)
+                ? input.IdempotencyKey
+                : httpContext.Request.Headers["Idempotency-Key"].FirstOrDefault();
+
+            var service = new CustomerPieceDeliveryService(dbContext);
+            var result = await service.DeliverManyAsync(new DeliverCustomerPiecesRequest
+            {
+                CustomerId = id,
+                PieceIds = input.PieceIds,
+                IdempotencyKey = idempotencyKey,
+                DeliveredBy = auth.UserName
+            }, cancellationToken);
+
+            if (!result.IsSuccess)
+            {
+                return result.ResultCode switch
+                {
+                    "customer-not-found" or "piece-not-found" => Results.NotFound(new { result.ResultCode, result.Message }),
+                    "conflict" => Results.Conflict(new { result.ResultCode, result.Message }),
+                    _ => Results.BadRequest(new { result.ResultCode, result.Message })
+                };
+            }
+
+            if (result.ResultCode == "delivered")
+            {
+                await userSecurityService.WriteAuditAsync(new WriteAuditRequest
+                {
+                    EntityName = "customer_piece_delivery",
+                    EntityId = idempotencyKey ?? id.ToString("D"),
+                    Action = "deliver",
+                    ActorUserName = auth.UserName,
+                    Reason = "Customer piece delivery operation confirmed.",
+                    AfterJson = $"{{\"customerId\":\"{id}\",\"deliveredCount\":{result.DeliveredCount},\"remainingCount\":{result.RemainingCount}}}"
+                });
+
+                try
+                {
+                    await messagingAutomation.QueueCustomerPieceDeliveryNotificationAsync(
+                        id,
+                        idempotencyKey!,
+                        result.DeliveredCount,
+                        cancellationToken);
+                }
+                catch
+                {
+                }
+            }
+
+            return Results.Ok(new
+            {
+                result.IsSuccess,
+                result.ResultCode,
+                result.Message,
+                result.DeliveredCount,
+                result.RemainingCount,
+                Pieces = result.Pieces.Select(piece => new
+                {
+                    piece.Id,
+                    piece.BatchId,
+                    piece.CustomerId,
+                    piece.OperationDate,
+                    piece.PieceName,
+                    piece.PageNumber,
+                    piece.IsDelivered,
+                    piece.DeliveredAt,
+                    piece.DeliveredBy,
+                    piece.CreatedAt
+                })
+            });
+        });
+
+        app.MapPost("/api/customers/{id:guid}/pieces/{pieceId:guid}/deliver", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, MessagingAutomationService messagingAutomation, Guid id, Guid pieceId, DeliverCustomerPieceInput input, CancellationToken cancellationToken) =>
         {
             var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "customers.write", cancellationToken);
             if (!auth.IsAuthorized)
@@ -531,6 +656,18 @@ public static class CustomerOperationalEndpoints
                     Reason = "Customer piece delivery confirmed.",
                     AfterJson = $"{{\"customerId\":\"{id}\",\"pieceId\":\"{pieceId}\",\"pieceName\":\"{result.Piece.PieceName.Replace("\\", "\\\\")}\",\"pageNumber\":\"{result.Piece.PageNumber.Replace("\\", "\\\\")}\",\"deliveredAt\":\"{result.Piece.DeliveredAt:O}\"}}"
                 });
+
+                try
+                {
+                    await messagingAutomation.QueueCustomerPieceDeliveryNotificationAsync(
+                        id,
+                        idempotencyKey!,
+                        result.DeliveredCount,
+                        cancellationToken);
+                }
+                catch
+                {
+                }
             }
 
             return Results.Ok(new
@@ -655,6 +792,12 @@ public static class CustomerOperationalEndpoints
 
     public sealed record DeliverCustomerPieceInput
     {
+        public string? IdempotencyKey { get; init; }
+    }
+
+    public sealed record DeliverCustomerPiecesInput
+    {
+        public List<Guid> PieceIds { get; init; } = new();
         public string? IdempotencyKey { get; init; }
     }
 

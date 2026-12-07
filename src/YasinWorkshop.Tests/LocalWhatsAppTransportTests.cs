@@ -1,0 +1,152 @@
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using Microsoft.Extensions.Configuration;
+using YasinWorkshop.Api.Security;
+
+namespace YasinWorkshop.Tests;
+
+[CollectionDefinition("Local WhatsApp", DisableParallelization = true)]
+public sealed class LocalWhatsAppCollection
+{
+}
+
+[Collection("Local WhatsApp")]
+public sealed class LocalWhatsAppTransportTests
+{
+    [Theory]
+    [InlineData(HttpStatusCode.OK, "{\"outcome\":\"Sent\",\"providerMessageId\":\"wamid.test\"}", true, false, false, "wamid.test")]
+    [InlineData(HttpStatusCode.ServiceUnavailable, "{\"code\":\"NOT_CONNECTED\",\"outcome\":\"Failed\",\"retryable\":true}", false, true, false, null)]
+    [InlineData(HttpStatusCode.Conflict, "{\"code\":\"BUSY\",\"outcome\":\"Failed\",\"retryable\":true}", false, true, false, null)]
+    [InlineData(HttpStatusCode.BadGateway, "{\"code\":\"SEND_UNCONFIRMED\",\"outcome\":\"Failed\",\"retryable\":false}", false, false, true, null)]
+    [InlineData(HttpStatusCode.OK, "{\"outcome\":\"Sent\"}", false, false, true, null)]
+    public async Task MapsGatewayOutcomesSafely(
+        HttpStatusCode statusCode,
+        string json,
+        bool isSuccess,
+        bool isRetryable,
+        bool isUnconfirmed,
+        string? providerReference)
+    {
+        using var fixture = new GatewayFixture(statusCode, json);
+        var transport = new LocalWhatsAppTransport(fixture.Client);
+        var result = await transport.SendAsync(new MessageTransportRequest
+        {
+            TemplateCode = "customer_daily_summary",
+            RecipientType = "Customer",
+            RecipientReference = Guid.Parse("11111111-1111-1111-1111-111111111111").ToString("D"),
+            Destination = "967777123456",
+            RenderedContent = "fixture only",
+            CorrelationId = "customer-daily-fixture"
+        });
+
+        Assert.Equal(isSuccess, result.IsSuccess);
+        Assert.Equal(isRetryable, result.IsRetryable);
+        Assert.Equal(isUnconfirmed, result.IsUnconfirmed);
+        Assert.Equal(providerReference, result.ProviderReference);
+    }
+
+    [Fact]
+    public async Task TransportExceptionIsUnconfirmedRatherThanRetryable()
+    {
+        using var fixture = new GatewayFixture(HttpStatusCode.InternalServerError, "", throwRequestException: true);
+        var transport = new LocalWhatsAppTransport(fixture.Client);
+
+        var result = await transport.SendAsync(new MessageTransportRequest
+        {
+            Destination = "967777123456",
+            RenderedContent = "fixture only",
+            CorrelationId = "transport-exception-fixture"
+        });
+
+        Assert.False(result.IsSuccess);
+        Assert.True(result.IsUnconfirmed);
+        Assert.False(result.IsRetryable);
+    }
+
+    private sealed class GatewayFixture : IDisposable
+    {
+        private readonly string _previousLocalAppData;
+        private readonly string _previousLinuxToken;
+        private readonly string _directory;
+
+        public LocalWhatsAppGatewayClient Client { get; }
+
+        public GatewayFixture(HttpStatusCode statusCode, string json, bool throwRequestException = false)
+        {
+            _previousLocalAppData = Environment.GetEnvironmentVariable("LOCALAPPDATA") ?? string.Empty;
+            _previousLinuxToken = Environment.GetEnvironmentVariable("YASIN_WORKSHOP_LOCAL_WHATSAPP_GATEWAY_TOKEN") ?? string.Empty;
+            _directory = Path.Combine(Path.GetTempPath(), "yasin-workshop-gateway-test-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Path.Combine(_directory, "YASIN_WORKSHOP", "LocalWhatsAppGateway"));
+            File.WriteAllText(
+                Path.Combine(_directory, "YASIN_WORKSHOP", "LocalWhatsAppGateway", "gateway-token"),
+                new string('a', 64));
+            Environment.SetEnvironmentVariable("LOCALAPPDATA", _directory);
+
+            var configuration = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["Messaging:LocalWhatsApp:BaseUrl"] = "http://127.0.0.1:5201",
+                    ["Messaging:LocalWhatsApp:TimeoutSeconds"] = "30"
+                })
+                .Build();
+
+            var handler = new StubHandler(statusCode, json, throwRequestException);
+            var httpClient = new HttpClient(handler);
+            var factory = new StubHttpClientFactory(httpClient);
+            Client = new LocalWhatsAppGatewayClient(factory, configuration);
+        }
+
+        public void Dispose()
+        {
+            Environment.SetEnvironmentVariable("LOCALAPPDATA", string.IsNullOrEmpty(_previousLocalAppData) ? null : _previousLocalAppData);
+            Environment.SetEnvironmentVariable("YASIN_WORKSHOP_LOCAL_WHATSAPP_GATEWAY_TOKEN", string.IsNullOrEmpty(_previousLinuxToken) ? null : _previousLinuxToken);
+            if (Directory.Exists(_directory))
+            {
+                Directory.Delete(_directory, true);
+            }
+        }
+
+        private sealed class StubHandler : HttpMessageHandler
+        {
+            private readonly HttpStatusCode _statusCode;
+            private readonly string _json;
+            private readonly bool _throwRequestException;
+
+            public StubHandler(HttpStatusCode statusCode, string json, bool throwRequestException)
+            {
+                _statusCode = statusCode;
+                _json = json;
+                _throwRequestException = throwRequestException;
+            }
+
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                if (_throwRequestException)
+                {
+                    throw new HttpRequestException("fixture transport exception");
+                }
+
+                return Task.FromResult(new HttpResponseMessage(_statusCode)
+                {
+                    Content = new StringContent(_json, Encoding.UTF8, "application/json")
+                });
+            }
+        }
+
+        private sealed class StubHttpClientFactory : IHttpClientFactory
+        {
+            private readonly HttpClient _client;
+
+            public StubHttpClientFactory(HttpClient client)
+            {
+                _client = client;
+            }
+
+            public HttpClient CreateClient(string name)
+            {
+                return _client;
+            }
+        }
+    }
+}

@@ -41,7 +41,22 @@ builder.Services.AddScoped<EmployeeFinancialService>();
 builder.Services.AddScoped<SupplierFinancialService>();
 builder.Services.AddScoped<MessageOperationalService>();
 builder.Services.AddScoped<StatementOperationalService>();
-builder.Services.AddSingleton<IMessageTransport, NoExternalWhatsAppTransport>();
+builder.Services.AddScoped<StatementPdfService>();
+builder.Services.AddScoped<MessagingAutomationService>();
+builder.Services.AddHostedService<MessagingBackgroundScheduler>();
+builder.Services.AddHttpClient("YasinWorkshop.LocalWhatsApp");
+builder.Services.AddSingleton<LocalWhatsAppGatewayProcessHost>();
+builder.Services.AddSingleton<IHostedService>(serviceProvider =>
+    serviceProvider.GetRequiredService<LocalWhatsAppGatewayProcessHost>());
+builder.Services.AddSingleton<LocalWhatsAppGatewayClient>();
+if (builder.Configuration.GetValue<bool>("Messaging:LocalWhatsApp:Enabled"))
+{
+    builder.Services.AddSingleton<IMessageTransport, LocalWhatsAppTransport>();
+}
+else
+{
+    builder.Services.AddSingleton<IMessageTransport, NoExternalWhatsAppTransport>();
+}
 
 var app = builder.Build();
 
@@ -49,6 +64,9 @@ using (var scope = app.Services.CreateScope())
 {
     var dbContext = scope.ServiceProvider.GetRequiredService<YasinWorkshopDbContext>();
     await dbContext.Database.MigrateAsync();
+
+    var automation = scope.ServiceProvider.GetRequiredService<MessagingAutomationService>();
+    await automation.EnsureRequiredTemplatesAsync();
 }
 
 app.UseHttpsRedirection();

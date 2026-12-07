@@ -24,6 +24,16 @@ int customerPiecesDeliveredCount(List<Map<String, dynamic>> pieces) {
   return pieces.where(customerPieceIsDelivered).length;
 }
 
+String customerPieceDeliveryOperationKey(String customerId, Iterable<String> pieceIds) {
+  final sortedIds = pieceIds.toList(growable: false)..sort();
+  var hash = 0x811c9dc5;
+  for (final codeUnit in '$customerId:${sortedIds.join(',')}'.codeUnits) {
+    hash ^= codeUnit;
+    hash = (hash * 0x01000193) & 0xffffffff;
+  }
+  return 'customer-piece-delivery-$customerId-${hash.toRadixString(16)}';
+}
+
 class CustomerPiecesScreen extends StatefulWidget {
   const CustomerPiecesScreen({
     super.key,
@@ -46,6 +56,7 @@ class _CustomerPiecesScreenState extends State<CustomerPiecesScreen> {
   bool _isLoading = true;
   bool _isSyncing = false;
   String? _errorMessage;
+  final Set<String> _selectedPieceIds = <String>{};
 
   @override
   void initState() {
@@ -123,21 +134,32 @@ class _CustomerPiecesScreenState extends State<CustomerPiecesScreen> {
     return customerPiecesDeliveredCount(_pieces);
   }
 
-  Future<void> _confirmDelivery(Map<String, dynamic> piece) async {
+  void _togglePieceSelection(Map<String, dynamic> piece) {
     final isDelivered = piece['IsDelivered'] == true || piece['isDelivered'] == true;
     if (isDelivered) return;
 
     final pieceId = (piece['Id'] ?? piece['id'] ?? '').toString();
-    final pieceName = (piece['PieceName'] ?? piece['pieceName'] ?? '').toString();
-    final pageNumber = (piece['PageNumber'] ?? piece['pageNumber'] ?? '').toString();
     if (pieceId.isEmpty) return;
 
+    setState(() {
+      if (_selectedPieceIds.contains(pieceId)) {
+        _selectedPieceIds.remove(pieceId);
+      } else {
+        _selectedPieceIds.add(pieceId);
+      }
+    });
+  }
+
+  Future<void> _confirmSelectedDelivery() async {
+    if (_selectedPieceIds.isEmpty) return;
+
+    final selectedCount = _selectedPieceIds.length;
     final confirm = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (_) => AlertDialog(
         title: const Text('تأكيد التسليم'),
-        content: Text('هل تريد تأكيد تسليم هذه القطعة للعميل؟\n$pieceName - صفحة $pageNumber'),
+        content: Text('هل تريد تأكيد تسليم $selectedCount قطع للعميل؟'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
@@ -152,45 +174,28 @@ class _CustomerPiecesScreenState extends State<CustomerPiecesScreen> {
     );
     if (confirm != true) return;
 
+    final sortedIds = _selectedPieceIds.toList(growable: false)..sort();
+    final idempotencyKey = customerPieceDeliveryOperationKey(
+      widget.customer.id,
+      sortedIds,
+    );
     final now = DateTime.now().toUtc();
-    final idempotencyKey = 'customer-piece-delivery-${widget.customer.id}-$pieceId';
 
     try {
-      await widget.apiService.deliverPiece(
+      await widget.apiService.deliverPieces(
         customerId: widget.customer.id,
-        pieceId: pieceId,
+        pieceIds: sortedIds,
         idempotencyKey: idempotencyKey,
       );
-      await widget.offlineService.markPieceDeliveredSynced(
-        pieceId: pieceId,
+      await widget.offlineService.markPiecesDeliveredSynced(
+        pieceIds: sortedIds,
         idempotencyKey: idempotencyKey,
         deliveredAt: now,
         deliveredBy: widget.apiService.userName,
       );
       if (!mounted) return;
       setState(() {
-        final index = _pieces.indexWhere((item) =>
-            (item['Id'] ?? item['id'] ?? '').toString() == pieceId);
-        if (index >= 0) {
-          _pieces[index] = {
-            ..._pieces[index],
-            'IsDelivered': true,
-            'isDelivered': true,
-            'DeliveredAt': now.toIso8601String(),
-            'DeliveredBy': widget.apiService.userName,
-            'DeliverySyncState': 'synced',
-          };
-        }
-      });
-    } catch (_) {
-      try {
-        final localPiece = await widget.offlineService.markPieceDeliveredOffline(
-          pieceId: pieceId,
-          customerId: widget.customer.id,
-          deliveredBy: widget.apiService.userName,
-        );
-        if (!mounted) return;
-        setState(() {
+        for (final pieceId in sortedIds) {
           final index = _pieces.indexWhere((item) =>
               (item['Id'] ?? item['id'] ?? '').toString() == pieceId);
           if (index >= 0) {
@@ -198,11 +203,41 @@ class _CustomerPiecesScreenState extends State<CustomerPiecesScreen> {
               ..._pieces[index],
               'IsDelivered': true,
               'isDelivered': true,
-              'DeliveredAt': localPiece.deliveredAt?.toIso8601String(),
-              'DeliveredBy': localPiece.deliveredBy,
-              'DeliverySyncState': 'pending',
+              'DeliveredAt': now.toIso8601String(),
+              'DeliveredBy': widget.apiService.userName,
+              'DeliverySyncState': 'synced',
             };
           }
+        }
+        _selectedPieceIds.clear();
+        _errorMessage = null;
+      });
+    } catch (_) {
+      try {
+        await widget.offlineService.markPiecesDeliveredOffline(
+          pieceIds: sortedIds,
+          customerId: widget.customer.id,
+          idempotencyKey: idempotencyKey,
+          deliveredBy: widget.apiService.userName,
+        );
+        if (!mounted) return;
+        setState(() {
+          for (final pieceId in sortedIds) {
+            final index = _pieces.indexWhere((item) =>
+                (item['Id'] ?? item['id'] ?? '').toString() == pieceId);
+            if (index >= 0) {
+              _pieces[index] = {
+                ..._pieces[index],
+                'IsDelivered': true,
+                'isDelivered': true,
+                'DeliveredAt': now.toIso8601String(),
+                'DeliveredBy': widget.apiService.userName,
+                'DeliverySyncState': 'pending',
+              };
+            }
+          }
+          _selectedPieceIds.clear();
+          _errorMessage = 'تم حفظ التسليم محليًا وبانتظار الاعتماد والمزامنة.';
         });
       } catch (error) {
         if (!mounted) return;
@@ -300,6 +335,15 @@ class _CustomerPiecesScreenState extends State<CustomerPiecesScreen> {
                   padding: const EdgeInsets.only(bottom: 8),
                   child: Text(_errorMessage!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
                 ),
+              if (_selectedPieceIds.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: FilledButton.icon(
+                    onPressed: _confirmSelectedDelivery,
+                    icon: const Icon(Icons.local_shipping_rounded),
+                    label: Text('تسليم ${_selectedPieceIds.length} قطع'),
+                  ),
+                ),
               Expanded(
                 child: _isLoading
                     ? const Center(child: CircularProgressIndicator())
@@ -324,8 +368,8 @@ class _CustomerPiecesScreenState extends State<CustomerPiecesScreen> {
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
                                       Checkbox(
-                                        value: isDelivered,
-                                        onChanged: isDelivered ? null : (_) => _confirmDelivery(piece),
+                                        value: isDelivered || _selectedPieceIds.contains((piece['Id'] ?? piece['id'] ?? '').toString()),
+                                        onChanged: isDelivered ? null : (_) => _togglePieceSelection(piece),
                                       ),
                                       Expanded(
                                         child: Padding(
@@ -341,7 +385,11 @@ class _CustomerPiecesScreenState extends State<CustomerPiecesScreen> {
                                                 children: [
                                                   Text('رقم الصفحة: $page'),
                                                   Text('تاريخ التسجيل: ${_dateLabel(operationDate)}'),
-                                                  Text(isDelivered ? 'تم تسليمها' : 'لم تُسلّم'),
+                                                  Text(isDelivered
+                                                      ? 'تم تسليمها'
+                                                      : _selectedPieceIds.contains((piece['Id'] ?? piece['id'] ?? '').toString())
+                                                          ? 'محدد للتسليم'
+                                                          : 'لم تُسلّم'),
                                                   if (isDelivered)
                                                     Text('تاريخ التسليم: ${_dateLabel(deliveredAt)}'),
                                                   if (sync == 'pending' || sync == 'syncing')

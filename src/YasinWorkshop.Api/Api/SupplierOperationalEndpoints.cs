@@ -167,7 +167,7 @@ public static class SupplierOperationalEndpoints
             });
         });
 
-        app.MapPost("/api/suppliers/{supplierId:guid}/invoices", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid supplierId, CreateSupplierInvoiceApiRequest apiRequest, CancellationToken cancellationToken) =>
+        app.MapPost("/api/suppliers/{supplierId:guid}/invoices", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, MessagingAutomationService messagingAutomation, Guid supplierId, CreateSupplierInvoiceApiRequest apiRequest, CancellationToken cancellationToken) =>
         {
             var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "supplier_invoices.create", cancellationToken);
             if (!auth.IsAuthorized)
@@ -214,6 +214,17 @@ public static class SupplierOperationalEndpoints
                     Reason = "Supplier purchase invoice created.",
                     AfterJson = $"{{\"invoiceNumber\":\"{result.Invoice.InvoiceNumber}\",\"supplierId\":\"{result.Invoice.SupplierId}\",\"totalAmount\":{result.Invoice.TotalAmount.ToString(System.Globalization.CultureInfo.InvariantCulture)},\"operationDate\":\"{result.Invoice.OperationDate:yyyy-MM-dd}\"}}"
                 });
+            }
+
+            if (!string.Equals(result.Message, "replay", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    await messagingAutomation.QueueSupplierInvoiceNotificationAsync(result.Invoice!, cancellationToken);
+                }
+                catch
+                {
+                }
             }
 
             return Results.Ok(new
@@ -359,7 +370,7 @@ public static class SupplierOperationalEndpoints
             });
         });
 
-        app.MapPost("/api/suppliers/{supplierId:guid}/payments", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid supplierId, CreateSupplierPaymentApiRequest apiRequest, CancellationToken cancellationToken) =>
+        app.MapPost("/api/suppliers/{supplierId:guid}/payments", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, MessagingAutomationService messagingAutomation, Guid supplierId, CreateSupplierPaymentApiRequest apiRequest, CancellationToken cancellationToken) =>
         {
             var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "supplier_payments.create", cancellationToken);
             if (!auth.IsAuthorized)
@@ -400,6 +411,17 @@ public static class SupplierOperationalEndpoints
                     Reason = "Supplier payment created.",
                     AfterJson = $"{{\"supplierId\":\"{result.Payment.SupplierId}\",\"amount\":{result.Payment.Amount.ToString(System.Globalization.CultureInfo.InvariantCulture)},\"operationDate\":\"{result.Payment.OperationDate:yyyy-MM-dd}\"}}"
                 });
+            }
+
+            if (!string.Equals(result.Message, "replay", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    await messagingAutomation.QueueSupplierPaymentNotificationAsync(result.Payment!, cancellationToken);
+                }
+                catch
+                {
+                }
             }
 
             var allocations = await dbContext.SupplierPaymentAllocations

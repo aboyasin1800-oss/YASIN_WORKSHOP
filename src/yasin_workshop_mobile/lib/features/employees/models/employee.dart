@@ -83,6 +83,7 @@ class EmployeeDraft {
     this.startDate,
     this.endDate,
     this.notes,
+    this.pieceUnitRate,
   });
 
   final String employeeCode;
@@ -96,6 +97,7 @@ class EmployeeDraft {
   final DateTime? startDate;
   final DateTime? endDate;
   final String? notes;
+  final double? pieceUnitRate;
 
   Map<String, dynamic> toJson() {
     return {
@@ -110,6 +112,7 @@ class EmployeeDraft {
       'StartDate': startDate?.toUtc().toIso8601String(),
       'EndDate': endDate?.toUtc().toIso8601String(),
       'Notes': notes,
+      'PieceUnitRate': pieceUnitRate,
     };
   }
 }

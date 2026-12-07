@@ -279,6 +279,166 @@ public static class MessagingOperationalEndpoints
             return Results.Ok(result.Template);
         });
 
+        app.MapGet("/api/messages/whatsapp/gateway/status", async (
+            HttpContext httpContext,
+            YasinWorkshopDbContext dbContext,
+            UserSecurityService userSecurityService,
+            LocalWhatsAppGatewayClient gatewayClient,
+            CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "messages.retry", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            httpContext.Response.Headers.CacheControl = "no-store";
+            httpContext.Response.Headers.Pragma = "no-cache";
+            var health = await gatewayClient.HealthAsync(cancellationToken);
+            var status = await gatewayClient.StatusAsync(cancellationToken);
+
+            return Results.Ok(new
+            {
+                gatewayHealthy = health,
+                status.State,
+                status.Linked,
+                status.ReadyToSend,
+                status.GatewayAvailable,
+                status.OwnerActionRequired,
+                currentNumberMasked = MaskWhatsAppNumber(status.CurrentNumber),
+                status.Warning
+            });
+        });
+
+        app.MapGet("/api/messages/whatsapp/session/link-material", async (
+            HttpContext httpContext,
+            YasinWorkshopDbContext dbContext,
+            UserSecurityService userSecurityService,
+            LocalWhatsAppGatewayClient gatewayClient,
+            CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "messages.retry", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            httpContext.Response.Headers.CacheControl = "no-store";
+            httpContext.Response.Headers.Pragma = "no-cache";
+            try
+            {
+                var material = await gatewayClient.LinkMaterialAsync(cancellationToken);
+                return Results.Ok(new
+                {
+                    material.Kind,
+                    qr = material.Kind == "qr" ? material.Value : null,
+                    expiresAt = material.ExpiresAt
+                });
+            }
+            catch
+            {
+                return Results.BadRequest(new { Message = "لا تتوفر مادة ربط واتساب حاليًا." });
+            }
+        });
+
+        app.MapPost("/api/messages/whatsapp/session/{action}", async (
+            HttpContext httpContext,
+            YasinWorkshopDbContext dbContext,
+            UserSecurityService userSecurityService,
+            LocalWhatsAppGatewayClient gatewayClient,
+            string action,
+            CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "messages.retry", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            httpContext.Response.Headers.CacheControl = "no-store";
+            httpContext.Response.Headers.Pragma = "no-cache";
+            if (action is not ("link" or "disconnect" or "reconnect" or "logout" or "replace"))
+            {
+                return Results.NotFound();
+            }
+
+            try
+            {
+                var status = await gatewayClient.SessionActionAsync(action, cancellationToken);
+                await userSecurityService.WriteAuditAsync(new WriteAuditRequest
+                {
+                    EntityName = "LocalWhatsAppGateway",
+                    EntityId = "YASIN_WORKSHOP",
+                    Action = "Session" + char.ToUpperInvariant(action[0]) + action[1..],
+                    ActorUserName = auth.UserName,
+                    Reason = "Owner or administrator requested local WhatsApp session action.",
+                    AfterJson = $"{{\"state\":\"{status.State}\",\"linked\":{status.Linked.ToString().ToLowerInvariant()}}}"
+                });
+
+                return Results.Ok(new
+                {
+                    status.State,
+                    status.Linked,
+                    status.ReadyToSend,
+                    status.GatewayAvailable,
+                    status.OwnerActionRequired,
+                    currentNumberMasked = MaskWhatsAppNumber(status.CurrentNumber),
+                    status.Warning
+                });
+            }
+            catch
+            {
+                return Results.BadRequest(new { Message = "تعذر تنفيذ إجراء قناة واتساب المحلية حاليًا." });
+            }
+        });
+
+        app.MapPost("/api/messages/suppliers/{supplierId:guid}/statement/queue", async (
+            HttpContext httpContext,
+            YasinWorkshopDbContext dbContext,
+            UserSecurityService userSecurityService,
+            MessagingAutomationService automation,
+            Guid supplierId,
+            StatementMessageQueueRequest request,
+            CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "messages.queue", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            var result = await automation.QueueManualSupplierStatementAsync(supplierId, request.From, request.To, cancellationToken);
+            if (result is null)
+            {
+                return Results.BadRequest(new { Message = "تعذر إنشاء كشف المورد؛ القالب معطل، رقم واتساب غير موجود، أو المصدر غير متاح رسميًا." });
+            }
+
+            if (!result.IsSuccess)
+            {
+                return Results.BadRequest(new { result.Message });
+            }
+
+            await userSecurityService.WriteAuditAsync(new WriteAuditRequest
+            {
+                EntityName = "SupplierStatementMessage",
+                EntityId = result.OutboxEntry!.Id.ToString("D"),
+                Action = "ManualStatementQueued",
+                ActorUserName = auth.UserName,
+                CorrelationId = request.CorrelationId,
+                AfterJson = $"{{\"supplierId\":\"{supplierId:D}\",\"templateCode\":\"supplier_monthly_statement\",\"status\":\"Queued\"}}"
+            });
+
+            return Results.Ok(new
+            {
+                result.OutboxEntry!.Id,
+                result.OutboxEntry.MessageKey,
+                result.OutboxEntry.TemplateCode,
+                result.OutboxEntry.Status,
+                result.IsReplay,
+                result.Message
+            });
+        });
+
         app.MapPost("/api/messages/statements/{sourceType}/{sourceReference}/queue", async (
             HttpContext httpContext,
             YasinWorkshopDbContext dbContext,
@@ -472,6 +632,17 @@ public static class MessagingOperationalEndpoints
         });
 
         return app;
+    }
+
+    private static string? MaskWhatsAppNumber(string? number)
+    {
+        if (string.IsNullOrWhiteSpace(number))
+        {
+            return null;
+        }
+
+        var trimmed = number.Trim();
+        return trimmed.Length <= 4 ? "***" : $"***{trimmed[^4..]}";
     }
 
     private static async Task<(bool IsAuthorized, string UserName)> AuthorizeAsync(

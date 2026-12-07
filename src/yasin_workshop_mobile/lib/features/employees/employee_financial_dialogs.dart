@@ -4,16 +4,19 @@ import '../../core/operational_api_error.dart';
 import '../../core/operational_ui.dart';
 import 'models/employee.dart';
 import 'services/employee_financial_api_service.dart';
+import 'services/employee_financial_offline_service.dart';
 
 class EmployeeProductionDialog extends StatefulWidget {
   const EmployeeProductionDialog({
     super.key,
     required this.employee,
     required this.apiService,
+    this.offlineService,
   });
 
   final Employee employee;
   final EmployeeFinancialApiService apiService;
+  final EmployeeFinancialOfflineService? offlineService;
 
   @override
   State<EmployeeProductionDialog> createState() =>
@@ -23,40 +26,116 @@ class EmployeeProductionDialog extends StatefulWidget {
 class _EmployeeProductionDialogState extends State<EmployeeProductionDialog> {
   final _formKey = GlobalKey<FormState>();
   final _quantityController = TextEditingController();
-  final _unitRateController = TextEditingController();
   final _notesController = TextEditingController();
   DateTime _operationDate = DateTime.now();
   bool _isSaving = false;
+  bool _isLoadingRate = true;
+  double? _effectiveUnitRate;
   String? _errorMessage;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadEffectiveUnitRate();
+  }
+
+  Future<void> _loadEffectiveUnitRate() async {
+    setState(() {
+      _isLoadingRate = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final response = await widget.apiService.fetchEffectivePieceRate(
+        employeeId: widget.employee.id,
+        year: _operationDate.year,
+        month: _operationDate.month,
+      );
+      final rate = (response['unitRate'] as num?)?.toDouble() ??
+          (response['UnitRate'] as num?)?.toDouble();
+      if (!mounted) return;
+      setState(() {
+        _effectiveUnitRate = rate;
+        _isLoadingRate = false;
+      });
+      if (rate != null) {
+        await widget.offlineService?.cacheEffectivePieceRate(
+          employeeId: widget.employee.id,
+          year: _operationDate.year,
+          month: _operationDate.month,
+          unitRate: rate,
+        );
+      }
+    } catch (_) {
+      if (!mounted) return;
+      final cachedRate = await widget.offlineService?.getEffectivePieceRate(
+        employeeId: widget.employee.id,
+        year: _operationDate.year,
+        month: _operationDate.month,
+      );
+      if (!mounted) return;
+      setState(() {
+        _effectiveUnitRate = cachedRate;
+        _isLoadingRate = false;
+        _errorMessage = cachedRate == null
+            ? 'تعذر تحميل سعر القطعة الرسمي لهذه الفترة.'
+            : 'يعرض سعر القطعة الرسمي الأخير المحفوظ محليًا.';
+      });
+    }
+  }
 
   @override
   void dispose() {
     _quantityController.dispose();
-    _unitRateController.dispose();
     _notesController.dispose();
     super.dispose();
   }
 
   Future<void> _submit() async {
     if (!(_formKey.currentState?.validate() ?? false) || _isSaving) return;
+    if (_effectiveUnitRate == null) {
+      setState(() => _errorMessage = 'لا يوجد سعر قطعة رسمي فعال لهذه الفترة.');
+      return;
+    }
+
     setState(() {
       _isSaving = true;
       _errorMessage = null;
     });
+
+    final idempotencyKey =
+        'employee-production-${widget.employee.id}-${DateTime.now().microsecondsSinceEpoch}';
 
     try {
       await widget.apiService.createProduction(
         employeeId: widget.employee.id,
         operationDate: _operationDate,
         quantity: double.parse(_quantityController.text.trim()),
-        resolvedUnitRate: double.parse(_unitRateController.text.trim()),
         notes: _notesController.text.trim().isEmpty
             ? null
             : _notesController.text.trim(),
+        idempotencyKey: idempotencyKey,
       );
       if (!mounted) return;
       Navigator.of(context).pop(true);
     } catch (error) {
+      try {
+        await widget.offlineService?.saveProductionOffline(
+          employeeId: widget.employee.id,
+          operationDate: _operationDate,
+          quantity: double.parse(_quantityController.text.trim()),
+          resolvedUnitRate: _effectiveUnitRate!,
+          createdBy: widget.apiService.userName,
+          notes: _notesController.text.trim().isEmpty
+              ? null
+              : _notesController.text.trim(),
+          idempotencyKey: idempotencyKey,
+        );
+        if (!mounted) return;
+        Navigator.of(context).pop(true);
+        return;
+      } catch (_) {}
+
       if (!mounted) return;
       setState(() {
         _isSaving = false;
@@ -85,9 +164,7 @@ class _EmployeeProductionDialogState extends State<EmployeeProductionDialog> {
                 if (_errorMessage != null)
                   Text(
                     _errorMessage!,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
+                    style: TextStyle(color: Theme.of(context).colorScheme.error),
                   ),
                 OutlinedButton.icon(
                   onPressed: () async {
@@ -99,6 +176,7 @@ class _EmployeeProductionDialogState extends State<EmployeeProductionDialog> {
                     );
                     if (picked != null) {
                       setState(() => _operationDate = picked);
+                      _loadEffectiveUnitRate();
                     }
                   },
                   icon: const Icon(Icons.calendar_today_rounded),
@@ -110,9 +188,7 @@ class _EmployeeProductionDialogState extends State<EmployeeProductionDialog> {
                 TextFormField(
                   controller: _quantityController,
                   decoration: const InputDecoration(labelText: 'الكمية'),
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
                   validator: (value) {
                     final parsed = double.tryParse(value?.trim() ?? '');
                     return parsed == null || parsed <= 0
@@ -121,21 +197,22 @@ class _EmployeeProductionDialogState extends State<EmployeeProductionDialog> {
                   },
                 ),
                 const SizedBox(height: 12),
-                TextFormField(
-                  controller: _unitRateController,
-                  decoration: const InputDecoration(
-                    labelText: 'سعر الوحدة المعتمد من العقد',
+                if (_isLoadingRate)
+                  const LinearProgressIndicator()
+                else
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      border: Border.all(color: Theme.of(context).colorScheme.outline),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      _effectiveUnitRate == null
+                          ? 'لا يوجد سعر قطعة رسمي فعال لهذه الفترة.'
+                          : 'سعر القطعة الرسمي: ${_effectiveUnitRate!.toStringAsFixed(2)} ر.س',
+                    ),
                   ),
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
-                  validator: (value) {
-                    final parsed = double.tryParse(value?.trim() ?? '');
-                    return parsed == null || parsed < 0
-                        ? 'سعر وحدة صالح مطلوب'
-                        : null;
-                  },
-                ),
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _notesController,
@@ -153,7 +230,7 @@ class _EmployeeProductionDialogState extends State<EmployeeProductionDialog> {
           child: const Text('إلغاء'),
         ),
         FilledButton(
-          onPressed: _isSaving ? null : _submit,
+          onPressed: _isSaving || _effectiveUnitRate == null ? null : _submit,
           child: Text(_isSaving ? 'جارٍ الحفظ...' : 'حفظ الإنتاج'),
         ),
       ],
@@ -166,10 +243,12 @@ class EmployeeExpenseDialog extends StatefulWidget {
     super.key,
     required this.employee,
     required this.apiService,
+    this.offlineService,
   });
 
   final Employee employee;
   final EmployeeFinancialApiService apiService;
+  final EmployeeFinancialOfflineService? offlineService;
 
   @override
   State<EmployeeExpenseDialog> createState() => _EmployeeExpenseDialogState();
@@ -197,6 +276,9 @@ class _EmployeeExpenseDialogState extends State<EmployeeExpenseDialog> {
       _errorMessage = null;
     });
 
+    final idempotencyKey =
+        'employee-expense-${widget.employee.id}-${DateTime.now().microsecondsSinceEpoch}';
+
     try {
       await widget.apiService.createExpense(
         employeeId: widget.employee.id,
@@ -205,10 +287,27 @@ class _EmployeeExpenseDialogState extends State<EmployeeExpenseDialog> {
         notes: _notesController.text.trim().isEmpty
             ? null
             : _notesController.text.trim(),
+        idempotencyKey: idempotencyKey,
       );
       if (!mounted) return;
       Navigator.of(context).pop(true);
     } catch (error) {
+      try {
+        await widget.offlineService?.saveExpenseOffline(
+          employeeId: widget.employee.id,
+          operationDate: _operationDate,
+          amount: double.parse(_amountController.text.trim()),
+          createdBy: widget.apiService.userName,
+          notes: _notesController.text.trim().isEmpty
+              ? null
+              : _notesController.text.trim(),
+          idempotencyKey: idempotencyKey,
+        );
+        if (!mounted) return;
+        Navigator.of(context).pop(true);
+        return;
+      } catch (_) {}
+
       if (!mounted) return;
       setState(() {
         _isSaving = false;
@@ -847,7 +946,7 @@ class _EmployeeExpenseCorrectionDialogState
                 ),
               TextFormField(
                 controller: _expenseIdController,
-                decoration: const InputDecoration(labelText: 'Expense ID'),
+                decoration: const InputDecoration(labelText: 'معرف المصروف'),
                 validator: (value) => value == null || value.trim().isEmpty
                     ? 'معرف المصروف مطلوب'
                     : null,
@@ -870,7 +969,7 @@ class _EmployeeExpenseCorrectionDialogState
               TextFormField(
                 controller: _reasonController,
                 enabled: _acceptedByPrivilege,
-                decoration: const InputDecoration(labelText: 'Reason للتصحيح المميز'),
+                decoration: const InputDecoration(labelText: 'سبب التصحيح المميز'),
                 maxLines: 2,
               ),
             ],

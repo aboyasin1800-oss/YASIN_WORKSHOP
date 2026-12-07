@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import '../../../core/app_config.dart';
+import '../../../core/operational_api_error.dart';
 import '../models/customer.dart';
 
 class CustomerApiService {
@@ -302,6 +303,33 @@ class CustomerApiService {
     return decoded.whereType<Map<String, dynamic>>().toList(growable: false);
   }
 
+  Future<Map<String, dynamic>> deliverPieces({
+    required String customerId,
+    required List<String> pieceIds,
+    required String idempotencyKey,
+  }) async {
+    final response = await client
+        .post(
+          Uri.parse('${config.customerUrl(customerId)}/pieces/deliver'),
+          headers: {..._headers, 'Idempotency-Key': idempotencyKey},
+          body: jsonEncode(<String, dynamic>{
+            'PieceIds': pieceIds,
+            'IdempotencyKey': idempotencyKey,
+          }),
+        )
+        .timeout(const Duration(seconds: 8));
+
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw Exception(_errorMessage(response));
+    }
+
+    final decoded = jsonDecode(response.body);
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException('Bulk delivery response is invalid.');
+    }
+    return decoded;
+  }
+
   Future<Map<String, dynamic>> deliverPiece({
     required String customerId,
     required String pieceId,
@@ -324,6 +352,25 @@ class CustomerApiService {
     final decoded = jsonDecode(response.body);
     if (decoded is! Map<String, dynamic>) {
       throw const FormatException('Customer piece delivery response is invalid.');
+    }
+    return decoded;
+  }
+
+  Future<Map<String, dynamic>> fetchRevenueSummary() async {
+    final response = await client
+        .get(
+          Uri.parse('${config.baseUrl}/api/revenue/piece-summary'),
+          headers: _headers,
+        )
+        .timeout(const Duration(seconds: 8));
+
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw Exception(_errorMessage(response));
+    }
+
+    final decoded = jsonDecode(response.body);
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException('Revenue summary payload is invalid.');
     }
     return decoded;
   }
@@ -356,13 +403,13 @@ class CustomerApiService {
       if (decoded is Map<String, dynamic>) {
         final message = decoded['message'];
         if (message != null && message.toString().isNotEmpty) {
-          return message.toString();
+          return arabicContractMessage(message.toString());
         }
       }
     } catch (_) {
       // Ignore decode failures and fall back to status code text.
     }
 
-    return 'Request failed with status ${response.statusCode}';
+    return 'تعذر تنفيذ الطلب من الخادم.';
   }
 }

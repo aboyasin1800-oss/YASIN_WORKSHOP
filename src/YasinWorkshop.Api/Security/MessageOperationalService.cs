@@ -19,6 +19,9 @@ public sealed record EnqueueMessageRequest
     public string MessageType { get; init; } = "Notification";
     public string Payload { get; init; } = "{}";
     public string? CorrelationId { get; init; }
+    public string? AttachmentReference { get; init; }
+    public string? AttachmentFileName { get; init; }
+    public string? AttachmentMimeType { get; init; }
 }
 
 public sealed record StatementMessageQueueRequest
@@ -84,6 +87,17 @@ public sealed record MessageTransportRequest
     public string MessageType { get; init; } = "Notification";
     public string RenderedContent { get; init; } = string.Empty;
     public string? CorrelationId { get; init; }
+    public string? AttachmentReference { get; init; }
+    public string? AttachmentFileName { get; init; }
+    public string? AttachmentMimeType { get; init; }
+}
+
+public enum MessageTransportOutcome
+{
+    Sent,
+    RetryableFailure,
+    PermanentFailure,
+    Unconfirmed
 }
 
 public sealed record MessageTransportResult
@@ -91,6 +105,9 @@ public sealed record MessageTransportResult
     public bool IsSuccess { get; init; }
     public string? ProviderReference { get; init; }
     public string? ErrorMessage { get; init; }
+    public MessageTransportOutcome Outcome { get; init; } = MessageTransportOutcome.PermanentFailure;
+    public bool IsRetryable { get; init; }
+    public bool IsUnconfirmed { get; init; }
 }
 
 public interface IMessageTransport
@@ -105,7 +122,9 @@ public sealed class NoExternalWhatsAppTransport : IMessageTransport
         return Task.FromResult(new MessageTransportResult
         {
             IsSuccess = false,
-            ErrorMessage = "WhatsApp external provider is not configured."
+            ErrorMessage = "WhatsApp external provider is not configured.",
+            Outcome = MessageTransportOutcome.PermanentFailure,
+            IsRetryable = false
         });
     }
 }
@@ -132,7 +151,25 @@ public sealed class MessageOperationalService
         "invoiceNumber",
         "paymentAmount",
         "settlementAmount",
-        "debtAmount"
+        "debtAmount",
+        "date",
+        "pieceCount",
+        "pieceTotal",
+        "newPieceCount",
+        "remainingPieces",
+        "deliveredCount",
+        "remainingBalance",
+        "unitRate",
+        "productionQuantity",
+        "productionValue",
+        "expenseAmount",
+        "establishmentName",
+        "employeeCode",
+        "invoiceItemCount",
+        "invoiceTotal",
+        "paymentReference",
+        "allocatedInvoices",
+        "reference"
     };
 
     private static readonly Regex TemplateVariableRegex = new(
@@ -337,6 +374,9 @@ public sealed class MessageOperationalService
             return new MessageQueueResult { IsSuccess = false, Message = "Only the approved WhatsApp provider boundary is supported." };
         }
 
+        var effectivePayload = BuildEffectivePayload(request.Payload, request.AttachmentReference, request.AttachmentFileName, request.AttachmentMimeType);
+        request = request with { Payload = effectivePayload };
+
         var templateCode = request.TemplateCode.Trim();
         var template = await _dbContext.MessageTemplates
             .FirstOrDefaultAsync(x => x.TemplateCode == templateCode, cancellationToken);
@@ -534,9 +574,18 @@ public sealed class MessageOperationalService
                     Destination = destination.Destination,
                     MessageType = entry.MessageType,
                     RenderedContent = entry.RenderedContent,
-                    CorrelationId = entry.MessageKey
+                    CorrelationId = entry.MessageKey,
+                    AttachmentReference = ReadAttachmentMetadata(entry.MessagePayload).AttachmentReference,
+                    AttachmentFileName = ReadAttachmentMetadata(entry.MessagePayload).AttachmentFileName,
+                    AttachmentMimeType = ReadAttachmentMetadata(entry.MessagePayload).AttachmentMimeType
                 }, cancellationToken)
-                : new MessageTransportResult { IsSuccess = false, ErrorMessage = destination.Message };
+                : new MessageTransportResult
+                {
+                    IsSuccess = false,
+                    ErrorMessage = destination.Message,
+                    Outcome = MessageTransportOutcome.PermanentFailure,
+                    IsRetryable = false
+                };
 
             var completedAt = DateTime.UtcNow;
             attempt.CompletedAt = completedAt;
@@ -555,17 +604,29 @@ public sealed class MessageOperationalService
                 entry.ClaimToken = null;
                 entry.ClaimedAt = null;
                 entry.UpdatedAt = completedAt;
+                TryDeleteAttachment(entry.MessagePayload);
             }
             else
             {
                 attempt.Status = "Failed";
                 attempt.ProviderReference = null;
-                attempt.ErrorMessage = SanitizeError(transportResult.ErrorMessage);
+                attempt.ErrorMessage = transportResult.IsUnconfirmed
+                    ? "UNCONFIRMED: " + SanitizeError(transportResult.ErrorMessage)
+                    : SanitizeError(transportResult.ErrorMessage);
 
                 entry.FailureMessage = attempt.ErrorMessage;
                 entry.UpdatedAt = completedAt;
 
-                if (entry.AttemptCount >= entry.MaxAttempts)
+                if (transportResult.IsUnconfirmed)
+                {
+                    entry.Status = "Failed";
+                    entry.CompletedAt = completedAt;
+                    entry.NextAttemptAt = null;
+                    entry.AvailableAt = completedAt;
+                    entry.ClaimToken = null;
+                    entry.ClaimedAt = null;
+                }
+                else if (!transportResult.IsRetryable || entry.AttemptCount >= entry.MaxAttempts)
                 {
                     entry.Status = "Failed";
                     entry.CompletedAt = completedAt;
@@ -857,6 +918,64 @@ WHERE (
         return $"+{normalized}";
     }
 
+    private static string BuildEffectivePayload(string? payload, string? attachmentReference, string? attachmentFileName, string? attachmentMimeType)
+    {
+        Dictionary<string, JsonElement> values;
+        try
+        {
+            values = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(string.IsNullOrWhiteSpace(payload) ? "{}" : payload)
+                ?? new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+        }
+        catch (JsonException)
+        {
+            values = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        if (!string.IsNullOrWhiteSpace(attachmentReference))
+        {
+            values["_attachmentReference"] = JsonSerializer.SerializeToElement(attachmentReference.Trim());
+        }
+        if (!string.IsNullOrWhiteSpace(attachmentFileName))
+        {
+            values["_attachmentFileName"] = JsonSerializer.SerializeToElement(attachmentFileName.Trim());
+        }
+        if (!string.IsNullOrWhiteSpace(attachmentMimeType))
+        {
+            values["_attachmentMimeType"] = JsonSerializer.SerializeToElement(attachmentMimeType.Trim());
+        }
+
+        return JsonSerializer.Serialize(values);
+    }
+
+    private static (string? AttachmentReference, string? AttachmentFileName, string? AttachmentMimeType) ReadAttachmentMetadata(string? payload)
+    {
+        if (string.IsNullOrWhiteSpace(payload))
+        {
+            return (null, null, null);
+        }
+
+        try
+        {
+            var values = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(payload);
+            if (values is null)
+            {
+                return (null, null, null);
+            }
+
+            values.TryGetValue("_attachmentReference", out var reference);
+            values.TryGetValue("_attachmentFileName", out var fileName);
+            values.TryGetValue("_attachmentMimeType", out var mimeType);
+            return (
+                reference.ValueKind == JsonValueKind.String ? reference.GetString() : null,
+                fileName.ValueKind == JsonValueKind.String ? fileName.GetString() : null,
+                mimeType.ValueKind == JsonValueKind.String ? mimeType.GetString() : null);
+        }
+        catch (JsonException)
+        {
+            return (null, null, null);
+        }
+    }
+
     private static string NormalizeRecipientType(string recipientType)
     {
         return recipientType?.Trim().ToLowerInvariant() switch
@@ -901,6 +1020,36 @@ WHERE (
             correlationId?.Trim() ?? string.Empty);
         var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(canonical));
         return Convert.ToHexString(bytes);
+    }
+
+    private static void TryDeleteAttachment(string? payload)
+    {
+        var attachment = ReadAttachmentMetadata(payload);
+        if (string.IsNullOrWhiteSpace(attachment.AttachmentReference))
+        {
+            return;
+        }
+
+        try
+        {
+            var fullPath = Path.GetFullPath(attachment.AttachmentReference);
+            var localAppData = Environment.GetEnvironmentVariable("LOCALAPPDATA")?.Trim();
+            var root = string.IsNullOrWhiteSpace(localAppData)
+                ? Path.Combine(Path.GetTempPath(), "YASIN_WORKSHOP", "Statements")
+                : Path.Combine(localAppData, "YASIN_WORKSHOP", "Statements");
+            var fullRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            if (!fullPath.StartsWith(fullRoot + Path.DirectorySeparatorChar, comparison)
+                || !File.Exists(fullPath))
+            {
+                return;
+            }
+
+            File.Delete(fullPath);
+        }
+        catch
+        {
+        }
     }
 
     private static string SanitizeError(string? errorMessage)
