@@ -2315,6 +2315,48 @@ class _CustomerStatementDialogState extends State<_CustomerStatementDialog> {
   }
 }
 
+class CustomerInfoCard extends StatelessWidget {
+  const CustomerInfoCard({
+    super.key,
+    required this.customer,
+  });
+
+  final Customer customer;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              customer.name,
+              style: Theme.of(context).textTheme.headlineSmall,
+            ),
+            const SizedBox(height: 12),
+            if (customer.contactName != null)
+              Text('اسم جهة الاتصال: ${customer.contactName}'),
+            if (customer.phone != null)
+              Text('الهاتف: ${customer.phone}'),
+            if (customer.whatsApp != null)
+              Text('واتساب: ${customer.whatsApp}'),
+            if (customer.email != null)
+              Text('البريد الإلكتروني: ${customer.email}'),
+            Text('نوع العلاقة: ${customer.relationshipType}'),
+            if (customer.deliveryLocation != null)
+              Text('موقع التسليم: ${customer.deliveryLocation}'),
+            Text('الحالة: ${customer.status}'),
+            if (customer.notes != null)
+              Text('ملاحظات: ${customer.notes}'),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class CustomerDetailsScreen extends StatefulWidget {
   const CustomerDetailsScreen({
     super.key,
@@ -2499,35 +2541,7 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
             : LayoutBuilder(
                 builder: (context, constraints) {
                   final sections = <Widget>[
-                    Card(
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              _customer.name,
-                              style: Theme.of(context).textTheme.headlineSmall,
-                            ),
-                            const SizedBox(height: 12),
-                            if (_customer.contactName != null)
-                              Text('جهة التواصل: ${_customer.contactName}'),
-                            if (_customer.phone != null)
-                              Text('الهاتف: ${_customer.phone}'),
-                            if (_customer.whatsApp != null)
-                              Text('واتساب: ${_customer.whatsApp}'),
-                            if (_customer.email != null)
-                              Text('البريد: ${_customer.email}'),
-                            Text('نوع العلاقة: ${_customer.relationshipType}'),
-                            if (_customer.deliveryLocation != null)
-                              Text('مكان التسليم: ${_customer.deliveryLocation}'),
-                            Text('الحالة: ${_customer.status}'),
-                            if (_customer.notes != null)
-                              Text('ملاحظات: ${_customer.notes}'),
-                          ],
-                        ),
-                      ),
-                    ),
+                    CustomerInfoCard(customer: _customer),
                     const SizedBox(height: 12),
                     Card(
                       child: Padding(

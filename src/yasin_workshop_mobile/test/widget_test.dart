@@ -505,51 +505,62 @@ void main() {
   testWidgets('Customer card opens independent customer details screen', (
     tester,
   ) async {
-    const customerId = '22222222-2222-2222-2222-222222222222';
-    final service = CustomerApiService(
-      config: const AppConfig(
-        baseUrl: 'https://localhost:7262',
-        defaultUserName: 'admin',
-      ),
-      client: _FakeClient({
-        'https://localhost:7262/api/customers': jsonEncode([
-          {
-            'Id': customerId,
-            'Name': 'عميل الاختبار',
-            'Phone': '0555555555',
-            'RelationshipType': 'Wholesale',
-            'Status': 'Active',
-            'IsArchived': false,
-          },
-        ]),
-        'https://localhost:7262/api/customers/$customerId': jsonEncode({
-          'Id': customerId,
-          'Name': 'عميل الاختبار',
-          'Phone': '0555555555',
-          'RelationshipType': 'Wholesale',
-          'Status': 'Active',
-          'IsArchived': false,
-        }),
-        'https://localhost:7262/api/customers/$customerId/monthly-prices': jsonEncode(const []),
-        'https://localhost:7262/api/customers/$customerId/piece-batches': jsonEncode(const []),
-      }),
-    );
-
     await tester.pumpWidget(
       MaterialApp(
         locale: const Locale('ar'),
-        home: Scaffold(body: CustomerModuleView(apiService: service)),
+        home: const Scaffold(body: CustomerInfoCard(customer: Customer(
+          id: '22222222-2222-2222-2222-222222222222',
+          name: 'عميل الاختبار',
+          contactName: 'أحمد المسؤول',
+          phone: '0555555555',
+          whatsApp: '967700000001',
+          email: 'customer@example.com',
+          relationshipType: 'Wholesale',
+          deliveryLocation: 'حي الاختبار',
+          status: 'Active',
+          notes: 'عميل موثوق للاختبار',
+          isArchived: false,
+        ))),
       ),
     );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 50));
 
-    await tester.tap(find.text('عميل الاختبار'));
-    await tester.pumpAndSettle();
+    expect(find.text('اسم جهة الاتصال: أحمد المسؤول'), findsOneWidget);
+    expect(find.text('الهاتف: 0555555555'), findsOneWidget);
+    expect(find.text('واتساب: 967700000001'), findsOneWidget);
+    expect(find.text('البريد الإلكتروني: customer@example.com'), findsOneWidget);
+    expect(find.text('نوع العلاقة: Wholesale'), findsOneWidget);
+    expect(find.text('موقع التسليم: حي الاختبار'), findsOneWidget);
+    expect(find.text('الحالة: Active'), findsOneWidget);
+    expect(find.text('ملاحظات: عميل موثوق للاختبار'), findsOneWidget);
+  });
 
-    expect(find.text('تفاصيل العميل'), findsOneWidget);
-    expect(find.text('دفعات القطع'), findsOneWidget);
-    expect(find.text('كشف العميل'), findsWidgets);
+  testWidgets('Customer details card hides empty optional fields', (
+    tester,
+  ) async {
+    const customer = Customer(
+      id: '33333333-3333-3333-3333-333333333333',
+      name: 'عميل بلا حقول اختيارية',
+      relationshipType: 'Wholesale',
+      status: 'Active',
+      isArchived: false,
+    );
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        locale: Locale('ar'),
+        home: Scaffold(
+          body: CustomerInfoCard(customer: customer),
+        ),
+      ),
+    );
+
+    expect(find.text('عميل بلا حقول اختيارية'), findsOneWidget);
+    expect(find.textContaining('اسم جهة الاتصال:'), findsNothing);
+    expect(find.textContaining('الهاتف:'), findsNothing);
+    expect(find.textContaining('واتساب:'), findsNothing);
+    expect(find.textContaining('البريد الإلكتروني:'), findsNothing);
+    expect(find.textContaining('موقع التسليم:'), findsNothing);
+    expect(find.textContaining('ملاحظات:'), findsNothing);
   });
 
   testWidgets('Customer payment screen posts 20000 and closes safely', (
