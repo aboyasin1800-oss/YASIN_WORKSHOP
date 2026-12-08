@@ -100,6 +100,7 @@ public sealed class EmployeeSyncService
         var startDate = payloadNode["startDate"]?.GetValue<string>();
         var endDate = payloadNode["endDate"]?.GetValue<string>();
         var notes = payloadNode["notes"]?.GetValue<string>();
+        var pieceUnitRate = ParseOptionalDecimal(payloadNode, "pieceUnitRate") ?? ParseOptionalDecimal(payloadNode, "PieceUnitRate");
 
         if (string.IsNullOrWhiteSpace(employeeCode) || string.IsNullOrWhiteSpace(name))
         {
@@ -130,6 +131,19 @@ public sealed class EmployeeSyncService
                     };
                 }
 
+                if (string.Equals(existingEmployee.EmployeeType, "Piece", StringComparison.OrdinalIgnoreCase) && pieceUnitRate.HasValue && pieceUnitRate.Value > 0m)
+                {
+                    var now = DateTime.UtcNow;
+                    await new EmployeeFinancialService(_dbContext).SetMonthlyCompensationAsync(
+                        existingEmployee.Id,
+                        now.Year,
+                        now.Month,
+                        "Piece",
+                        pieceUnitRate.Value,
+                        "SAR",
+                        "Official Piece unit rate from offline employee sync.");
+                }
+
                 return await SaveIdempotencyAndReturnAsync(request, existingEmployee, "success");
             }
 
@@ -153,6 +167,19 @@ public sealed class EmployeeSyncService
 
             _dbContext.Employees.Add(employee);
             await _dbContext.SaveChangesAsync();
+
+            if (string.Equals(employee.EmployeeType, "Piece", StringComparison.OrdinalIgnoreCase) && pieceUnitRate.HasValue && pieceUnitRate.Value > 0m)
+            {
+                var now = DateTime.UtcNow;
+                await new EmployeeFinancialService(_dbContext).SetMonthlyCompensationAsync(
+                    employee.Id,
+                    now.Year,
+                    now.Month,
+                    "Piece",
+                    pieceUnitRate.Value,
+                    "SAR",
+                    "Official Piece unit rate from offline employee sync.");
+            }
 
             return await SaveIdempotencyAndReturnAsync(request, employee, "success");
         }
@@ -198,6 +225,19 @@ public sealed class EmployeeSyncService
 
             await _dbContext.SaveChangesAsync();
 
+            if (string.Equals(employee.EmployeeType, "Piece", StringComparison.OrdinalIgnoreCase) && pieceUnitRate.HasValue && pieceUnitRate.Value > 0m)
+            {
+                var now = DateTime.UtcNow;
+                await new EmployeeFinancialService(_dbContext).SetMonthlyCompensationAsync(
+                    employee.Id,
+                    now.Year,
+                    now.Month,
+                    "Piece",
+                    pieceUnitRate.Value,
+                    "SAR",
+                    "Official Piece unit rate from offline employee sync.");
+            }
+
             return await SaveIdempotencyAndReturnAsync(request, employee, "success");
         }
 
@@ -223,8 +263,22 @@ public sealed class EmployeeSyncService
             .OrderBy(x => x.CreatedAt)
             .ToListAsync();
 
-        var items = employees
-            .Select(employee => new EmployeeSyncPullItem
+        var items = new List<EmployeeSyncPullItem>();
+        var now = DateTime.UtcNow;
+        foreach (var employee in employees)
+        {
+            decimal? pieceUnitRate = null;
+            if (string.Equals(employee.EmployeeType, "Piece", StringComparison.OrdinalIgnoreCase))
+            {
+                var contract = await new EmployeeFinancialService(_dbContext)
+                    .GetEffectiveCompensationAsync(employee.Id, now.Year, now.Month);
+                if (contract is not null && string.Equals(contract.CompensationType, "Piece", StringComparison.OrdinalIgnoreCase))
+                {
+                    pieceUnitRate = contract.Amount;
+                }
+            }
+
+            items.Add(new EmployeeSyncPullItem
             {
                 EntityId = employee.Id.ToString(),
                 Version = GetEmployeeVersion(employee),
@@ -242,10 +296,11 @@ public sealed class EmployeeSyncService
                     startDate = employee.StartDate,
                     endDate = employee.EndDate,
                     notes = employee.Notes,
+                    pieceUnitRate,
                     updatedAt = employee.UpdatedAt ?? employee.CreatedAt
                 })
-            })
-            .ToList();
+            });
+        }
 
         var nextVersion = items.Count > 0 ? items[^1].Version : fromVersion ?? string.Empty;
 
@@ -255,6 +310,20 @@ public sealed class EmployeeSyncService
             HasMore = false,
             Items = items
         };
+    }
+
+    private static decimal? ParseOptionalDecimal(JsonObject payload, string key)
+    {
+        var node = payload[key];
+        if (node is null) return null;
+        if (node is JsonValue jsonValue)
+        {
+            if (jsonValue.TryGetValue<decimal>(out var decimalValue)) return decimalValue;
+            if (jsonValue.TryGetValue<double>(out var doubleValue)) return (decimal)doubleValue;
+        }
+        return decimal.TryParse(node.ToString(), System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var parsed)
+            ? parsed
+            : null;
     }
 
     private static string GetEmployeeVersion(Employee employee)

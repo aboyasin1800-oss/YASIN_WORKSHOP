@@ -12,6 +12,7 @@ class Employee {
     this.startDate,
     this.endDate,
     this.notes,
+    this.pieceUnitRate,
     this.createdAt,
     this.updatedAt,
   });
@@ -28,6 +29,7 @@ class Employee {
   final DateTime? startDate;
   final DateTime? endDate;
   final String? notes;
+  final double? pieceUnitRate;
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
@@ -45,6 +47,7 @@ class Employee {
       startDate: _dateTimeValue(json['StartDate'] ?? json['startDate']),
       endDate: _dateTimeValue(json['EndDate'] ?? json['endDate']),
       notes: _stringValue(json['Notes']),
+      pieceUnitRate: _doubleValue(json['PieceUnitRate'] ?? json['pieceUnitRate']),
       createdAt: _dateTimeValue(json['CreatedAt'] ?? json['createdAt']),
       updatedAt: _dateTimeValue(json['UpdatedAt'] ?? json['updatedAt']),
     );
@@ -56,6 +59,11 @@ class Employee {
     }
     final text = value.toString().trim();
     return text.isEmpty ? null : text;
+  }
+
+  static double? _doubleValue(Object? value) {
+    if (value == null) return null;
+    return (value is num) ? value.toDouble() : double.tryParse(value.toString());
   }
 
   static DateTime? _dateTimeValue(Object? value) {

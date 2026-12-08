@@ -128,7 +128,7 @@ public sealed class EmployeeOperationalFoundationTests
             EntityType = "employee",
             EntityId = string.Empty,
             OperationType = "create",
-            Payload = "{\"employeeCode\":\"EMP-9001\",\"name\":\"Worker One\",\"phone\":\"0500000001\",\"employeeType\":\"Piece\",\"status\":\"Active\"}",
+            Payload = "{\"employeeCode\":\"EMP-9001\",\"name\":\"Worker One\",\"phone\":\"0500000001\",\"whatsApp\":\"967700000001\",\"email\":\"worker@example.com\",\"employeeType\":\"Piece\",\"status\":\"Active\",\"pieceUnitRate\":12.5}",
             BaseVersion = string.Empty,
             IdempotencyKey = "emp-sync-9001"
         });
@@ -137,6 +137,11 @@ public sealed class EmployeeOperationalFoundationTests
         Assert.Equal("success", created.ResultCode, ignoreCase: true);
 
         var employee = await dbContext.Employees.SingleAsync(x => x.EmployeeCode == "EMP-9001");
+        Assert.Equal("967700000001", employee.WhatsApp);
+        Assert.Equal("worker@example.com", employee.Email);
+        var now = DateTime.UtcNow;
+        var createCompensation = await dbContext.EmployeeMonthlyCompensations.SingleAsync(x => x.EmployeeId == employee.Id);
+        Assert.Equal(12.5m, createCompensation.Amount);
         var stale = await service.ApplyEmployeeSyncAsync(new EmployeeSyncRequest
         {
             OperationId = Guid.NewGuid(),

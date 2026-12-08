@@ -66,11 +66,16 @@ void main() {
           id: 'customer-local-1',
           name: 'عميل محلي',
           contactName: 'أحمد',
+          phone: '0500000001',
+          whatsApp: '967700000001',
           email: 'ahmed@example.com',
         );
 
         expect(customer.name, 'عميل محلي');
         expect(customer.syncState, SyncState.pending);
+        expect(customer.phone, '0500000001');
+        expect(customer.whatsApp, '967700000001');
+        expect(customer.email, 'ahmed@example.com');
         expect(await service.getPendingCustomers(), hasLength(1));
 
         await service.close();

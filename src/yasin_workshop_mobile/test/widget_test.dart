@@ -1037,9 +1037,9 @@ void main() {
       await tester.enterText(find.byType(TextFormField).at(0), 'EMP-100');
       await tester.enterText(find.byType(TextFormField).at(1), 'علي السالم');
       await tester.tap(find.text('حفظ'));
-      await tester.pump();
+      await tester.pumpAndSettle();
 
-      expect(find.text('جارٍ الحفظ...'), findsOneWidget);
+      expect(find.text('إضافة موظف جديد'), findsNothing);
     },
   );
 }

@@ -225,6 +225,54 @@ public sealed class MessagingOperationalFoundationTests
     }
 
     [Fact]
+    public async Task ProcessPending_NormalizesWhatsAppDestinationWithoutPlusPrefix()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        var customerId = Guid.NewGuid();
+        dbContext.Customers.Add(new Customer
+        {
+            Id = customerId,
+            Name = "Destination Customer",
+            WhatsApp = "+967715591121",
+            Status = "Active",
+            IsArchived = false,
+            CreatedAt = DateTime.UtcNow
+        });
+        dbContext.MessageTemplates.Add(new MessageTemplate
+        {
+            Id = Guid.NewGuid(),
+            TemplateCode = "destination_test",
+            TemplateName = "Destination Test",
+            Channel = "WhatsApp",
+            BodyTemplate = "Hello {{customerName}}",
+            IsActive = true,
+            CreatedAt = DateTime.UtcNow
+        });
+        await dbContext.SaveChangesAsync();
+
+        var transport = new FakeMessageTransport();
+        var service = new MessageOperationalService(dbContext, transport);
+        var queued = await service.QueueMessageAsync(new EnqueueMessageRequest
+        {
+            IdempotencyKey = "destination-normalization-1",
+            TemplateCode = "destination_test",
+            RecipientType = "Customer",
+            RecipientReference = customerId.ToString("D"),
+            Payload = "{\"customerName\":\"Destination Customer\"}"
+        });
+
+        Assert.True(queued.IsSuccess);
+        var processed = await service.ProcessPendingMessagesAsync();
+
+        Assert.Single(processed);
+        Assert.Equal("967715591121", transport.Destination);
+    }
+
+    [Fact]
     public async Task TemporaryProviderFailure_SchedulesBackoffWithoutLosingBusinessRecord()
     {
         var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
@@ -382,10 +430,12 @@ public sealed class MessagingOperationalFoundationTests
     private sealed class FakeMessageTransport : IMessageTransport
     {
         public bool ShouldFail { get; set; }
+        public string? Destination { get; set; }
         public bool ShouldUnconfirmed { get; set; }
 
         public Task<MessageTransportResult> SendAsync(MessageTransportRequest request, CancellationToken cancellationToken = default)
         {
+            Destination = request.Destination;
             if (ShouldUnconfirmed)
             {
                 return Task.FromResult(new MessageTransportResult

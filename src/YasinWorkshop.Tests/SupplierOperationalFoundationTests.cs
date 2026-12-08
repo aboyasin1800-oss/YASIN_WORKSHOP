@@ -109,6 +109,65 @@ public sealed class SupplierOperationalFoundationTests
     }
 
     [Fact]
+    public async Task SupplierSync_PushAndPullPreserveFullDataContract()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        var service = new SupplierSyncService(dbContext);
+
+        var create = await service.ApplySupplierSyncAsync(new SupplierSyncRequest
+        {
+            OperationId = Guid.NewGuid(),
+            ClientId = Guid.NewGuid(),
+            IdempotencyKey = "supplier-full-create",
+            EntityType = "supplier",
+            EntityId = "supplier-full",
+            OperationType = "create",
+            Payload = "{\"supplierCode\":\"SUP-FULL\",\"name\":\"Full Supplier\",\"contactName\":\"Contact A\",\"phone\":\"0501111111\",\"whatsApp\":\"967700000001\",\"email\":\"supplier@example.com\",\"supplierType\":\"RawMaterial\",\"status\":\"Active\",\"isArchived\":false,\"notes\":\"Full notes\"}"
+        });
+
+        Assert.True(create.IsSuccess);
+        var supplier = await dbContext.Suppliers.SingleAsync();
+        Assert.Equal("Contact A", supplier.ContactName);
+        Assert.Equal("0501111111", supplier.Phone);
+        Assert.Equal("967700000001", supplier.WhatsApp);
+        Assert.Equal("supplier@example.com", supplier.Email);
+        Assert.Equal("Full notes", supplier.Notes);
+
+        var update = await service.ApplySupplierSyncAsync(new SupplierSyncRequest
+        {
+            OperationId = Guid.NewGuid(),
+            ClientId = Guid.NewGuid(),
+            IdempotencyKey = "supplier-full-update",
+            EntityType = "supplier",
+            EntityId = supplier.Id.ToString(),
+            OperationType = "update",
+            BaseVersion = create.ServerVersion,
+            Payload = "{\"supplierCode\":\"SUP-FULL\",\"name\":\"Full Supplier Updated\",\"contactName\":\"Contact B\",\"phone\":\"0502222222\",\"whatsApp\":\"967700000002\",\"email\":\"updated-supplier@example.com\",\"supplierType\":\"Maintenance\",\"status\":\"Inactive\",\"isArchived\":false,\"notes\":\"Updated notes\"}"
+        });
+
+        Assert.True(update.IsSuccess);
+        await dbContext.Entry(supplier).ReloadAsync();
+        Assert.Equal("Contact B", supplier.ContactName);
+        Assert.Equal("0502222222", supplier.Phone);
+        Assert.Equal("967700000002", supplier.WhatsApp);
+        Assert.Equal("updated-supplier@example.com", supplier.Email);
+        Assert.Equal("Maintenance", supplier.SupplierType);
+        Assert.Equal("Inactive", supplier.Status);
+        Assert.Equal("Updated notes", supplier.Notes);
+
+        var pull = await service.PullSupplierChangesAsync("v0");
+        Assert.NotEmpty(pull.Items);
+        var payload = pull.Items.Last().Payload;
+        Assert.Contains("967700000002", payload);
+        Assert.Contains("Maintenance", payload);
+        Assert.Contains("Updated notes", payload);
+    }
+
+    [Fact]
     public async Task SupplierSync_CreateSameNameDifferentCode_IsAllowed()
     {
         var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()

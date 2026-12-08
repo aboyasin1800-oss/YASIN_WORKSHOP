@@ -104,8 +104,16 @@ public static class SupplierOperationalEndpoints
                 result.Supplier.Id,
                 result.Supplier.SupplierCode,
                 result.Supplier.Name,
+                result.Supplier.ContactName,
+                result.Supplier.Phone,
+                result.Supplier.WhatsApp,
+                result.Supplier.Email,
                 result.Supplier.SupplierType,
                 result.Supplier.Status,
+                result.Supplier.IsArchived,
+                result.Supplier.Notes,
+                result.Supplier.CreatedAt,
+                result.Supplier.UpdatedAt,
                 result.Message
             });
         });
@@ -162,8 +170,17 @@ public static class SupplierOperationalEndpoints
                 supplier.Id,
                 supplier.SupplierCode,
                 supplier.Name,
+                supplier.ContactName,
+                supplier.Phone,
+                supplier.WhatsApp,
+                supplier.Email,
+                supplier.SupplierType,
                 supplier.Status,
-                supplier.UpdatedAt
+                supplier.IsArchived,
+                supplier.Notes,
+                supplier.CreatedAt,
+                supplier.UpdatedAt,
+                Message = "Supplier updated successfully."
             });
         });
 

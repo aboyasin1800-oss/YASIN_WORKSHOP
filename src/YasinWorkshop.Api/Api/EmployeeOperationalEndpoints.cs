@@ -21,23 +21,42 @@ public static class EmployeeOperationalEndpoints
             var service = new EmployeeOperationalService(dbContext);
             var employees = await service.ListEmployeesAsync(search, status, type);
 
-            return Results.Ok(employees.Select(x => new
+            var now = DateTime.UtcNow;
+            var items = new List<object>();
+            foreach (var employee in employees)
             {
-                x.Id,
-                x.EmployeeCode,
-                x.Name,
-                x.Phone,
-                x.WhatsApp,
-                x.Email,
-                x.EmployeeType,
-                x.Status,
-                x.IsArchived,
-                x.StartDate,
-                x.EndDate,
-                x.Notes,
-                x.CreatedAt,
-                x.UpdatedAt
-            }));
+                decimal? pieceUnitRate = null;
+                if (string.Equals(employee.EmployeeType, "Piece", StringComparison.OrdinalIgnoreCase))
+                {
+                    var financialService = new EmployeeFinancialService(dbContext);
+                    var contract = await financialService.GetEffectiveCompensationAsync(employee.Id, now.Year, now.Month);
+                    if (contract is not null && string.Equals(contract.CompensationType, "Piece", StringComparison.OrdinalIgnoreCase))
+                    {
+                        pieceUnitRate = contract.Amount;
+                    }
+                }
+
+                items.Add(new
+                {
+                    employee.Id,
+                    employee.EmployeeCode,
+                    employee.Name,
+                    employee.Phone,
+                    employee.WhatsApp,
+                    employee.Email,
+                    employee.EmployeeType,
+                    employee.Status,
+                    employee.IsArchived,
+                    employee.StartDate,
+                    employee.EndDate,
+                    employee.Notes,
+                    PieceUnitRate = pieceUnitRate,
+                    employee.CreatedAt,
+                    employee.UpdatedAt
+                });
+            }
+
+            return Results.Ok(items);
         });
 
         app.MapGet("/api/employees/{id:guid}", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid id, CancellationToken cancellationToken) =>
@@ -57,6 +76,17 @@ public static class EmployeeOperationalEndpoints
                 return Results.NotFound();
             }
 
+            decimal? pieceUnitRate = null;
+            if (string.Equals(employee.EmployeeType, "Piece", StringComparison.OrdinalIgnoreCase))
+            {
+                var now = DateTime.UtcNow;
+                var contract = await new EmployeeFinancialService(dbContext).GetEffectiveCompensationAsync(employee.Id, now.Year, now.Month);
+                if (contract is not null && string.Equals(contract.CompensationType, "Piece", StringComparison.OrdinalIgnoreCase))
+                {
+                    pieceUnitRate = contract.Amount;
+                }
+            }
+
             return Results.Ok(new
             {
                 employee.Id,
@@ -71,6 +101,7 @@ public static class EmployeeOperationalEndpoints
                 employee.StartDate,
                 employee.EndDate,
                 employee.Notes,
+                PieceUnitRate = pieceUnitRate,
                 employee.CreatedAt,
                 employee.UpdatedAt
             });
@@ -127,8 +158,20 @@ public static class EmployeeOperationalEndpoints
                 result.Employee.Id,
                 result.Employee.EmployeeCode,
                 result.Employee.Name,
+                result.Employee.Phone,
+                result.Employee.WhatsApp,
+                result.Employee.Email,
                 result.Employee.EmployeeType,
                 result.Employee.Status,
+                result.Employee.IsArchived,
+                result.Employee.StartDate,
+                result.Employee.EndDate,
+                result.Employee.Notes,
+                PieceUnitRate = string.Equals(result.Employee.EmployeeType, "Piece", StringComparison.OrdinalIgnoreCase)
+                    ? request.PieceUnitRate
+                    : null,
+                result.Employee.CreatedAt,
+                result.Employee.UpdatedAt,
                 result.Message
             });
         });
@@ -190,13 +233,32 @@ public static class EmployeeOperationalEndpoints
                 AfterJson = $"{{\"employeeCode\":\"{employee.EmployeeCode}\",\"name\":\"{employee.Name}\",\"status\":\"{employee.Status}\"}}"
             });
 
+            decimal? pieceUnitRate = null;
+            if (string.Equals(employee.EmployeeType, "Piece", StringComparison.OrdinalIgnoreCase))
+            {
+                var now = DateTime.UtcNow;
+                var contract = await new EmployeeFinancialService(dbContext).GetEffectiveCompensationAsync(employee.Id, now.Year, now.Month);
+                pieceUnitRate = contract is not null ? contract.Amount : null;
+            }
+
             return Results.Ok(new
             {
                 employee.Id,
                 employee.EmployeeCode,
                 employee.Name,
+                employee.Phone,
+                employee.WhatsApp,
+                employee.Email,
+                employee.EmployeeType,
                 employee.Status,
-                employee.UpdatedAt
+                employee.IsArchived,
+                employee.StartDate,
+                employee.EndDate,
+                employee.Notes,
+                PieceUnitRate = pieceUnitRate,
+                employee.CreatedAt,
+                employee.UpdatedAt,
+                Message = "Employee updated successfully."
             });
         });
 

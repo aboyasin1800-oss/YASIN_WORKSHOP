@@ -432,10 +432,22 @@ class CustomerModuleViewState extends State<CustomerModuleView> {
         SnackBar(content: Text('تم تحديث العميل: ${updated.name}')),
       );
     } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(_friendlyErrorMessage(error))),
-      );
+      try {
+        final local = await _customerOfflineService.updateCustomerOffline(customer.id, result);
+        if (!mounted) return;
+        setState(() {
+          final index = _customers.indexWhere((item) => item.id == customer.id);
+          if (index >= 0) _customers[index] = local;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تم حفظ تحديث العميل محليًا وبانتظار المزامنة: ${local.name}')),
+        );
+      } catch (_) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(_friendlyErrorMessage(error))),
+        );
+      }
     }
   }
 
@@ -546,6 +558,7 @@ class CustomerModuleViewState extends State<CustomerModuleView> {
         name: result.name,
         contactName: result.contactName,
         phone: result.phone,
+        whatsApp: result.whatsApp,
         email: result.email,
         relationshipType: result.relationshipType,
         deliveryLocation: result.deliveryLocation,
@@ -1042,12 +1055,22 @@ class EmployeeModuleViewState extends State<EmployeeModuleView> {
         SnackBar(content: Text('تم تحديث الموظف: ${updated.name}')),
       );
     } catch (error) {
-      if (!mounted) {
-        return;
+      try {
+        final local = await _offlineService.updateEmployeeOffline(employee, result);
+        if (!mounted) return;
+        setState(() {
+          final index = _employees.indexWhere((item) => item.id == employee.id);
+          if (index >= 0) _employees[index] = local;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تم حفظ تحديث الموظف محليًا وبانتظار المزامنة: ${local.name}')),
+        );
+      } catch (_) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('تعذر حفظ تحديث بيانات الموظف.')),
+        );
       }
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('تعذر تحديث بيانات الموظف.')),
-      );
     }
   }
 
@@ -1296,6 +1319,7 @@ class _EmployeeEditorDialogState extends State<EmployeeEditorDialog> {
       _employeeTypeController.text = employee.employeeType;
       _statusController.text = employee.status;
       _notesController.text = employee.notes ?? '';
+      _pieceUnitRateController.text = employee.pieceUnitRate?.toStringAsFixed(2).replaceFirst(RegExp(r'\.00$'), '') ?? '';
       _startDate = employee.startDate;
       _endDate = employee.endDate;
     }
@@ -1619,60 +1643,8 @@ class _EmployeeEditorDialogState extends State<EmployeeEditorDialog> {
           : null,
     );
 
-    try {
-      if (widget.mode == EmployeeEditorMode.edit && widget.employee != null) {
-        final updated = await widget.apiService.updateEmployee(
-          widget.employee!.id,
-          draft,
-        );
-        if (!mounted) {
-          return;
-        }
-        Navigator.of(context).pop(
-          EmployeeDraft(
-            employeeCode: updated.employeeCode,
-            name: updated.name,
-            phone: updated.phone,
-            whatsApp: updated.whatsApp,
-            email: updated.email,
-            employeeType: updated.employeeType,
-            status: updated.status,
-            isArchived: updated.isArchived,
-            startDate: updated.startDate,
-            endDate: updated.endDate,
-            notes: updated.notes,
-          ),
-        );
-      } else {
-        final created = await widget.apiService.createEmployee(draft);
-        if (!mounted) {
-          return;
-        }
-        Navigator.of(context).pop(
-          EmployeeDraft(
-            employeeCode: created.employeeCode,
-            name: created.name,
-            phone: created.phone,
-            whatsApp: created.whatsApp,
-            email: created.email,
-            employeeType: created.employeeType,
-            status: created.status,
-            isArchived: created.isArchived,
-            startDate: created.startDate,
-            endDate: created.endDate,
-            notes: created.notes,
-          ),
-        );
-      }
-    } catch (error) {
-      if (!mounted) {
-        return;
-      }
-      setState(() {
-        _errorMessage = 'تعذر حفظ بيانات الموظف. راجع البيانات وحاول مرة أخرى.';
-        _isSaving = false;
-      });
-    }
+    if (!mounted) return;
+    Navigator.of(context).pop(draft);
   }
 
   @override
@@ -2826,6 +2798,10 @@ class EmployeeDetailsScreen extends StatelessWidget {
                     if (employee.email != null) Text('البريد: ${employee.email}'),
                     if (employee.startDate != null)
                       Text('تاريخ البدء: ${employee.startDate!.year}-${employee.startDate!.month.toString().padLeft(2, '0')}-${employee.startDate!.day.toString().padLeft(2, '0')}'),
+                    if (employee.endDate != null)
+                      Text('تاريخ النهاية: ${employee.endDate!.year}-${employee.endDate!.month.toString().padLeft(2, '0')}-${employee.endDate!.day.toString().padLeft(2, '0')}'),
+                    if (employee.pieceUnitRate != null)
+                      Text('سعر القطعة: ${employee.pieceUnitRate!.toStringAsFixed(2)} SAR'),
                     if (employee.notes != null)
                       Text('ملاحظات: ${employee.notes}'),
                     const SizedBox(height: 12),

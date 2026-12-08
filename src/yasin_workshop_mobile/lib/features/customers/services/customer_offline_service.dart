@@ -26,6 +26,7 @@ class CustomerOfflineService {
     required String name,
     String? contactName,
     String? phone,
+    String? whatsApp,
     String? email,
     String relationshipType = 'Wholesale',
     String? deliveryLocation,
@@ -39,7 +40,7 @@ class CustomerOfflineService {
       name: name,
       contactName: contactName,
       phone: phone,
-      whatsApp: null,
+      whatsApp: whatsApp,
       email: email,
       relationshipType: relationshipType,
       deliveryLocation: deliveryLocation,
@@ -56,6 +57,7 @@ class CustomerOfflineService {
       name: customer.name,
       contactName: customer.contactName,
       phone: customer.phone,
+      whatsApp: customer.whatsApp,
       email: customer.email,
       relationshipType: customer.relationshipType,
       deliveryLocation: customer.deliveryLocation,
@@ -79,6 +81,7 @@ class CustomerOfflineService {
           'name': customer.name,
           'contactName': customer.contactName,
           'phone': customer.phone,
+          'whatsApp': customer.whatsApp,
           'email': customer.email,
           'relationshipType': customer.relationshipType,
           'deliveryLocation': customer.deliveryLocation,
@@ -96,6 +99,69 @@ class CustomerOfflineService {
     return customer;
   }
 
+  Future<Customer> updateCustomerOffline(String id, CustomerDraft draft) async {
+    final now = DateTime.now().toUtc();
+    final customer = Customer(
+      id: id,
+      name: draft.name,
+      contactName: draft.contactName,
+      phone: draft.phone,
+      whatsApp: draft.whatsApp,
+      email: draft.email,
+      relationshipType: draft.relationshipType,
+      deliveryLocation: draft.deliveryLocation,
+      status: draft.status,
+      isArchived: draft.isArchived,
+      notes: draft.notes,
+      updatedAt: now,
+      syncState: SyncState.pending,
+    );
+
+    await _store.saveLocalCustomerRecord(LocalCustomerRecord(
+      id: id,
+      name: draft.name,
+      contactName: draft.contactName,
+      phone: draft.phone,
+      whatsApp: draft.whatsApp,
+      email: draft.email,
+      relationshipType: draft.relationshipType,
+      deliveryLocation: draft.deliveryLocation,
+      status: draft.status,
+      isArchived: draft.isArchived,
+      notes: draft.notes,
+      createdAt: now,
+      updatedAt: now,
+      syncState: SyncState.pending,
+    ));
+
+    final idempotencyKey = 'customer-update-$id-${now.microsecondsSinceEpoch}';
+    await _store.saveOutboxOperation(SyncOutboxOperation(
+      operationId: idempotencyKey,
+      entityType: 'customer',
+      entityId: id,
+      operationType: SyncOperationType.update,
+      payload: jsonEncode({
+        'id': id,
+        'name': draft.name,
+        'contactName': draft.contactName,
+        'phone': draft.phone,
+        'whatsApp': draft.whatsApp,
+        'email': draft.email,
+        'relationshipType': draft.relationshipType,
+        'deliveryLocation': draft.deliveryLocation,
+        'status': draft.status,
+        'isArchived': draft.isArchived,
+        'notes': draft.notes,
+      }),
+      createdAt: now,
+      attemptCount: 0,
+      syncState: SyncState.pending,
+      idempotencyKey: idempotencyKey,
+    ));
+
+    return customer;
+  }
+
   Future<List<Customer>> getPendingCustomers() async {
     final records = await _store.getLocalCustomers();
     return records
@@ -106,7 +172,7 @@ class CustomerOfflineService {
             name: record.name,
             contactName: record.contactName,
             phone: record.phone,
-            whatsApp: null,
+            whatsApp: record.whatsApp,
             email: record.email,
             relationshipType: record.relationshipType,
             deliveryLocation: record.deliveryLocation,
@@ -188,7 +254,7 @@ class CustomerOfflineService {
             name: record.name,
             contactName: record.contactName,
             phone: record.phone,
-            whatsApp: null,
+            whatsApp: record.whatsApp,
             email: record.email,
             relationshipType: record.relationshipType,
             deliveryLocation: record.deliveryLocation,

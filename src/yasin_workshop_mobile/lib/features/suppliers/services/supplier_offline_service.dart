@@ -84,6 +84,63 @@ class SupplierOfflineService {
     return supplier;
   }
 
+  Future<Supplier> updateSupplierOffline(String id, SupplierDraft draft) async {
+    final now = DateTime.now().toUtc();
+    final supplier = Supplier(
+      id: id,
+      supplierCode: draft.supplierCode,
+      name: draft.name,
+      contactName: draft.contactName,
+      phone: draft.phone,
+      whatsApp: draft.whatsApp,
+      email: draft.email,
+      supplierType: draft.supplierType,
+      status: draft.status,
+      isArchived: draft.isArchived,
+      notes: draft.notes,
+      createdAt: now,
+      updatedAt: now,
+      syncState: SyncState.pending,
+    );
+
+    final payload = <String, dynamic>{
+      'id': id,
+      'supplierCode': draft.supplierCode,
+      'name': draft.name,
+      'contactName': draft.contactName,
+      'phone': draft.phone,
+      'whatsApp': draft.whatsApp,
+      'email': draft.email,
+      'supplierType': draft.supplierType,
+      'status': draft.status,
+      'isArchived': draft.isArchived,
+      'notes': draft.notes,
+      'updatedAt': now.toIso8601String(),
+    };
+
+    await _store.saveLocalEntity(
+      'supplier',
+      draft.supplierCode,
+      payload,
+      id: id,
+      createdAt: now,
+      updatedAt: now,
+      syncState: SyncState.pending,
+    );
+
+    await _foundation.enqueueOperation(
+      entityType: 'supplier',
+      entityId: id,
+      operationType: 'update',
+      payload: payload,
+      baseVersion: '',
+      correlationId: 'supplier-update-$id',
+      idempotencyKey: 'supplier-update-$id-${now.microsecondsSinceEpoch}',
+    );
+
+    return supplier;
+  }
+
   Future<Map<String, dynamic>> saveInvoiceOffline({
     required String supplierId,
     required String invoiceNumber,
@@ -166,6 +223,60 @@ class SupplierOfflineService {
     );
 
     return {...payload, 'supplierId': supplierId, 'idempotencyKey': idempotencyKey};
+  }
+
+  Future<int> pushPendingSupplierOperations({
+    required String baseUrl,
+    required String userName,
+    http.Client? client,
+  }) async {
+    final clientToUse = client ?? http.Client();
+    final pending = await _foundation.getPendingOperations(entityType: 'supplier');
+    var pushed = 0;
+
+    for (final operation in pending) {
+      final payload = jsonDecode(operation.payload);
+      if (payload is! Map<String, dynamic>) continue;
+      await _foundation.updateOperationState(operation.operationId, SyncState.syncing);
+
+      final response = await clientToUse
+          .post(
+            Uri.parse('$baseUrl/api/supplier-sync/push'),
+            headers: {
+              'Content-Type': 'application/json',
+              'X-User-Name': userName,
+            },
+            body: jsonEncode(<String, dynamic>{
+              'operationId': operation.operationId,
+              'clientId': 'flutter-offline-supplier',
+              'entityType': 'supplier',
+              'entityId': operation.entityId,
+              'operationType': operation.operationType.name,
+              'payload': jsonEncode(payload),
+              'baseVersion': '',
+              'idempotencyKey': operation.idempotencyKey,
+            }),
+          )
+          .timeout(const Duration(seconds: 8));
+
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        await _store.saveLocalEntity(
+          'supplier',
+          payload['supplierCode']?.toString() ?? operation.entityId,
+          {...payload, 'syncState': SyncState.synced.name},
+          id: operation.entityId,
+          syncState: SyncState.synced,
+        );
+        await _foundation.updateOperationState(operation.operationId, SyncState.synced);
+        pushed += 1;
+      } else if (response.statusCode == 409) {
+        await _foundation.updateOperationState(operation.operationId, SyncState.conflict, lastError: response.body);
+      } else {
+        await _foundation.updateOperationState(operation.operationId, SyncState.failed, lastError: response.body);
+      }
+    }
+
+    return pushed;
   }
 
   Future<int> pushPendingFinancialOperations({

@@ -47,6 +47,10 @@ class SupplierModuleViewState extends State<SupplierModuleView> {
     });
 
     try {
+      await _offlineService.pushPendingSupplierOperations(
+        baseUrl: widget.apiService.config.baseUrl,
+        userName: widget.apiService.userName,
+      );
       await _offlineService.pushPendingFinancialOperations(
         baseUrl: widget.apiService.config.baseUrl,
         userName: widget.apiService.userName,
@@ -83,8 +87,15 @@ class SupplierModuleViewState extends State<SupplierModuleView> {
         SnackBar(content: Text('تمت إضافة المورد: ${created.name}')),
       );
     } catch (error) {
-      if (!mounted) return;
-      _showMessage(_friendlyError(error));
+      try {
+        final local = await _offlineService.saveSupplierOffline(draft);
+        if (!mounted) return;
+        setState(() => _suppliers = [local, ..._suppliers]);
+        _showMessage('تم حفظ المورد محليًا وبانتظار المزامنة: ${local.name}');
+      } catch (_) {
+        if (!mounted) return;
+        _showMessage(_friendlyError(error));
+      }
     }
   }
 
@@ -106,8 +117,18 @@ class SupplierModuleViewState extends State<SupplierModuleView> {
         SnackBar(content: Text('تم تحديث المورد: ${updated.name}')),
       );
     } catch (error) {
-      if (!mounted) return;
-      _showMessage(_friendlyError(error));
+      try {
+        final local = await _offlineService.updateSupplierOffline(supplier.id, draft);
+        if (!mounted) return;
+        setState(() {
+          final index = _suppliers.indexWhere((item) => item.id == supplier.id);
+          if (index >= 0) _suppliers[index] = local;
+        });
+        _showMessage('تم حفظ تحديث المورد محليًا وبانتظار المزامنة: ${local.name}');
+      } catch (_) {
+        if (!mounted) return;
+        _showMessage(_friendlyError(error));
+      }
     }
   }
 
@@ -136,6 +157,40 @@ class SupplierModuleViewState extends State<SupplierModuleView> {
     );
     if (result == null) return;
     _showMessage('تم حفظ دفعة المورد.');
+  }
+
+  Future<void> _showDetailsDialog(Supplier supplier) async {
+    await showDialog<void>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: Text(supplier.name),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('الرمز: ${supplier.supplierCode}'),
+            if (supplier.contactName != null)
+              Text('جهة الاتصال: ${supplier.contactName}'),
+            if (supplier.phone != null)
+              Text('الهاتف: ${supplier.phone}'),
+            if (supplier.whatsApp != null)
+              Text('واتساب: ${supplier.whatsApp}'),
+            if (supplier.email != null)
+              Text('البريد الإلكتروني: ${supplier.email}'),
+            Text('النوع: ${supplier.supplierType}'),
+            Text('الحالة: ${supplier.status}'),
+            if (supplier.notes != null)
+              Text('الملاحظات: ${supplier.notes}'),
+          ],
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('إغلاق'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _showStatementDialog(Supplier supplier) async {
@@ -205,6 +260,7 @@ class SupplierModuleViewState extends State<SupplierModuleView> {
                                 final supplier = _suppliers[index];
                                 return Card(
                                   child: ListTile(
+                                    onTap: () => _showDetailsDialog(supplier),
                                     title: Text(supplier.name),
                                     subtitle: Column(
                                       crossAxisAlignment:
@@ -215,6 +271,10 @@ class SupplierModuleViewState extends State<SupplierModuleView> {
                                           Text('جهة الاتصال: ${supplier.contactName}'),
                                         if (supplier.phone != null)
                                           Text('الهاتف: ${supplier.phone}'),
+                                        if (supplier.whatsApp != null)
+                                          Text('واتساب: ${supplier.whatsApp}'),
+                                        if (supplier.email != null)
+                                          Text('البريد: ${supplier.email}'),
                                       ],
                                     ),
                                     trailing: Row(

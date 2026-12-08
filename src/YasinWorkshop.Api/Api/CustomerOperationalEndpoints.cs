@@ -105,8 +105,15 @@ public static class CustomerOperationalEndpoints
                 result.Customer.Name,
                 result.Customer.ContactName,
                 result.Customer.Phone,
+                result.Customer.WhatsApp,
                 result.Customer.Email,
+                result.Customer.RelationshipType,
+                result.Customer.DeliveryLocation,
                 result.Customer.Status,
+                result.Customer.IsArchived,
+                result.Customer.Notes,
+                result.Customer.CreatedAt,
+                result.Customer.UpdatedAt,
                 result.Message
             });
         });
@@ -155,9 +162,18 @@ public static class CustomerOperationalEndpoints
             {
                 customer.Id,
                 customer.Name,
+                customer.ContactName,
+                customer.Phone,
+                customer.WhatsApp,
+                customer.Email,
+                customer.RelationshipType,
+                customer.DeliveryLocation,
                 customer.Status,
                 customer.IsArchived,
-                customer.UpdatedAt
+                customer.Notes,
+                customer.CreatedAt,
+                customer.UpdatedAt,
+                Message = "Customer updated successfully."
             });
         });
 

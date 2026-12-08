@@ -53,13 +53,18 @@ void main() {
         employeeCode: 'EMP-1001',
         name: 'موظف محلي',
         phone: '0500000001',
+        whatsApp: '967700000001',
         email: 'emp@example.com',
         employeeType: 'Piece',
+        pieceUnitRate: 12.5,
       );
 
       final created = await service.saveEmployeeOffline(draft);
 
       expect(created.employeeCode, 'EMP-1001');
+      expect(created.phone, '0500000001');
+      expect(created.whatsApp, '967700000001');
+      expect(created.pieceUnitRate, 12.5);
       expect((await service.getLocalEmployees()).length, 1);
       expect((await service.getPendingOperations()).length, 1);
 

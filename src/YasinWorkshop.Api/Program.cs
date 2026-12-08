@@ -44,6 +44,7 @@ builder.Services.AddScoped<StatementOperationalService>();
 builder.Services.AddScoped<StatementPdfService>();
 builder.Services.AddScoped<MessagingAutomationService>();
 builder.Services.AddHostedService<MessagingBackgroundScheduler>();
+builder.Services.AddHostedService<MessagingOutboxWorker>();
 builder.Services.AddHttpClient("YasinWorkshop.LocalWhatsApp");
 builder.Services.AddSingleton<LocalWhatsAppGatewayProcessHost>();
 builder.Services.AddSingleton<IHostedService>(serviceProvider =>

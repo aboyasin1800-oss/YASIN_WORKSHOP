@@ -18,6 +18,7 @@ void main() {
         name: 'Supplier Local Proof',
         contactName: 'Local Contact',
         phone: '0500000001',
+        whatsApp: '967700000001',
         email: 'supplier.local@example.com',
         supplierType: 'General',
         status: 'Active',
@@ -27,6 +28,10 @@ void main() {
       final created = await service.saveSupplierOffline(draft);
 
       expect(created.supplierCode, 'SUP-LOCAL-1');
+      expect(created.phone, '0500000001');
+      expect(created.whatsApp, '967700000001');
+      expect(created.email, 'supplier.local@example.com');
+      expect(created.notes, 'Supplier offline proof');
       expect((await service.getLocalSuppliers()).length, 1);
       expect((await service.getPendingOperations()).length, 1);
 

@@ -98,6 +98,7 @@ class EmployeeOfflineService {
       startDate: draft.startDate,
       endDate: draft.endDate,
       notes: draft.notes,
+      pieceUnitRate: draft.pieceUnitRate,
       createdAt: now,
       updatedAt: now,
     );
@@ -118,6 +119,7 @@ class EmployeeOfflineService {
         'startDate': employee.startDate?.toUtc().toIso8601String(),
         'endDate': employee.endDate?.toUtc().toIso8601String(),
         'notes': employee.notes,
+        'pieceUnitRate': draft.pieceUnitRate,
         'createdAt': employee.createdAt?.toUtc().toIso8601String(),
         'updatedAt': employee.updatedAt?.toUtc().toIso8601String(),
       },
@@ -144,6 +146,7 @@ class EmployeeOfflineService {
         'startDate': employee.startDate?.toUtc().toIso8601String(),
         'endDate': employee.endDate?.toUtc().toIso8601String(),
         'notes': employee.notes,
+        'pieceUnitRate': draft.pieceUnitRate,
       },
       baseVersion: '',
       correlationId: 'employee-${employee.id}',
@@ -151,6 +154,66 @@ class EmployeeOfflineService {
     );
 
     return employee;
+  }
+
+  Future<Employee> updateEmployeeOffline(Employee employee, EmployeeDraft draft) async {
+    final now = DateTime.now().toUtc();
+    final updated = Employee(
+      id: employee.id,
+      employeeCode: draft.employeeCode,
+      name: draft.name,
+      phone: draft.phone,
+      whatsApp: draft.whatsApp,
+      email: draft.email,
+      employeeType: draft.employeeType,
+      status: draft.status,
+      isArchived: draft.isArchived,
+      startDate: draft.startDate,
+      endDate: draft.endDate,
+      notes: draft.notes,
+      pieceUnitRate: draft.pieceUnitRate,
+      createdAt: employee.createdAt,
+      updatedAt: now,
+    );
+
+    final payload = <String, dynamic>{
+      'id': employee.id,
+      'employeeCode': draft.employeeCode,
+      'name': draft.name,
+      'phone': draft.phone,
+      'whatsApp': draft.whatsApp,
+      'email': draft.email,
+      'employeeType': draft.employeeType,
+      'status': draft.status,
+      'isArchived': draft.isArchived,
+      'startDate': draft.startDate?.toUtc().toIso8601String(),
+      'endDate': draft.endDate?.toUtc().toIso8601String(),
+      'notes': draft.notes,
+      'pieceUnitRate': draft.pieceUnitRate,
+      'updatedAt': now.toIso8601String(),
+    };
+
+    await _store.saveLocalEntity(
+      'employee',
+      draft.employeeCode,
+      payload,
+      id: employee.id,
+      createdAt: employee.createdAt,
+      updatedAt: now,
+      syncState: SyncState.pending,
+    );
+
+    await _foundation.enqueueOperation(
+      entityType: 'employee',
+      entityId: employee.id,
+      operationType: 'update',
+      payload: payload,
+      baseVersion: '',
+      correlationId: 'employee-update-${employee.id}',
+      idempotencyKey: 'employee-update-${employee.id}-${now.microsecondsSinceEpoch}',
+    );
+
+    return updated;
   }
 
   Future<List<Employee>> getLocalEmployees() async {

@@ -905,17 +905,36 @@ WHERE (
     private static string? NormalizeDestination(string destination)
     {
         var normalized = destination.Trim();
-        if (normalized.StartsWith("+", StringComparison.Ordinal))
+        normalized = normalized.StartsWith("+", StringComparison.Ordinal) ? normalized[1..] : normalized;
+        normalized = normalized.Replace(" ", string.Empty).Replace("-", string.Empty).Replace("(", string.Empty).Replace(")", string.Empty);
+        normalized = normalized.StartsWith("00", StringComparison.Ordinal) ? normalized[2..] : normalized;
+
+        if (normalized.StartsWith("967", StringComparison.Ordinal) && normalized.Length == 12 && normalized[3] == '7')
         {
-            normalized = normalized[1..];
+            return normalized;
         }
 
-        if (normalized.Length is < 7 or > 15 || !normalized.All(char.IsDigit))
+        if (normalized.StartsWith("966", StringComparison.Ordinal) && normalized.Length is >= 12 and <= 12)
         {
-            return null;
+            return normalized;
         }
 
-        return $"+{normalized}";
+        if (normalized.StartsWith("05", StringComparison.Ordinal) && normalized.Length == 10)
+        {
+            return "966" + normalized[1..];
+        }
+
+        if (normalized.Length == 9 && normalized.StartsWith("7", StringComparison.Ordinal))
+        {
+            return "967" + normalized;
+        }
+
+        if (normalized.Length is >= 7 and <= 15 && normalized.All(char.IsDigit))
+        {
+            return normalized;
+        }
+
+        return null;
     }
 
     private static string BuildEffectivePayload(string? payload, string? attachmentReference, string? attachmentFileName, string? attachmentMimeType)

@@ -18,6 +18,7 @@ class LocalCustomerRecord {
     required this.name,
     required this.contactName,
     required this.phone,
+    this.whatsApp,
     required this.email,
     required this.relationshipType,
     required this.deliveryLocation,
@@ -33,6 +34,7 @@ class LocalCustomerRecord {
   final String name;
   final String? contactName;
   final String? phone;
+  final String? whatsApp;
   final String? email;
   final String relationshipType;
   final String? deliveryLocation;
@@ -49,6 +51,7 @@ class LocalCustomerRecord {
       'name': name,
       'contact_name': contactName,
       'phone': phone,
+      'whats_app': whatsApp,
       'email': email,
       'relationship_type': relationshipType,
       'delivery_location': deliveryLocation,
@@ -67,6 +70,7 @@ class LocalCustomerRecord {
       name: map['name'] as String,
       contactName: map['contact_name'] as String?,
       phone: map['phone'] as String?,
+      whatsApp: map['whats_app'] as String?,
       email: map['email'] as String?,
       relationshipType: map['relationship_type'] as String? ?? 'Wholesale',
       deliveryLocation: map['delivery_location'] as String?,
@@ -129,7 +133,7 @@ class LocalSqliteStore {
 
     _database = await openDatabase(
       databasePath,
-      version: 3,
+      version: 4,
       onCreate: _createSchema,
       onUpgrade: _upgradeSchema,
     );
@@ -180,6 +184,7 @@ class LocalSqliteStore {
         name TEXT NOT NULL,
         contact_name TEXT,
         phone TEXT,
+        whats_app TEXT,
         email TEXT,
         relationship_type TEXT NOT NULL DEFAULT 'Wholesale',
         delivery_location TEXT,
@@ -319,6 +324,10 @@ class LocalSqliteStore {
       ''');
       await db.execute('CREATE INDEX IF NOT EXISTS ix_local_customer_piece_batches_customer ON local_customer_piece_batches (customer_id, operation_date);');
       await db.execute('CREATE INDEX IF NOT EXISTS ix_local_customer_pieces_batch ON local_customer_pieces (batch_id);');
+    }
+
+    if (oldVersion < 4) {
+      await _addColumnIfMissing(db, 'local_customers', 'whats_app', 'TEXT');
     }
 
     if (oldVersion < 3) {

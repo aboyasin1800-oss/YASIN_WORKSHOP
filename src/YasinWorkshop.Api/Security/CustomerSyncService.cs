@@ -89,7 +89,12 @@ public sealed class CustomerSyncService
         var email = payloadNode["email"]?.GetValue<string>() ?? string.Empty;
         var contactName = payloadNode["contactName"]?.GetValue<string>();
         var phone = payloadNode["phone"]?.GetValue<string>();
+        var whatsApp = payloadNode["whatsApp"]?.GetValue<string>() ?? payloadNode["whats_app"]?.GetValue<string>();
         var relationshipType = payloadNode["relationshipType"]?.GetValue<string>() ?? "Wholesale";
+        var deliveryLocation = payloadNode["deliveryLocation"]?.GetValue<string>() ?? payloadNode["delivery_location"]?.GetValue<string>();
+        var status = payloadNode["status"]?.GetValue<string>() ?? "Active";
+        var isArchived = payloadNode["isArchived"]?.GetValue<bool>() ?? false;
+        var notes = payloadNode["notes"]?.GetValue<string>();
 
         if (string.Equals(request.OperationType, "create", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(request.OperationType, "upsert", StringComparison.OrdinalIgnoreCase))
@@ -112,9 +117,13 @@ public sealed class CustomerSyncService
                 Name = name,
                 ContactName = contactName,
                 Phone = phone,
+                WhatsApp = string.IsNullOrWhiteSpace(whatsApp) ? null : whatsApp.Trim(),
                 Email = email,
                 RelationshipType = relationshipType,
-                Status = "Active",
+                DeliveryLocation = string.IsNullOrWhiteSpace(deliveryLocation) ? null : deliveryLocation.Trim(),
+                Status = status,
+                IsArchived = isArchived,
+                Notes = string.IsNullOrWhiteSpace(notes) ? null : notes.Trim(),
                 CreatedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow
             };
@@ -142,8 +151,13 @@ public sealed class CustomerSyncService
             customer.Name = name;
             customer.ContactName = contactName;
             customer.Phone = phone;
+            customer.WhatsApp = string.IsNullOrWhiteSpace(whatsApp) ? null : whatsApp.Trim();
             customer.Email = email;
             customer.RelationshipType = relationshipType;
+            customer.DeliveryLocation = string.IsNullOrWhiteSpace(deliveryLocation) ? null : deliveryLocation.Trim();
+            customer.Status = status;
+            customer.IsArchived = isArchived;
+            customer.Notes = string.IsNullOrWhiteSpace(notes) ? null : notes.Trim();
             customer.UpdatedAt = DateTime.UtcNow;
             await _dbContext.SaveChangesAsync();
 
@@ -295,9 +309,13 @@ public sealed class CustomerSyncService
                     name = customer.Name,
                     email = customer.Email,
                     phone = customer.Phone,
+                    whatsApp = customer.WhatsApp,
                     contactName = customer.ContactName,
                     relationshipType = customer.RelationshipType,
+                    deliveryLocation = customer.DeliveryLocation,
                     status = customer.Status,
+                    isArchived = customer.IsArchived,
+                    notes = customer.Notes,
                     updatedAt = customer.UpdatedAt ?? customer.CreatedAt
                 })
             })
