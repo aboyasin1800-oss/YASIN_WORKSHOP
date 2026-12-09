@@ -350,6 +350,7 @@ test('web driver supports the installed whatsapp-web.js message contract and blo
   session.driver = { send: async () => null };
   await assert.rejects(session.send({ text: 'final' }), { code: 'SEND_UNCONFIRMED' });
   assert.equal(session.status().lastError, 'SEND_UNCONFIRMED');
+  assert.equal(session.status().readyToSend, false);
 
   session.driver = { send: async () => { throw new Error('secret post-send exception'); } };
   await assert.rejects(session.send({ text: 'final' }), { code: 'SEND_UNCONFIRMED' });

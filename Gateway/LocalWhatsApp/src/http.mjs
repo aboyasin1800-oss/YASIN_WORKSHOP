@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { timingSafeEqual, createHash } from 'node:crypto';
-import { GatewayError, normalizeCustomerMessageId } from './session.mjs';
+import { GatewayError } from './session.mjs';
 
 const hash = value => createHash('sha256').update(value).digest();
 const actions = new Set(['link', 'disconnect', 'logout', 'reconnect', 'replace']);
@@ -134,7 +134,7 @@ export function gatewayServer(manager, { token, testRecipient = '', mediaOrigin 
       } else if (request.method === 'POST' && path === '/messages/send') {
         const body = await jsonBody(request);
         if (!body || typeof body !== 'object' || Array.isArray(body)
-          || Object.keys(body).some(key => !['recipient', 'text', 'imageUrl', 'media', 'customerMessageId'].includes(key))
+          || Object.keys(body).some(key => !['recipient', 'text', 'imageUrl', 'media'].includes(key))
           || typeof body.recipient !== 'string' || !/^[1-9][0-9]{7,14}$/.test(body.recipient)
           || typeof body.text !== 'string' || !body.text.trim()
           || (body.text.length > 4096 ? (() => { throw new GatewayError('INVALID_MESSAGE', 413); })() : false)
@@ -149,7 +149,6 @@ export function gatewayServer(manager, { token, testRecipient = '', mediaOrigin 
           throw new GatewayError('INVALID_MESSAGE', 400);
         }
 
-        const key = normalizeCustomerMessageId(body.customerMessageId);
         let media = null;
         let loadRemoteMedia;
         if (body.media != null) {
@@ -171,21 +170,18 @@ export function gatewayServer(manager, { token, testRecipient = '', mediaOrigin 
             safeStageLog('media-validation', { status: 'remote-media-ready', mimeType: downloaded.mimeType, bytes: Buffer.byteLength(downloaded.base64, 'base64') });
             return downloaded;
           };
-          if (key === null) media = await fetchMedia();
-          else loadRemoteMedia = fetchMedia;
+          loadRemoteMedia = fetchMedia;
         }
 
         safeStageLog('send-gateway', {
           status: 'before-send-message',
           pid: process.pid,
-          customerMessageId: key,
         });
-        const result = await manager.send({ recipient: body.recipient, text: body.text, media, customerMessageId: body.customerMessageId },
+        const result = await manager.send({ recipient: body.recipient, text: body.text, media },
           { imageUrl: body.imageUrl || null, loadMedia: loadRemoteMedia });
         safeStageLog('send-gateway', {
           status: 'after-send-message',
           pid: process.pid,
-          customerMessageId: key,
           outcome: result?.outcome ?? 'unknown',
           providerMessageIdPresent: Boolean(result?.providerMessageId),
         });

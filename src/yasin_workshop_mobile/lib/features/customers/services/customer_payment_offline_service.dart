@@ -7,10 +7,12 @@ import '../../../core/offline/local_sync_store.dart';
 import '../../../core/offline/sync_models.dart';
 
 String? customerPaymentIdFromResponse(Map<String, dynamic>? response) {
-  final payment = response?['Payment'] is Map<String, dynamic>
-      ? response!['Payment'] as Map<String, dynamic>
+  final paymentValue = response?['payment'] ?? response?['Payment'];
+  final payment = paymentValue is Map
+      ? paymentValue.cast<String, dynamic>()
       : null;
-  final id = (payment?['Id'] ?? payment?['id'])?.toString().trim() ?? '';
+  final idValue = payment?['id'] ?? payment?['Id'];
+  final id = idValue?.toString().trim() ?? '';
   return id.isEmpty ? null : id;
 }
 
@@ -227,8 +229,9 @@ class CustomerPaymentOfflineService {
       if (response.statusCode >= 200 && response.statusCode < 300) {
         final decoded = jsonDecode(response.body);
         final result = decoded is Map<String, dynamic> ? decoded : null;
-        final payment = result?['Payment'] is Map<String, dynamic>
-            ? result!['Payment'] as Map<String, dynamic>
+        final paymentValue = result?['payment'] ?? result?['Payment'];
+        final payment = paymentValue is Map
+            ? paymentValue.cast<String, dynamic>()
             : null;
         final paymentId = customerPaymentIdFromResponse(result);
         if (paymentId == null) {

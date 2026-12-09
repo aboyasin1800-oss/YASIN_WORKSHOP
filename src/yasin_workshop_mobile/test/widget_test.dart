@@ -580,8 +580,9 @@ void main() {
   });
 
   test('Customer payment contract rejects missing official ID and classifies 400/409 offline-safe', () {
-    expect(customerPaymentIdFromResponse({'Payment': {'Id': 'official-payment-id'}}), 'official-payment-id');
-    expect(customerPaymentIdFromResponse({'Payment': {'Id': ''}}), isNull);
+    expect(customerPaymentIdFromResponse({'payment': {'id': 'official-payment-id'}}), 'official-payment-id');
+    expect(customerPaymentIdFromResponse({'Payment': {'Id': 'legacy-payment-id'}}), 'legacy-payment-id');
+    expect(customerPaymentIdFromResponse({'payment': {'id': ''}}), isNull);
     expect(customerPaymentIdFromResponse({'Payment': null}), isNull);
     expect(isNetworkSaveError(const OperationalApiException(400, 'invalid')), isFalse);
     expect(isNetworkSaveError(const OperationalApiException(409, 'conflict')), isFalse);
@@ -613,8 +614,8 @@ void main() {
       ),
       client: _FakeClient({
         'https://localhost:7262/api/customers/22222222-2222-2222-2222-222222222222/payments': jsonEncode({
-          'Payment': {
-            'Id': 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+          'payment': {
+            'id': 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
             'OperationDate': '2026-12-07T00:00:00Z',
             'Amount': 20000,
             'Status': 'Posted',

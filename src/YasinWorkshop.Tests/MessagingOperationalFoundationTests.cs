@@ -319,6 +319,8 @@ public sealed class MessagingOperationalFoundationTests
         Assert.Equal("RetryScheduled", entry.Status);
         Assert.Equal(1, entry.AttemptCount);
         Assert.True(entry.NextAttemptAt > DateTime.UtcNow);
+        Assert.Null(entry.ClaimToken);
+        Assert.Null(entry.ClaimedAt);
         Assert.Equal(1, await dbContext.MessageAttempts.CountAsync(x => x.MessageOutboxId == entry.Id));
         Assert.True(await dbContext.Customers.AnyAsync(x => x.Id == customerId));
     }
@@ -372,8 +374,21 @@ public sealed class MessagingOperationalFoundationTests
         Assert.Equal(1, entry.AttemptCount);
         Assert.Null(entry.NextAttemptAt);
         Assert.NotNull(entry.CompletedAt);
+        Assert.Null(entry.ClaimToken);
+        Assert.Null(entry.ClaimedAt);
+        Assert.Null(entry.NextAttemptAt);
         Assert.StartsWith("UNCONFIRMED:", entry.FailureMessage, StringComparison.Ordinal);
         Assert.Single(await dbContext.MessageAttempts.Where(x => x.MessageOutboxId == entry.Id).ToListAsync());
+    }
+
+    [Fact]
+    public void EmptyOutboxBackoffDoublesAndCapsAtConfiguredMax()
+    {
+        Assert.Equal(2, MessagingOutboxWorker.NextEmptyBackoffSeconds(1, 1, 10));
+        Assert.Equal(4, MessagingOutboxWorker.NextEmptyBackoffSeconds(2, 1, 10));
+        Assert.Equal(8, MessagingOutboxWorker.NextEmptyBackoffSeconds(4, 1, 10));
+        Assert.Equal(10, MessagingOutboxWorker.NextEmptyBackoffSeconds(8, 1, 10));
+        Assert.Equal(10, MessagingOutboxWorker.NextEmptyBackoffSeconds(10, 1, 10));
     }
 
     [Fact]

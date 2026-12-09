@@ -51,7 +51,10 @@ export class SessionManager {
   }
 
   status() {
-    const readyToSend = this.state === 'Connected' && this.saved.linked && !!this.currentNumber;
+    const readyToSend = this.state === 'Connected'
+      && this.saved.linked
+      && !!this.currentNumber
+      && !['SEND_UNCONFIRMED', 'CURRENT_NUMBER_UNCONFIRMED', 'SESSION_CONNECTION_FAILED', 'CONNECTION_LOST'].includes(this.lastError);
     const gatewayAvailable = this.state !== 'Unavailable' && this.state !== 'Error' && this.state !== 'NotLinked';
     const ownerActionRequired = this.state === 'NotLinked' || this.state === 'LoggedOut' || this.state === 'Error' || (this.state === 'Disconnected' && !this.saved.linked);
     const warning = readyToSend ? null
@@ -216,44 +219,31 @@ export class SessionManager {
   }
 
   async send(message, { imageUrl = null, loadMedia } = {}) {
-    const key = normalizeCustomerMessageId(message.customerMessageId);
-    const fingerprint = key === null ? null : sendFingerprint(message, imageUrl);
-    const fingerprints = this.saved.sendFingerprintsByCustomerMessageId ?? {};
-    if (key !== null) {
-      const active = this.activeSend;
-      if (active?.key === key) {
-        if (active.fingerprint !== fingerprint) throw new GatewayError('IDEMPOTENCY_CONFLICT');
-        logSendReplay();
-        return active.result;
-      }
-      if (Object.hasOwn(fingerprints, key)) {
-        if (fingerprints[key] !== fingerprint) throw new GatewayError('IDEMPOTENCY_CONFLICT');
-        logSendReplay();
-        const providerMessageId = this.providerIdsByCustomerMessageId.get(key);
-        if (typeof providerMessageId !== 'string' || !providerMessageId) throw new GatewayError('SEND_UNCONFIRMED', 502);
-        return sentResult(providerMessageId);
-      }
-      if (this.providerIdsByCustomerMessageId.has(key)) throw new GatewayError('IDEMPOTENCY_CONFLICT');
-    }
-
     if (this.busy) throw new GatewayError('BUSY');
-    const result = this.exclusive(async () => {
+    return this.exclusive(async () => {
       if (loadMedia) message = { ...message, media: await loadMedia() };
       if (this.state !== 'Connected' || !this.driver) throw new GatewayError('NOT_CONNECTED', 503);
-      if (key !== null) {
-        this.persist({ sendFingerprintsByCustomerMessageId: { ...fingerprints, [key]: fingerprint } });
-      }
       try {
         const providerMessageId = await this.driver.send(message);
-        if (typeof providerMessageId !== 'string' || !providerMessageId) throw new GatewayError('SEND_UNCONFIRMED', 502);
-        if (key !== null) {
-          this.persist({ providerIdsByCustomerMessageId: {
-            ...Object.fromEntries(this.providerIdsByCustomerMessageId), [key]: providerMessageId,
-          } });
-          this.providerIdsByCustomerMessageId.set(key, providerMessageId);
+        if (typeof providerMessageId !== 'string' || !providerMessageId) {
+          this.lastError = 'SEND_UNCONFIRMED';
+          console.error(JSON.stringify({
+            marker: 'LOCAL_WA_SAFE_OBSERVABILITY',
+            stage: 'session-send-failed',
+            outcome: 'unconfirmed',
+            errorCode: 'SEND_UNCONFIRMED',
+          }));
+          throw new GatewayError('SEND_UNCONFIRMED', 502);
         }
+        this.lastError = null;
         return sentResult(providerMessageId);
       } catch (error) {
+        if (error instanceof GatewayError && error.code === 'NOT_CONNECTED') {
+          throw error;
+        }
+        if (error instanceof GatewayError && error.code === 'BUSY') {
+          throw error;
+        }
         this.lastError = 'SEND_UNCONFIRMED';
         console.error(JSON.stringify({
           marker: 'LOCAL_WA_SAFE_OBSERVABILITY',
@@ -264,9 +254,5 @@ export class SessionManager {
         throw new GatewayError('SEND_UNCONFIRMED', 502);
       }
     });
-    if (key === null) return result;
-    this.activeSend = { key, fingerprint, result };
-    try { return await result; }
-    finally { if (this.activeSend?.result === result) this.activeSend = null; }
   }
 }

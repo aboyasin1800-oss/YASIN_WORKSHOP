@@ -141,11 +141,12 @@ class _CustomerAddPaymentScreenState
         idempotencyKey: idempotencyKey,
       );
 
-      final payment = response['Payment'] is Map<String, dynamic>
-          ? response['Payment'] as Map<String, dynamic>
+      final paymentValue = response['payment'] ?? response['Payment'];
+      final payment = paymentValue is Map
+          ? paymentValue.cast<String, dynamic>()
           : null;
-      final paymentId = (payment?['Id'] ?? payment?['id'])?.toString().trim() ?? '';
-      if (paymentId.isEmpty) {
+      final paymentId = customerPaymentIdFromResponse(response);
+      if (paymentId == null) {
         if (!mounted) return;
         setState(() {
           _isSaving = false;

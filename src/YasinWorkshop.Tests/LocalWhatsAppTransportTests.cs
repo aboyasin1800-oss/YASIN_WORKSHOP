@@ -40,10 +40,68 @@ public sealed class LocalWhatsAppTransportTests
             CorrelationId = "customer-daily-fixture"
         });
 
+        Assert.Equal(1, fixture.StatusCallCount);
+        Assert.Equal(1, fixture.StatusCallCount);
+        Assert.Equal(1, fixture.SendCallCount);
         Assert.Equal(isSuccess, result.IsSuccess);
         Assert.Equal(isRetryable, result.IsRetryable);
         Assert.Equal(isUnconfirmed, result.IsUnconfirmed);
         Assert.Equal(providerReference, result.ProviderReference);
+        if (statusCode == HttpStatusCode.BadGateway)
+        {
+            Assert.Equal("SEND_UNCONFIRMED", result.ErrorMessage);
+        }
+    }
+
+    [Fact]
+    public async Task ReadyFixtureStatusIsParsedWithoutSend()
+    {
+        using var fixture = new GatewayFixture(HttpStatusCode.OK, "{\"outcome\":\"Sent\",\"providerMessageId\":\"wamid.test\"}");
+        var status = await fixture.Client.StatusAsync(CancellationToken.None);
+
+        Assert.True(status.ReadyToSend);
+        Assert.True(status.Linked);
+        Assert.Equal("Connected", status.State);
+        Assert.Equal(1, fixture.StatusCallCount);
+        Assert.Equal(0, fixture.SendCallCount);
+    }
+
+    [Fact]
+    public async Task NotReadySessionBlocksPostBeforeGatewaySend()
+    {
+        using var fixture = new GatewayFixture(HttpStatusCode.OK, "{\"outcome\":\"Sent\",\"providerMessageId\":\"wamid.test\"}", readyToSend: false);
+        var transport = new LocalWhatsAppTransport(fixture.Client);
+
+        var result = await transport.SendAsync(new MessageTransportRequest
+        {
+            Destination = "967777123456",
+            RenderedContent = "fixture only",
+            CorrelationId = "not-ready-fixture"
+        });
+
+        Assert.False(result.IsSuccess);
+        Assert.True(result.IsRetryable);
+        Assert.Equal("LOCAL_GATEWAY_NOT_READY", result.ErrorMessage);
+        Assert.Equal(0, fixture.SendCallCount);
+    }
+
+    [Fact]
+    public async Task InactiveLocalProviderBlocksPostBeforeSessionCheck()
+    {
+        using var fixture = new GatewayFixture(HttpStatusCode.OK, "{\"outcome\":\"Sent\",\"providerMessageId\":\"wamid.test\"}", activeProvider: "None");
+        var transport = new LocalWhatsAppTransport(fixture.Client);
+
+        var result = await transport.SendAsync(new MessageTransportRequest
+        {
+            Destination = "967777123456",
+            RenderedContent = "fixture only",
+            CorrelationId = "inactive-provider-fixture"
+        });
+
+        Assert.False(result.IsSuccess);
+        Assert.False(result.IsRetryable);
+        Assert.Equal("LOCAL_WHATSAPP_NOT_ACTIVE", result.ErrorMessage);
+        Assert.Equal(0, fixture.SendCallCount);
     }
 
     [Fact]
@@ -71,8 +129,11 @@ public sealed class LocalWhatsAppTransportTests
         private readonly string _directory;
 
         public LocalWhatsAppGatewayClient Client { get; }
+        public int SendCallCount => _handler.SendCallCount;
+        public int StatusCallCount => _handler.StatusCallCount;
+        private readonly StubHandler _handler;
 
-        public GatewayFixture(HttpStatusCode statusCode, string json, bool throwRequestException = false)
+        public GatewayFixture(HttpStatusCode statusCode, string json, bool throwRequestException = false, bool readyToSend = true, string activeProvider = "Local")
         {
             _previousLocalAppData = Environment.GetEnvironmentVariable("LOCALAPPDATA") ?? string.Empty;
             _previousLinuxToken = Environment.GetEnvironmentVariable("YASIN_WORKSHOP_LOCAL_WHATSAPP_GATEWAY_TOKEN") ?? string.Empty;
@@ -87,11 +148,14 @@ public sealed class LocalWhatsAppTransportTests
                 .AddInMemoryCollection(new Dictionary<string, string?>
                 {
                     ["Messaging:LocalWhatsApp:BaseUrl"] = "http://127.0.0.1:5201",
-                    ["Messaging:LocalWhatsApp:TimeoutSeconds"] = "30"
+                    ["Messaging:LocalWhatsApp:TimeoutSeconds"] = "30",
+                    ["Messaging:LocalWhatsApp:Enabled"] = "true",
+                    ["Messaging:ActiveWhatsAppProvider"] = activeProvider
                 })
                 .Build();
 
-            var handler = new StubHandler(statusCode, json, throwRequestException);
+            var handler = new StubHandler(statusCode, json, throwRequestException, readyToSend);
+            _handler = handler;
             var httpClient = new HttpClient(handler);
             var factory = new StubHttpClientFactory(httpClient);
             Client = new LocalWhatsAppGatewayClient(factory, configuration);
@@ -112,16 +176,36 @@ public sealed class LocalWhatsAppTransportTests
             private readonly HttpStatusCode _statusCode;
             private readonly string _json;
             private readonly bool _throwRequestException;
+            private readonly bool _readyToSend;
 
-            public StubHandler(HttpStatusCode statusCode, string json, bool throwRequestException)
+            public int SendCallCount { get; private set; }
+            public int StatusCallCount { get; private set; }
+
+            public StubHandler(HttpStatusCode statusCode, string json, bool throwRequestException, bool readyToSend)
             {
                 _statusCode = statusCode;
                 _json = json;
                 _throwRequestException = throwRequestException;
+                _readyToSend = readyToSend;
             }
 
             protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             {
+                if (request.RequestUri?.AbsolutePath == "/session/status")
+                {
+                    StatusCallCount += 1;
+                    var statusJson = $"{{\"state\":\"Connected\",\"linked\":true,\"readyToSend\":{(_readyToSend ? "true" : "false")},\"gatewayAvailable\":true,\"ownerActionRequired\":false}}";
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(statusJson, Encoding.UTF8, "application/json")
+                    });
+                }
+
+                if (request.RequestUri?.AbsolutePath == "/messages/send")
+                {
+                    SendCallCount += 1;
+                }
+
                 if (_throwRequestException)
                 {
                     throw new HttpRequestException("fixture transport exception");

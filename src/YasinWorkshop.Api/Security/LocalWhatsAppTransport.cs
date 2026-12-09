@@ -1,8 +1,6 @@
 using System.Globalization;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
 namespace YasinWorkshop.Api.Security;
@@ -30,7 +28,8 @@ public sealed class LocalWhatsAppGatewayClient
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly LocalWhatsAppGatewayProcessHost? _processHost;
     private readonly Uri _baseUri;
-    private readonly TimeSpan _timeout;
+    private readonly bool _enabled;
+    private readonly string _activeProvider;
 
     public LocalWhatsAppGatewayClient(
         IHttpClientFactory httpClientFactory,
@@ -50,8 +49,8 @@ public sealed class LocalWhatsAppGatewayClient
         }
 
         _baseUri = new Uri(baseUri.ToString().TrimEnd('/') + '/');
-        var configuredTimeout = configuration.GetValue<int>("Messaging:LocalWhatsApp:TimeoutSeconds");
-        _timeout = TimeSpan.FromSeconds(configuredTimeout is > 0 and <= 120 ? configuredTimeout : 30);
+        _enabled = configuration.GetValue<bool>("Messaging:LocalWhatsApp:Enabled");
+        _activeProvider = configuration["Messaging:ActiveWhatsAppProvider"]?.Trim() ?? "Local";
     }
 
     public async Task<bool> HealthAsync(CancellationToken cancellationToken = default)
@@ -133,7 +132,40 @@ public sealed class LocalWhatsAppGatewayClient
 
     public async Task<MessageTransportResult> SendAsync(MessageTransportRequest request, CancellationToken cancellationToken = default)
     {
-        var customerMessageId = CreateCustomerMessageId(request.CorrelationId, request.RecipientReference, request.RenderedContent);
+        if (!_enabled)
+        {
+            return new MessageTransportResult
+            {
+                Outcome = MessageTransportOutcome.PermanentFailure,
+                IsRetryable = false,
+                ErrorMessage = "LOCAL_WHATSAPP_DISABLED"
+            };
+        }
+
+        if (!string.Equals(_activeProvider, "Local", StringComparison.OrdinalIgnoreCase))
+        {
+            return new MessageTransportResult
+            {
+                Outcome = MessageTransportOutcome.PermanentFailure,
+                IsRetryable = false,
+                ErrorMessage = "LOCAL_WHATSAPP_NOT_ACTIVE"
+            };
+        }
+
+        var session = await StatusAsync(cancellationToken);
+        if (!session.ReadyToSend
+            || session.State != "Connected"
+            || !session.Linked
+            || !session.GatewayAvailable)
+        {
+            return new MessageTransportResult
+            {
+                Outcome = MessageTransportOutcome.RetryableFailure,
+                IsRetryable = true,
+                ErrorMessage = "LOCAL_GATEWAY_NOT_READY"
+            };
+        }
+
         object? media = null;
         if (!string.IsNullOrWhiteSpace(request.AttachmentReference)
             || !string.IsNullOrWhiteSpace(request.AttachmentFileName)
@@ -162,7 +194,6 @@ public sealed class LocalWhatsAppGatewayClient
         {
             recipient = request.Destination,
             text = request.RenderedContent,
-            customerMessageId,
             media
         };
 
@@ -245,6 +276,18 @@ public sealed class LocalWhatsAppGatewayClient
                 };
             }
 
+            if (response.StatusCode == System.Net.HttpStatusCode.BadGateway
+                && string.Equals(code, "SEND_UNCONFIRMED", StringComparison.OrdinalIgnoreCase))
+            {
+                return new MessageTransportResult
+                {
+                    Outcome = MessageTransportOutcome.Unconfirmed,
+                    IsUnconfirmed = true,
+                    IsRetryable = false,
+                    ErrorMessage = "SEND_UNCONFIRMED"
+                };
+            }
+
             if (response.StatusCode is System.Net.HttpStatusCode.BadRequest
                 or System.Net.HttpStatusCode.Unauthorized
                 or System.Net.HttpStatusCode.NotFound
@@ -312,13 +355,22 @@ public sealed class LocalWhatsAppGatewayClient
             && numberElement.ValueKind == JsonValueKind.String
                 ? numberElement.GetString()
                 : null;
+        var lastError = payload.TryGetProperty("lastError", out var lastErrorElement)
+            && lastErrorElement.ValueKind == JsonValueKind.String
+                ? lastErrorElement.GetString()
+                : null;
+        var readyReported = payload.TryGetProperty("readyToSend", out var readyElement)
+            && readyElement.ValueKind == JsonValueKind.True;
+        var readyToSend = readyReported
+            && string.IsNullOrWhiteSpace(lastError)
+            && !string.Equals(lastError, "SEND_UNCONFIRMED", StringComparison.OrdinalIgnoreCase);
 
         return new LocalWhatsAppGatewayStatus
         {
             State = state,
             CurrentNumber = currentNumber,
             Linked = payload.TryGetProperty("linked", out var linkedElement) && linkedElement.ValueKind == JsonValueKind.True,
-            ReadyToSend = payload.TryGetProperty("readyToSend", out var readyElement) && readyElement.ValueKind == JsonValueKind.True,
+            ReadyToSend = readyToSend,
             GatewayAvailable = payload.TryGetProperty("gatewayAvailable", out var gatewayElement)
                 ? gatewayElement.ValueKind == JsonValueKind.True
                 : state is not ("Unavailable" or "Error"),
@@ -347,7 +399,6 @@ public sealed class LocalWhatsAppGatewayClient
         }
 
         var client = _httpClientFactory.CreateClient("YasinWorkshop.LocalWhatsApp");
-        client.Timeout = _timeout;
         return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
     }
 
@@ -433,21 +484,6 @@ public sealed class LocalWhatsAppGatewayClient
         return token;
     }
 
-    private static long CreateCustomerMessageId(string? correlationId, string? recipientReference, string renderedContent)
-    {
-        var seed = $"{correlationId?.Trim()}|{recipientReference?.Trim()}|{renderedContent}";
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(seed));
-        var modulus = 9007199254740991UL;
-        Span<byte> firstEight = stackalloc byte[8];
-        hash.AsSpan(0, 8).CopyTo(firstEight);
-        if (BitConverter.IsLittleEndian)
-        {
-            firstEight.Reverse();
-        }
-
-        var value = (BitConverter.ToUInt64(firstEight) % modulus) + 1UL;
-        return checked((long)value);
-    }
 }
 
 public sealed class LocalWhatsAppTransport : IMessageTransport

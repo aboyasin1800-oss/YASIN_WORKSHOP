@@ -45,7 +45,12 @@ builder.Services.AddScoped<StatementPdfService>();
 builder.Services.AddScoped<MessagingAutomationService>();
 builder.Services.AddHostedService<MessagingBackgroundScheduler>();
 builder.Services.AddHostedService<MessagingOutboxWorker>();
-builder.Services.AddHttpClient("YasinWorkshop.LocalWhatsApp");
+builder.Services.AddHttpClient("YasinWorkshop.LocalWhatsApp", (serviceProvider, client) =>
+{
+    var configuration = serviceProvider.GetRequiredService<IConfiguration>();
+    var timeoutSeconds = configuration.GetValue<int>("Messaging:LocalWhatsApp:TimeoutSeconds");
+    client.Timeout = TimeSpan.FromSeconds(timeoutSeconds is > 0 and <= 120 ? timeoutSeconds : 30);
+});
 builder.Services.AddSingleton<LocalWhatsAppGatewayProcessHost>();
 builder.Services.AddSingleton<IHostedService>(serviceProvider =>
     serviceProvider.GetRequiredService<LocalWhatsAppGatewayProcessHost>());

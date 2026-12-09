@@ -54,31 +54,24 @@ test('health is independent of WhatsApp and responses cannot be cached', async c
   assert.equal((await (await call('/session/link-material')).json()).value, null);
 });
 
-test('idempotency HTTP serializes a cached result and rejects changed media with 409', async context => {
+test('HTTP send accepts the LUMAR-shaped payload without customerMessageId', async context => {
   const { call, manager } = await host(context);
   manager.state = 'Connected';
   let providerCalls = 0;
   manager.driver = { send: async () => { providerCalls += 1; return 'wamid.http'; } };
   const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-  const message = { customerMessageId: 501, recipient: '966000000000', text: 'fixture only',
+  const message = { recipient: '966000000000', text: 'fixture only',
     media: { mimeType: 'image/png', filename: 'fixture.png', base64: png.toString('base64') } };
-  const [first, replay] = await Promise.all([call('/messages/send', message), call('/messages/send', message)]);
-  assert.equal(first.status, 200);
-  assert.equal(replay.status, 200);
-  const sent = await first.json();
-  assert.deepEqual(sent, { outcome: 'Sent', providerMessageId: 'wamid.http', retryable: false });
-  assert.deepEqual(await replay.json(), sent);
-
-  const changed = await call('/messages/send', { ...message,
-    media: { ...message.media, base64: Buffer.concat([png, Buffer.from([1])]).toString('base64') } });
-  assert.equal(changed.status, 409);
-  assert.deepEqual(await changed.json(), { code: 'IDEMPOTENCY_CONFLICT', outcome: 'Failed', retryable: false });
-  const lookup = await call('/session/provider-id/501');
-  assert.deepEqual(await lookup.json(), { customerMessageId: 501, providerMessageId: 'wamid.http', ackLevel: null, status: null, occurredAtUtc: null });
+  const response = await call('/messages/send', message);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { outcome: 'Sent', providerMessageId: 'wamid.http', retryable: false });
   assert.equal(providerCalls, 1);
+
+  const rejected = await call('/messages/send', { ...message, customerMessageId: 501 });
+  assert.equal(rejected.status, 400);
 });
 
-test('idempotency HTTP replays a URL-backed message without downloading the media again', async context => {
+test('URL-backed message media is accepted by the HTTP send contract', async context => {
   let mediaDownloads = 0;
   const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
   const mediaServer = createServer((request, response) => {
@@ -98,14 +91,9 @@ test('idempotency HTTP replays a URL-backed message without downloading the medi
     assert.equal(media.base64, png.toString('base64'));
     return 'wamid.url';
   } };
-  const message = { customerMessageId: 502, recipient: '966000000000', text: 'fixture only', imageUrl: `${mediaOrigin}/image` };
+  const message = { recipient: '966000000000', text: 'fixture only', imageUrl: `${mediaOrigin}/image` };
   const first = await call('/messages/send', message);
-  const replay = await call('/messages/send', message);
   assert.equal(first.status, 200);
-  assert.equal(replay.status, 200);
-  assert.deepEqual(await replay.json(), await first.json());
-  const changed = await call('/messages/send', { ...message, imageUrl: `${mediaOrigin}/different-image` });
-  assert.equal(changed.status, 409);
   assert.equal(mediaDownloads, 1);
   assert.equal(providerCalls, 1);
 });

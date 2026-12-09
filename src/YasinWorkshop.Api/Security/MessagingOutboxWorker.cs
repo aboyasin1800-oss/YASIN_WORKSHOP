@@ -19,13 +19,38 @@ public sealed class MessagingOutboxWorker : BackgroundService
         _logger = logger;
     }
 
+    public static int NextEmptyBackoffSeconds(int current, int initial, int max)
+    {
+        var normalizedInitial = Math.Clamp(initial, 1, 3600);
+        var normalizedMax = Math.Clamp(max, normalizedInitial, 3600);
+        var normalizedCurrent = Math.Clamp(current, normalizedInitial, normalizedMax);
+        if (normalizedCurrent >= normalizedMax)
+        {
+            return normalizedMax;
+        }
+        return Math.Min(normalizedMax, normalizedCurrent * 2);
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var pollingSeconds = _configuration.GetValue<int>("Messaging:Outbox:PollingSeconds");
-        if (pollingSeconds < 1)
+        var initialEmptyBackoff = _configuration.GetValue<int>("Messaging:Outbox:EmptyQueueInitialDelaySeconds");
+        if (initialEmptyBackoff < 1)
         {
-            pollingSeconds = 5;
+            initialEmptyBackoff = _configuration.GetValue<int>("Messaging:Outbox:PollingSeconds");
         }
+        if (initialEmptyBackoff < 1)
+        {
+            initialEmptyBackoff = 1;
+        }
+
+        var maxEmptyBackoff = _configuration.GetValue<int>("Messaging:Outbox:EmptyQueueMaxDelaySeconds");
+        if (maxEmptyBackoff < initialEmptyBackoff)
+        {
+            maxEmptyBackoff = 10;
+        }
+
+        var emptyBackoff = initialEmptyBackoff;
+        var lastLoggedBackoff = 0;
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -33,7 +58,13 @@ public sealed class MessagingOutboxWorker : BackgroundService
             {
                 using var scope = _scopeFactory.CreateScope();
                 var messageService = scope.ServiceProvider.GetRequiredService<MessageOperationalService>();
-                await messageService.ProcessPendingMessagesAsync(stoppingToken);
+                var processed = await messageService.ProcessPendingMessagesAsync(stoppingToken);
+                if (processed.Count > 0)
+                {
+                    emptyBackoff = initialEmptyBackoff;
+                    lastLoggedBackoff = 0;
+                    continue;
+                }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -46,7 +77,14 @@ public sealed class MessagingOutboxWorker : BackgroundService
 
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(pollingSeconds), stoppingToken);
+                if (emptyBackoff != lastLoggedBackoff)
+                {
+                    _logger.LogDebug("OUTBOX_EMPTY_BACKOFF BackoffSeconds={BackoffSeconds}", emptyBackoff);
+                    lastLoggedBackoff = emptyBackoff;
+                }
+
+                await Task.Delay(TimeSpan.FromSeconds(emptyBackoff), stoppingToken);
+                emptyBackoff = NextEmptyBackoffSeconds(emptyBackoff, initialEmptyBackoff, maxEmptyBackoff);
             }
             catch (OperationCanceledException)
             {

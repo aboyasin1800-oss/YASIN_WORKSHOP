@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using YasinWorkshop.Api.Data;
 
 namespace YasinWorkshop.Api.Security;
@@ -183,14 +184,18 @@ public sealed class MessageOperationalService
     private readonly IMessageTransport _messageTransport;
     private readonly int _maxAttempts;
     private readonly int _baseRetryDelaySeconds;
+    private readonly int _batchSize;
+    private readonly ILogger<MessageOperationalService>? _logger;
 
     public MessageOperationalService(
         YasinWorkshopDbContext dbContext,
         IMessageTransport messageTransport,
-        Microsoft.Extensions.Configuration.IConfiguration? configuration = null)
+        Microsoft.Extensions.Configuration.IConfiguration? configuration = null,
+        ILogger<MessageOperationalService>? logger = null)
     {
         _dbContext = dbContext;
         _messageTransport = messageTransport;
+        _logger = logger;
 
         _maxAttempts = Math.Clamp(
             configuration?.GetValue<int>("Messaging:MaxAttempts") is int configuredMax && configuredMax > 0
@@ -205,6 +210,13 @@ public sealed class MessageOperationalService
                 : 30,
             1,
             86400);
+
+        _batchSize = Math.Clamp(
+            configuration?.GetValue<int>("Messaging:Outbox:BatchSize") is int configuredBatch && configuredBatch > 0
+                ? configuredBatch
+                : 20,
+            1,
+            100);
     }
 
     public async Task<MessageTemplateResult> CreateTemplateAsync(CreateMessageTemplateRequest request, CancellationToken cancellationToken = default)
@@ -514,6 +526,11 @@ public sealed class MessageOperationalService
             throw;
         }
 
+        _logger?.LogInformation(
+            "OUTBOX_MESSAGE_CREATED MessageId={MessageId} TemplateCode={TemplateCode}",
+            entry.Id,
+            entry.TemplateCode);
+
         return new MessageQueueResult
         {
             IsSuccess = true,
@@ -649,6 +666,37 @@ public sealed class MessageOperationalService
             }
 
             await _dbContext.SaveChangesAsync(cancellationToken);
+
+            if (entry.Status == "Sent")
+            {
+                _logger?.LogInformation(
+                    "OUTBOX_MESSAGE_SENT MessageId={MessageId} TemplateCode={TemplateCode}",
+                    entry.Id,
+                    entry.TemplateCode);
+            }
+            else if (entry.Status == "RetryScheduled")
+            {
+                _logger?.LogWarning(
+                    "OUTBOX_MESSAGE_RETRY_SCHEDULED MessageId={MessageId} TemplateCode={TemplateCode} AttemptCount={AttemptCount} NextAttemptAt={NextAttemptAt}",
+                    entry.Id,
+                    entry.TemplateCode,
+                    entry.AttemptCount,
+                    entry.NextAttemptAt);
+            }
+            else if (entry.Status == "Failed")
+            {
+                _logger?.LogWarning(
+                    "OUTBOX_MESSAGE_FAILED MessageId={MessageId} TemplateCode={TemplateCode} AttemptCount={AttemptCount} ErrorKind={ErrorKind}",
+                    entry.Id,
+                    entry.TemplateCode,
+                    entry.AttemptCount,
+                    attempt.ErrorMessage?.StartsWith("UNCONFIRMED:", StringComparison.Ordinal) == true
+                        ? "UNCONFIRMED"
+                        : transportResult.IsRetryable
+                            ? "RETRYABLE"
+                            : "PERMANENT");
+            }
+
             processed.Add(entry);
         }
 
@@ -700,7 +748,7 @@ public sealed class MessageOperationalService
 
         if (_dbContext.Database.IsRelational())
         {
-            for (var index = 0; index < 20; index++)
+            for (var index = 0; index < _batchSize; index++)
             {
                 var claimToken = Guid.NewGuid().ToString("N");
                 var affected = await _dbContext.Database.ExecuteSqlInterpolatedAsync($@"
@@ -726,6 +774,10 @@ WHERE (
                 if (entry is not null)
                 {
                     claimed.Add(entry);
+                    _logger?.LogInformation(
+                        "OUTBOX_MESSAGE_CLAIMED MessageId={MessageId} TemplateCode={TemplateCode}",
+                        entry.Id,
+                        entry.TemplateCode);
                 }
             }
 
@@ -735,7 +787,7 @@ WHERE (
         await ClaimSemaphore.WaitAsync(cancellationToken);
         try
         {
-            for (var index = 0; index < 20; index++)
+            for (var index = 0; index < _batchSize; index++)
             {
                 var entry = await _dbContext.MessageOutbox
                     .FirstOrDefaultAsync(x =>
@@ -756,6 +808,10 @@ WHERE (
                 entry.UpdatedAt = now;
                 await _dbContext.SaveChangesAsync(cancellationToken);
                 claimed.Add(entry);
+                _logger?.LogInformation(
+                    "OUTBOX_MESSAGE_CLAIMED MessageId={MessageId} TemplateCode={TemplateCode}",
+                    entry.Id,
+                    entry.TemplateCode);
             }
         }
         finally
