@@ -1,9 +1,13 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:share_plus/share_plus.dart';
 
 import 'core/app_config.dart';
 import 'core/auth/auth_session.dart';
 import 'core/offline/local_sync_store.dart';
+import 'core/offline/sync_models.dart';
 import 'features/auth/login_screen.dart';
 import 'features/customers/models/customer.dart';
 import 'features/customers/customer_piece_batches_dialog.dart';
@@ -360,6 +364,10 @@ class CustomerModuleViewState extends State<CustomerModuleView> {
     });
 
     try {
+      await _paymentOfflineService.pushPendingPayments(
+        baseUrl: widget.apiService.config.baseUrl,
+        userName: widget.apiService.userName,
+      );
       final customers = await widget.apiService.fetchCustomers(search: search);
       if (!mounted) {
         return;
@@ -462,7 +470,7 @@ class CustomerModuleViewState extends State<CustomerModuleView> {
   }
 
   Future<void> _showPieceBatchesDialog(Customer customer) async {
-    await showDialog<void>(
+    final saved = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (_) => CustomerPieceBatchesDialog(
@@ -472,18 +480,31 @@ class CustomerModuleViewState extends State<CustomerModuleView> {
         onSetMonthlyPrice: () => _showMonthlyPriceDialog(customer),
       ),
     );
+    if (!mounted || saved == null) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(saved
+          ? 'تم اعتماد دفعة القطع في الخادم.'
+          : 'حُفظت دفعة القطع محليًا وتنتظر المزامنة.')),
+    );
   }
 
-  Future<void> _openAddCustomerPayment(Customer customer, double remainingBalance) async {
-    await Navigator.of(context).push<bool>(
+  Future<void> _openAddCustomerPayment(Customer customer, double remainingBalance, String currency) async {
+    final saved = await Navigator.of(context).push<bool>(
       MaterialPageRoute<bool>(
         builder: (_) => CustomerAddPaymentScreen(
           customer: customer,
           remainingBalance: remainingBalance,
+          currency: currency,
           apiService: widget.apiService,
           offlineService: _paymentOfflineService,
         ),
       ),
+    );
+    if (!mounted || saved == null) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(saved
+          ? 'تم اعتماد دفعة العميل في الخادم.'
+          : 'حُفظت دفعة العميل محليًا وتنتظر المزامنة.')),
     );
   }
 
@@ -518,12 +539,13 @@ class CustomerModuleViewState extends State<CustomerModuleView> {
           apiService: widget.apiService,
           offlinePieceBatchService: _pieceBatchOfflineService,
           offlinePaymentService: _paymentOfflineService,
+          offlineCustomerService: _customerOfflineService,
           onEdit: () => _showEditCustomerDialog(customer),
           onMonthlyPrice: () => _showMonthlyPriceDialog(customer),
           onPieceBatches: () => _showPieceBatchesDialog(customer),
           onPieces: () => _openCustomerPieces(customer),
-          onAddPayment: (remaining) =>
-              _openAddCustomerPayment(customer, remaining),
+          onAddPayment: (remaining, currency) =>
+              _openAddCustomerPayment(customer, remaining, currency),
           onStatement: () => _showStatementDialog(customer),
         ),
       ),
@@ -909,11 +931,12 @@ class EmployeeModuleViewState extends State<EmployeeModuleView> {
         offlineService: _financialOfflineService,
       ),
     );
-    if (saved == true && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('تم حفظ إنتاج ${employee.name}.')),
-      );
-    }
+    if (!mounted || saved == null) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(saved
+          ? 'تم اعتماد إنتاج ${employee.name} في الخادم.'
+          : 'حُفظ إنتاج ${employee.name} محليًا وينتظر المزامنة.')),
+    );
   }
 
   Future<void> _showExpenseDialog(Employee employee) async {
@@ -933,11 +956,12 @@ class EmployeeModuleViewState extends State<EmployeeModuleView> {
         offlineService: _financialOfflineService,
       ),
     );
-    if (saved == true && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('تم حفظ مصروف ${employee.name}.')),
-      );
-    }
+    if (!mounted || saved == null) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(saved
+          ? 'تم اعتماد مصروف ${employee.name} في الخادم.'
+          : 'حُفظ مصروف ${employee.name} محليًا وينتظر المزامنة.')),
+    );
   }
 
   Future<void> _showCompensationDialog(Employee employee) async {
@@ -2074,6 +2098,92 @@ class _CustomerStatementDialogState extends State<_CustomerStatementDialog> {
     }
   }
 
+  String _statementShareText() {
+    final currencyValue = _value(const ['Currency', 'currency']);
+    final currency = currencyValue?.toString().trim() ?? '';
+    final suffix = currency.isEmpty ? '' : ' $currency';
+    final totalDebits = _value(const ['TotalDebits', 'totalDebits'])?.toString() ?? '0';
+    final totalCredits = _value(const ['TotalCredits', 'totalCredits'])?.toString() ?? '0';
+    final balance = _value(const ['DerivedBalance', 'derivedBalance'])?.toString() ?? '-';
+    final lines = <String>[
+      'اسم العميل: ${widget.customer.name}',
+      'فترة الكشف: $_year-${_month.toString().padLeft(2, '0')}',
+    ];
+
+    final postings = _value(const ['Lines', 'lines']);
+    if (postings is List) {
+      for (final line in postings.whereType<Map<String, dynamic>>()) {
+        final type = line['PostingType']?.toString() ?? line['postingType']?.toString() ?? '';
+        final date = line['OperationDate']?.toString() ?? line['operationDate']?.toString() ?? '-';
+        final amount = line['Amount']?.toString() ?? line['amount']?.toString() ?? '0';
+        if (type == 'CustomerPayment') {
+          final details = <String>[
+            'دفعة مالية بتاريخ $date',
+            'المبلغ: $amount$suffix',
+            ..._optionalStatementDetails(line),
+          ];
+          lines.add(details.join(' - '));
+        } else {
+          lines.add('استحقاق بتاريخ $date - المبلغ: $amount$suffix');
+        }
+      }
+    }
+
+    final batches = _value(const ['PieceBatches', 'pieceBatches']);
+    if (batches is List) {
+      for (final batch in batches.whereType<Map<String, dynamic>>()) {
+        final date = batch['OperationDate']?.toString() ?? batch['operationDate']?.toString() ?? '-';
+        final count = batch['PieceCount']?.toString() ?? batch['pieceCount']?.toString() ?? '0';
+        final unit = batch['AppliedUnitPrice']?.toString() ?? batch['appliedUnitPrice']?.toString() ?? '0';
+        final total = batch['TotalAmount']?.toString() ?? batch['totalAmount']?.toString() ?? '0';
+        lines.add('استحقاق دفعة قطع بتاريخ $date - عدد القطع: $count - سعر القطعة: $unit$suffix - الإجمالي: $total$suffix');
+      }
+    }
+
+    lines.addAll(<String>[
+      'إجمالي الاستحقاقات: $totalDebits$suffix',
+      'إجمالي المدفوعات: $totalCredits$suffix',
+      'الرصيد المتبقي: $balance$suffix',
+    ]);
+    return lines.join('\n');
+  }
+
+  List<String> _optionalStatementDetails(Map<String, dynamic> line) {
+    final details = <String>[];
+    final method = line['PaymentMethod']?.toString() ?? line['paymentMethod']?.toString();
+    final reference = line['Reference']?.toString() ?? line['reference']?.toString();
+    final notes = line['Notes']?.toString() ?? line['notes']?.toString();
+    if (method != null && method.trim().isNotEmpty) details.add('وسيلة الدفع: ${method.trim()}');
+    if (reference != null && reference.trim().isNotEmpty) details.add('المرجع: ${reference.trim()}');
+    if (notes != null && notes.trim().isNotEmpty) details.add('الملاحظات: ${notes.trim()}');
+    return details;
+  }
+
+  Future<void> _shareStatement() async {
+    if (_statement == null) return;
+    try {
+      final bytes = await widget.apiService.fetchStatementPdf(
+        customerId: widget.customer.id,
+        year: _year,
+        month: _month,
+      );
+      final fileName = 'customer-statement-${widget.customer.id}-${_year}-${_month.toString().padLeft(2, '0')}.pdf';
+      final file = File('${Directory.systemTemp.path}${Platform.pathSeparator}$fileName');
+      await file.writeAsBytes(bytes, flush: true);
+      await SharePlus.instance.share(ShareParams(
+        title: 'مشاركة كشف العميل',
+        subject: 'كشف العميل - ${widget.customer.name}',
+        files: <XFile>[XFile(file.path, name: fileName, mimeType: 'application/pdf')],
+      ));
+    } catch (_) {
+      await SharePlus.instance.share(ShareParams(
+        title: 'مشاركة كشف العميل',
+        subject: 'كشف العميل - ${widget.customer.name}',
+        text: _statementShareText(),
+      ));
+    }
+  }
+
   List<Widget> _postingTiles() {
     final value = _value(const ['Lines', 'lines']);
     if (value is! List) return const [];
@@ -2099,12 +2209,27 @@ class _CustomerStatementDialogState extends State<_CustomerStatementDialog> {
           : type == 'CustomerPieceBatchCharge'
               ? 'استحقاق دفعة قطع'
               : type;
+      final currency = line['Currency']?.toString() ??
+          line['currency']?.toString() ??
+          '';
+      final paymentMethod = line['PaymentMethod']?.toString() ??
+          line['paymentMethod']?.toString();
+      final reference = line['Reference']?.toString() ??
+          line['reference']?.toString();
+      final notes = line['Notes']?.toString() ??
+          line['notes']?.toString();
 
       return ListTile(
         dense: true,
         title: Text('$dateLabel - $label'),
-        subtitle: Text(direction == 'Credit' ? 'تخفيض المستحق' : 'حركة مستحق'),
-        trailing: Text('${amount.toStringAsFixed(amount % 1 == 0 ? 0 : 2)} ر.س'),
+        subtitle: Text([
+          direction == 'Credit' ? 'تخفيض المستحق' : 'حركة مستحق',
+          if (type == 'CustomerPayment' && paymentMethod != null && paymentMethod.isNotEmpty)
+            'وسيلة الدفع: $paymentMethod',
+          if (reference != null && reference.isNotEmpty) 'المرجع: $reference',
+          if (notes != null && notes.isNotEmpty) 'ملاحظات: $notes',
+        ].join('  •  ')),
+        trailing: Text('${amount.toStringAsFixed(amount % 1 == 0 ? 0 : 2)} $currency'),
       );
     }).toList(growable: false);
   }
@@ -2126,6 +2251,12 @@ class _CustomerStatementDialogState extends State<_CustomerStatementDialog> {
       final total = (batch['TotalAmount'] as num?)?.toDouble()
           ?? (batch['totalAmount'] as num?)?.toDouble()
           ?? 0;
+      final unitPrice = (batch['AppliedUnitPrice'] as num?)?.toDouble()
+          ?? (batch['appliedUnitPrice'] as num?)?.toDouble()
+          ?? 0;
+      final currency = batch['Currency']?.toString()
+          ?? batch['currency']?.toString()
+          ?? '';
       final piecesValue = batch['Pieces'] ?? batch['pieces'];
       final pieces = piecesValue is List
           ? piecesValue.whereType<Map<String, dynamic>>().toList(growable: false)
@@ -2134,7 +2265,7 @@ class _CustomerStatementDialogState extends State<_CustomerStatementDialog> {
       return <Widget>[
         ListTile(
           title: Text('دفعة $operationDate'),
-          subtitle: Text('عدد القطع: $pieceCount  •  الإجمالي: ${total.toStringAsFixed(total % 1 == 0 ? 0 : 2)}'),
+          subtitle: Text('عدد القطع: $pieceCount  •  سعر الوحدة: ${unitPrice.toStringAsFixed(unitPrice % 1 == 0 ? 0 : 2)} $currency  •  الإجمالي: ${total.toStringAsFixed(total % 1 == 0 ? 0 : 2)} $currency'),
           trailing: Text(batchId),
         ),
         ...pieces.map((piece) {
@@ -2306,6 +2437,12 @@ class _CustomerStatementDialogState extends State<_CustomerStatementDialog> {
         ),
       ),
       actions: [
+        if (_statement != null)
+          FilledButton.icon(
+            onPressed: _shareStatement,
+            icon: const Icon(Icons.share_outlined),
+            label: const Text('مشاركة كشف العميل'),
+          ),
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('إغلاق'),
@@ -2364,6 +2501,7 @@ class CustomerDetailsScreen extends StatefulWidget {
     required this.apiService,
     required this.offlinePieceBatchService,
     required this.offlinePaymentService,
+    required this.offlineCustomerService,
     required this.onEdit,
     required this.onMonthlyPrice,
     required this.onPieceBatches,
@@ -2376,11 +2514,12 @@ class CustomerDetailsScreen extends StatefulWidget {
   final CustomerApiService apiService;
   final CustomerPieceBatchOfflineService offlinePieceBatchService;
   final CustomerPaymentOfflineService offlinePaymentService;
-  final VoidCallback onEdit;
+  final CustomerOfflineService offlineCustomerService;
+  final Future<void> Function() onEdit;
   final VoidCallback onMonthlyPrice;
   final VoidCallback onPieceBatches;
   final VoidCallback onPieces;
-  final Future<void> Function(double remainingBalance) onAddPayment;
+  final Future<void> Function(double remainingBalance, String currency) onAddPayment;
   final VoidCallback onStatement;
 
   @override
@@ -2409,6 +2548,23 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
     });
 
     try {
+      await widget.offlineCustomerService.pushPendingCustomers(
+        baseUrl: widget.apiService.config.baseUrl,
+        userName: widget.apiService.userName,
+      );
+      await widget.offlinePieceBatchService.pushPendingPieceBatches(
+        baseUrl: widget.apiService.config.baseUrl,
+        userName: widget.apiService.userName,
+      );
+      await widget.offlinePieceBatchService.pullPieceBatches(
+        baseUrl: widget.apiService.config.baseUrl,
+        userName: widget.apiService.userName,
+      );
+      await widget.offlinePaymentService.pushPendingPayments(
+        baseUrl: widget.apiService.config.baseUrl,
+        userName: widget.apiService.userName,
+      );
+
       final customer = await widget.apiService.fetchCustomer(_customer.id);
       final prices = await widget.apiService.fetchMonthlyPrices(
         customerId: _customer.id,
@@ -2419,22 +2575,47 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
       final payments = await widget.apiService.fetchPayments(
         customerId: _customer.id,
       );
+      final localPayments = await widget.offlinePaymentService.getLocalPayments(_customer.id);
+      final mergedPayments = <Map<String, dynamic>>[
+        ...payments,
+      ];
+      final officialKeys = payments
+          .map((payment) => payment['IdempotencyKey']?.toString() ?? payment['idempotencyKey']?.toString())
+          .whereType<String>()
+          .toSet();
+      for (final local in localPayments) {
+        if (local.syncState == SyncState.synced) continue;
+        if (officialKeys.contains(local.idempotencyKey)) continue;
+        mergedPayments.add(<String, dynamic>{
+          'Id': local.paymentId,
+          'OperationDate': local.operationDate.toIso8601String(),
+          'Amount': local.amount,
+          'PaymentMethod': local.paymentMethod,
+          'Reference': local.reference,
+          'Notes': local.notes,
+          'currency': local.currency,
+          'syncState': local.syncState.name,
+        });
+      }
+
       if (!mounted) return;
       setState(() {
         _customer = customer;
         _monthlyPrices = prices;
         _pieceBatches = batches;
-        _payments = payments;
+        _payments = mergedPayments;
         _isLoading = false;
       });
     } catch (_) {
       try {
+        final localCustomer = await widget.offlineCustomerService.getLocalCustomer(_customer.id);
         final localBatches = await widget.offlinePieceBatchService
             .getLocalPieceBatches(_customer.id);
         final localPayments = await widget.offlinePaymentService
             .getLocalPayments(_customer.id);
         if (!mounted) return;
         setState(() {
+          if (localCustomer != null) _customer = localCustomer;
           _pieceBatches = localBatches
               .map((batch) => <String, dynamic>{
                     'id': batch.batchId,
@@ -2442,6 +2623,7 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
                     'pieceCount': batch.pieceCount,
                     'appliedUnitPrice': batch.appliedUnitPrice,
                     'totalAmount': batch.totalAmount,
+                    'currency': batch.currency,
                     'syncState': batch.syncState.name,
                   })
               .toList(growable: false);
@@ -2450,8 +2632,10 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
                     'Id': payment.paymentId,
                     'OperationDate': payment.operationDate.toIso8601String(),
                     'Amount': payment.amount,
+                    'PaymentMethod': payment.paymentMethod,
                     'Reference': payment.reference,
                     'Notes': payment.notes,
+                    'currency': payment.currency,
                     'syncState': payment.syncState.name,
                   })
               .toList(growable: false);
@@ -2482,6 +2666,9 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
 
   double get _totalCharges {
     return _pieceBatches.fold<double>(0, (total, batch) {
+      final sync = batch['syncState']?.toString() ??
+          batch['SyncState']?.toString();
+      if (sync != null && sync != 'synced') return total;
       final amount = (batch['totalAmount'] as num?)?.toDouble() ??
           (batch['TotalAmount'] as num?)?.toDouble() ?? 0;
       return total + amount;
@@ -2490,6 +2677,9 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
 
   double get _totalPayments {
     return _payments.fold<double>(0, (total, payment) {
+      final sync = payment['syncState']?.toString() ??
+          payment['SyncState']?.toString();
+      if (sync != null && sync != 'synced') return total;
       final amount = (payment['Amount'] as num?)?.toDouble() ??
           (payment['amount'] as num?)?.toDouble() ?? 0;
       return total + amount;
@@ -2499,6 +2689,27 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
   double get _remainingBalance {
     final remaining = _totalCharges - _totalPayments;
     return remaining > 0 ? remaining : 0;
+  }
+
+  String _currencyFromMap(Map<String, dynamic> map) {
+    final value = map['Currency']?.toString() ?? map['currency']?.toString();
+    return value?.trim() ?? '';
+  }
+
+  String get _currency {
+    for (final price in _monthlyPrices) {
+      final value = _currencyFromMap(price);
+      if (value.isNotEmpty) return value;
+    }
+    for (final batch in _pieceBatches) {
+      final value = batch['currency']?.toString() ?? batch['Currency']?.toString();
+      if (value != null && value.trim().isNotEmpty) return value.trim();
+    }
+    for (final payment in _payments) {
+      final value = payment['currency']?.toString() ?? payment['Currency']?.toString();
+      if (value != null && value.trim().isNotEmpty) return value.trim();
+    }
+    return '';
   }
 
   String _paymentDate(Map<String, dynamic> payment) {
@@ -2530,7 +2741,10 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
         actions: [
           IconButton(
             tooltip: 'تعديل بيانات العميل',
-            onPressed: widget.onEdit,
+            onPressed: () async {
+            await widget.onEdit();
+            await _load();
+          },
             icon: const Icon(Icons.edit_rounded),
           ),
         ],
@@ -2559,7 +2773,7 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
                             Text(
                               currentPrice == null
                                   ? 'لا يوجد سعر معتمد لهذا الشهر.'
-                                  : '${(currentPrice['MonthlyRate'] ?? currentPrice['monthlyRate'] ?? '-')} ${(currentPrice['Currency'] ?? currentPrice['currency'] ?? 'SAR')}',
+                                  : '${(currentPrice['MonthlyRate'] ?? currentPrice['monthlyRate'] ?? '-')}${_currencyFromMap(currentPrice).isEmpty ? '' : ' ${_currencyFromMap(currentPrice)}'}',
                             ),
                             const SizedBox(height: 12),
                             OutlinedButton.icon(
@@ -2591,12 +2805,16 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
                                     (batch['PieceCount'] as num?)?.toInt() ?? 0;
                                 final total = (batch['totalAmount'] as num?)?.toDouble() ??
                                     (batch['TotalAmount'] as num?)?.toDouble() ?? 0;
+                                final unitPrice = (batch['appliedUnitPrice'] as num?)?.toDouble() ??
+                                    (batch['AppliedUnitPrice'] as num?)?.toDouble() ?? 0;
+                                final currency = batch['currency']?.toString() ??
+                                    batch['Currency']?.toString() ?? '';
                                 final sync = batch['syncState']?.toString() ??
                                     batch['SyncState']?.toString() ?? '-';
                                 return ListTile(
                                   contentPadding: EdgeInsets.zero,
                                   title: Text('دفعة ${_batchDate(batch)}'),
-                                  subtitle: Text('عدد القطع: $count  •  الإجمالي: ${total.toStringAsFixed(2)}'),
+                                  subtitle: Text('عدد القطع: $count  •  سعر الوحدة: ${unitPrice.toStringAsFixed(2)} $currency  •  الإجمالي: ${total.toStringAsFixed(2)} $currency'),
                                   trailing: Text(sync),
                                   onTap: widget.onPieceBatches,
                                 );
@@ -2646,9 +2864,9 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
                               style: Theme.of(context).textTheme.titleMedium,
                             ),
                             const SizedBox(height: 8),
-                            Text('إجمالي المستحقات: ${_totalCharges.toStringAsFixed(2)} ر.س'),
-                            Text('إجمالي المدفوع: ${_totalPayments.toStringAsFixed(2)} ر.س'),
-                            Text('الرصيد المتبقي: ${_remainingBalance.toStringAsFixed(2)} ر.س'),
+                            Text('إجمالي المستحقات: ${_totalCharges.toStringAsFixed(2)} $_currency'),
+                            Text('إجمالي المدفوع: ${_totalPayments.toStringAsFixed(2)} $_currency'),
+                            Text('الرصيد المتبقي: ${_remainingBalance.toStringAsFixed(2)} $_currency'),
                             const SizedBox(height: 8),
                             if (_payments.isEmpty)
                               const Text('لا توجد دفعات مالية مسجلة.')
@@ -2656,17 +2874,23 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
                               ..._payments.take(5).map((payment) {
                                 final amount = (payment['Amount'] as num?)?.toDouble() ??
                                     (payment['amount'] as num?)?.toDouble() ?? 0;
+                                final paymentMethod = payment['PaymentMethod']?.toString() ??
+                                    payment['paymentMethod']?.toString();
                                 final reference = payment['Reference']?.toString() ??
                                     payment['reference']?.toString();
                                 final notes = payment['Notes']?.toString() ??
                                     payment['notes']?.toString();
+                                final currency = payment['currency']?.toString() ??
+                                    payment['Currency']?.toString() ?? payment['currency']?.toString() ?? '';
                                 final sync = payment['syncState']?.toString() ??
                                     payment['SyncState']?.toString() ?? 'synced';
                                 return ListTile(
                                   contentPadding: EdgeInsets.zero,
                                   title: Text('دفعة مالية ${_paymentDate(payment)}'),
                                   subtitle: Text([
-                                    'المبلغ: ${amount.toStringAsFixed(2)} ر.س',
+                                    'المبلغ: ${amount.toStringAsFixed(2)} $currency',
+                                    if (paymentMethod != null && paymentMethod.isNotEmpty)
+                                      'وسيلة الدفع: $paymentMethod',
                                     if (reference != null && reference.isNotEmpty)
                                       'المرجع: $reference',
                                     if (notes != null && notes.isNotEmpty)
@@ -2680,7 +2904,7 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
                             const SizedBox(height: 8),
                             FilledButton.icon(
                               onPressed: () async {
-                                await widget.onAddPayment(_remainingBalance);
+                                await widget.onAddPayment(_remainingBalance, _currency);
                                 await _load();
                               },
                               icon: const Icon(Icons.payments_outlined),

@@ -53,7 +53,7 @@ public sealed class CustomerPaymentService
             return Failed("customer-not-found", "Customer was not found.");
         }
 
-        if (customer.IsArchived || !string.Equals(customer.Status, "Active", StringComparison.OrdinalIgnoreCase))
+        if (customer.IsArchived || !IsActiveStatus(customer.Status))
         {
             return Failed("customer-inactive", "Inactive or archived customers cannot receive payments.");
         }
@@ -64,6 +64,9 @@ public sealed class CustomerPaymentService
         }
 
         var amount = decimal.Round(request.Amount, 4, MidpointRounding.AwayFromZero);
+        var operationDate = request.OperationDate == default
+            ? DateTime.UtcNow.Date
+            : request.OperationDate.Date;
 
         var existing = await _dbContext.FinancialPostings
             .AsNoTracking()
@@ -73,6 +76,17 @@ public sealed class CustomerPaymentService
                 cancellationToken);
         if (existing is not null)
         {
+            var sameCustomer = string.Equals(existing.SourceReference, request.CustomerId.ToString("D"), StringComparison.OrdinalIgnoreCase);
+            var sameAmount = existing.Amount == amount;
+            var sameOperationDate = existing.OperationDate.Date == operationDate;
+            var samePaymentMethod = string.Equals(existing.PaymentMethod, NormalizeOptional(request.PaymentMethod), StringComparison.Ordinal);
+            var sameReference = string.Equals(existing.Reference, NormalizeOptional(request.Reference), StringComparison.Ordinal);
+            var sameNotes = string.Equals(existing.Notes, NormalizeOptional(request.Notes), StringComparison.Ordinal);
+            if (!sameCustomer || !sameAmount || !sameOperationDate || !samePaymentMethod || !sameReference || !sameNotes)
+            {
+                return Failed("conflict", "The idempotency key was already used with a different customer payment.");
+            }
+
             return new CustomerPaymentResult
             {
                 IsSuccess = true,
@@ -103,9 +117,6 @@ public sealed class CustomerPaymentService
             return Failed("overpayment", $"Customer payment exceeds the remaining balance of {remaining:N2} SAR.");
         }
 
-        var operationDate = request.OperationDate == default
-            ? DateTime.UtcNow.Date
-            : request.OperationDate.Date;
         var now = DateTime.UtcNow;
         var posting = new FinancialPosting
         {
@@ -139,7 +150,9 @@ public sealed class CustomerPaymentService
                 customerId = request.CustomerId,
                 operationDate,
                 amount,
-                reference = posting.Reference
+                paymentMethod = posting.PaymentMethod,
+                reference = posting.Reference,
+                notes = posting.Notes
             }),
             Status = "Completed",
             ResponsePayload = JsonSerializer.Serialize(new
@@ -177,6 +190,11 @@ public sealed class CustomerPaymentService
             .OrderByDescending(x => x.OperationDate)
             .ThenByDescending(x => x.CreatedAt)
             .ToListAsync(cancellationToken);
+    }
+
+    private static bool IsActiveStatus(string? status)
+    {
+        return CustomerStatusPolicy.IsActive(status);
     }
 
     private static string? NormalizeOptional(string? value)

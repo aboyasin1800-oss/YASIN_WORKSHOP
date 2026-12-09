@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
@@ -91,7 +92,13 @@ String arabicContractMessage(String? rawMessage) {
   if (lower.contains('customer was not found')) {
     return 'العميل غير موجود.';
   }
-  if (lower.contains('overpayment')) {
+  if (lower.contains('inactive or archived customers')) {
+    return 'العميل غير نشط ولا يمكن اعتماد دفعة له.';
+  }
+  if (lower.contains('customer payment amount must be greater')) {
+    return 'مبلغ دفعة العميل يجب أن يكون أكبر من صفر.';
+  }
+  if (lower.contains('overpayment') || lower.contains('exceeds the remaining balance')) {
     return 'المبلغ المدفوع يتجاوز الرصيد المستحق.';
   }
   if (lower.contains('idempotencykey is required')) {
@@ -121,4 +128,18 @@ OperationalApiException networkOperationalApiError(Object? error) {
     0,
     'تعذر الاتصال بالخادم. تحقق من الشبكة وحاول مرة أخرى.',
   );
+}
+
+bool isNetworkSaveError(Object? error) {
+  if (error is TimeoutException) return true;
+  if (error is OperationalApiException) return error.isNetwork;
+
+  final text = error?.toString().toLowerCase() ?? '';
+  return text.contains('timeout') ||
+      text.contains('socketexception') ||
+      text.contains('clientexception') ||
+      text.contains('connection refused') ||
+      text.contains('connection closed') ||
+      text.contains('failed host lookup') ||
+      text.contains('network is unreachable');
 }

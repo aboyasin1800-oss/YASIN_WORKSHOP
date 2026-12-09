@@ -141,7 +141,7 @@ public static class CustomerOperationalEndpoints
             customer.Email = request.Email is null ? customer.Email : string.IsNullOrWhiteSpace(request.Email) ? null : request.Email.Trim();
             customer.RelationshipType = string.IsNullOrWhiteSpace(request.RelationshipType) ? customer.RelationshipType : request.RelationshipType.Trim();
             customer.DeliveryLocation = request.DeliveryLocation is null ? customer.DeliveryLocation : string.IsNullOrWhiteSpace(request.DeliveryLocation) ? null : request.DeliveryLocation.Trim();
-            customer.Status = string.IsNullOrWhiteSpace(request.Status) ? customer.Status : request.Status.Trim();
+            customer.Status = string.IsNullOrWhiteSpace(request.Status) ? customer.Status : CustomerStatusPolicy.Normalize(request.Status);
             customer.IsArchived = request.IsArchived ?? customer.IsArchived;
             customer.Notes = request.Notes is null ? customer.Notes : string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim();
             customer.UpdatedAt = DateTime.UtcNow;
@@ -417,6 +417,7 @@ public static class CustomerOperationalEndpoints
                 {
                     "customer-not-found" => Results.NotFound(new { result.ResultCode, result.Message }),
                     "invalid-request" or "invalid-amount" or "overpayment" or "customer-inactive" => Results.BadRequest(new { result.ResultCode, result.Message }),
+                    "conflict" => Results.Conflict(new { result.ResultCode, result.Message }),
                     _ => Results.BadRequest(new { result.ResultCode, result.Message })
                 };
             }
@@ -442,6 +443,10 @@ public static class CustomerOperationalEndpoints
                 }
             }
 
+            var currency = result.Payment is null
+                ? string.Empty
+                : await ResolveCustomerCurrencyAsync(dbContext, id, result.Payment.OperationDate, cancellationToken);
+
             return Results.Ok(new
             {
                 result.IsSuccess,
@@ -459,6 +464,7 @@ public static class CustomerOperationalEndpoints
                     result.Payment.Reference,
                     result.Payment.Notes,
                     result.Payment.Status,
+                    Currency = currency,
                     result.Payment.CreatedBy,
                     result.Payment.CreatedAt,
                     result.Payment.IdempotencyKey
@@ -476,22 +482,29 @@ public static class CustomerOperationalEndpoints
 
             var service = new CustomerPaymentService(dbContext);
             var payments = await service.ListAsync(id, cancellationToken);
-            return Results.Ok(payments.Select(payment => new
+            var response = new List<object>(payments.Count);
+            foreach (var payment in payments)
             {
-                payment.Id,
-                CustomerId = id,
-                payment.OperationDate,
-                payment.Year,
-                payment.Month,
-                payment.Amount,
-                payment.PaymentMethod,
-                payment.Reference,
-                payment.Notes,
-                payment.Status,
-                payment.CreatedBy,
-                payment.CreatedAt,
-                payment.IdempotencyKey
-            }));
+                var currency = await ResolveCustomerCurrencyAsync(dbContext, id, payment.OperationDate, cancellationToken);
+                response.Add(new
+                {
+                    payment.Id,
+                    CustomerId = id,
+                    payment.OperationDate,
+                    payment.Year,
+                    payment.Month,
+                    payment.Amount,
+                    payment.PaymentMethod,
+                    payment.Reference,
+                    payment.Notes,
+                    payment.Status,
+                    Currency = currency,
+                    payment.CreatedBy,
+                    payment.CreatedAt,
+                    payment.IdempotencyKey
+                });
+            }
+            return Results.Ok(response);
         });
 
         app.MapGet("/api/revenue/piece-summary", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, CancellationToken cancellationToken) =>
@@ -728,6 +741,24 @@ public static class CustomerOperationalEndpoints
             return Results.Ok(summary);
         });
 
+        app.MapGet("/api/customers/{id:guid}/statement/pdf", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, StatementPdfService pdfService, Guid id, [FromQuery] int year, [FromQuery] int month, CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "customers.read", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            var pdf = await pdfService.CreateCustomerStatementAsync(id, year, month, cancellationToken);
+            if (pdf is null)
+            {
+                return Results.NotFound(new { Message = "Customer statement PDF could not be created." });
+            }
+
+            var bytes = await File.ReadAllBytesAsync(pdf.FilePath, cancellationToken);
+            return Results.File(bytes, pdf.MimeType, pdf.FileName);
+        });
+
         app.MapGet("/api/customers/{id:guid}/monthly-prices", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid id, CancellationToken cancellationToken) =>
         {
             var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "customers.read", cancellationToken);
@@ -759,6 +790,30 @@ public static class CustomerOperationalEndpoints
         });
 
         return app;
+    }
+
+    private static async Task<string> ResolveCustomerCurrencyAsync(YasinWorkshopDbContext dbContext, Guid customerId, DateTime operationDate, CancellationToken cancellationToken)
+    {
+        var monthlyPrice = await dbContext.CustomerMonthlyPrices
+            .AsNoTracking()
+            .FirstOrDefaultAsync(x =>
+                x.CustomerId == customerId &&
+                x.Year == operationDate.Year &&
+                x.Month == operationDate.Month,
+                cancellationToken);
+        if (!string.IsNullOrWhiteSpace(monthlyPrice?.Currency))
+        {
+            return monthlyPrice.Currency.Trim();
+        }
+
+        var batch = await dbContext.CustomerPieceBatches
+            .AsNoTracking()
+            .FirstOrDefaultAsync(x =>
+                x.CustomerId == customerId &&
+                x.Year == operationDate.Year &&
+                x.Month == operationDate.Month,
+                cancellationToken);
+        return string.IsNullOrWhiteSpace(batch?.Currency) ? string.Empty : batch.Currency.Trim();
     }
 
     private static async Task<(bool IsAuthorized, string UserName)> AuthorizeAsync(

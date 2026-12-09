@@ -13,10 +13,12 @@ class CustomerAddPaymentScreen extends StatefulWidget {
     required this.remainingBalance,
     required this.apiService,
     required this.offlineService,
+    this.currency = '',
   });
 
   final Customer customer;
   final double remainingBalance;
+  final String currency;
   final CustomerApiService apiService;
   final CustomerPaymentOfflineService offlineService;
 
@@ -29,6 +31,7 @@ class _CustomerAddPaymentScreenState
     extends State<CustomerAddPaymentScreen> {
   final _formKey = GlobalKey<FormState>();
   final _amountController = TextEditingController();
+  final _paymentMethodController = TextEditingController();
   final _referenceController = TextEditingController();
   final _notesController = TextEditingController();
   final _amountFocus = FocusNode();
@@ -42,6 +45,7 @@ class _CustomerAddPaymentScreenState
   @override
   void dispose() {
     _amountController.dispose();
+    _paymentMethodController.dispose();
     _referenceController.dispose();
     _notesController.dispose();
     _amountFocus.dispose();
@@ -79,7 +83,7 @@ class _CustomerAddPaymentScreenState
 
   Future<void> _close() async {
     if (await _confirmClose() && mounted) {
-      Navigator.of(context).pop(false);
+      Navigator.of(context).pop();
     }
   }
 
@@ -108,7 +112,7 @@ class _CustomerAddPaymentScreenState
     }
     if (amount > widget.remainingBalance + 0.0001) {
       setState(() => _errorMessage =
-          'المبلغ يتجاوز الرصيد المستحق حالياً (${widget.remainingBalance.toStringAsFixed(2)} ر.س). لا يتم تحويل الزيادة إلى رصيد مقدم.');
+          'المبلغ يتجاوز الرصيد المستحق حالياً (${widget.remainingBalance.toStringAsFixed(2)}${widget.currency.trim().isEmpty ? '' : ' ${widget.currency.trim()}'}). لا يتم تحويل الزيادة إلى رصيد مقدم.');
       return;
     }
 
@@ -125,6 +129,9 @@ class _CustomerAddPaymentScreenState
         customerId: widget.customer.id,
         operationDate: _operationDate,
         amount: amount,
+        paymentMethod: _paymentMethodController.text.trim().isEmpty
+            ? null
+            : _paymentMethodController.text.trim(),
         reference: _referenceController.text.trim().isEmpty
             ? null
             : _referenceController.text.trim(),
@@ -137,9 +144,18 @@ class _CustomerAddPaymentScreenState
       final payment = response['Payment'] is Map<String, dynamic>
           ? response['Payment'] as Map<String, dynamic>
           : null;
-      final paymentId = payment?['Id']?.toString() ??
-          payment?['id']?.toString() ??
-          'payment-${DateTime.now().microsecondsSinceEpoch}';
+      final paymentId = (payment?['Id'] ?? payment?['id'])?.toString().trim() ?? '';
+      if (paymentId.isEmpty) {
+        if (!mounted) return;
+        setState(() {
+          _isSaving = false;
+          _errorMessage = 'اعتمد الخادم الرد دون معرف دفعة رسمي. لم يتم اعتبار العملية ناجحة.';
+        });
+        return;
+      }
+
+      final responseCurrency = (payment?['Currency'] ?? payment?['currency'])?.toString().trim() ?? '';
+      final currency = responseCurrency.isNotEmpty ? responseCurrency : widget.currency.trim();
 
       await widget.offlineService.savePaymentSynced(
         paymentId: paymentId,
@@ -147,31 +163,51 @@ class _CustomerAddPaymentScreenState
         idempotencyKey: idempotencyKey,
         operationDate: _operationDate,
         amount: amount,
+        paymentMethod: _paymentMethodController.text.trim().isEmpty
+            ? null
+            : _paymentMethodController.text.trim(),
         reference: _referenceController.text.trim().isEmpty
             ? null
             : _referenceController.text.trim(),
         notes: _notesController.text.trim().isEmpty
             ? null
             : _notesController.text.trim(),
+        currency: currency,
       );
 
       if (!mounted) return;
       Navigator.of(context).pop(true);
     } catch (error) {
+      if (!isNetworkSaveError(error)) {
+        if (!mounted) return;
+        setState(() {
+          _isSaving = false;
+          _errorMessage = error is OperationalApiException
+              ? error.message
+              : 'تعذر اعتماد دفعة العميل في الخادم.';
+        });
+        return;
+      }
+
       try {
         await widget.offlineService.savePaymentOffline(
           customerId: widget.customer.id,
           operationDate: _operationDate,
           amount: amount,
+          paymentMethod: _paymentMethodController.text.trim().isEmpty
+              ? null
+              : _paymentMethodController.text.trim(),
           reference: _referenceController.text.trim().isEmpty
               ? null
               : _referenceController.text.trim(),
           notes: _notesController.text.trim().isEmpty
               ? null
               : _notesController.text.trim(),
+          idempotencyKey: idempotencyKey,
+          currency: widget.currency,
         );
         if (!mounted) return;
-        Navigator.of(context).pop(true);
+        Navigator.of(context).pop(false);
       } catch (_) {
         if (!mounted) return;
         setState(() {
@@ -222,7 +258,7 @@ class _CustomerAddPaymentScreenState
                             children: [
                               Text('العميل: ${widget.customer.name}', style: Theme.of(context).textTheme.titleMedium),
                               const SizedBox(height: 8),
-                              Text('الرصيد المستحق: ${widget.remainingBalance.toStringAsFixed(2)} ر.س'),
+                              Text('الرصيد المستحق: ${widget.remainingBalance.toStringAsFixed(2)}${widget.currency.trim().isEmpty ? '' : ' ${widget.currency.trim()}'}'),
                             ],
                           ),
                         ),
@@ -265,6 +301,14 @@ class _CustomerAddPaymentScreenState
                                       ? 'أدخل مبلغًا موجبًا صالحًا'
                                       : null;
                                 },
+                              ),
+                              const SizedBox(height: 12),
+                              TextFormField(
+                                controller: _paymentMethodController,
+                                enabled: !_isSaving,
+                                textInputAction: TextInputAction.next,
+                                decoration: const InputDecoration(labelText: 'وسيلة الدفع الاختيارية'),
+                                onChanged: (_) => _markDirty(),
                               ),
                               const SizedBox(height: 12),
                               TextFormField(

@@ -271,6 +271,102 @@ public sealed class MessagingAutomationFoundationTests
     }
 
     [Fact]
+    public async Task ArabicActiveCustomerPaymentOutboxAndDisabledTemplateBehavior()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        var customerId = Guid.NewGuid();
+        dbContext.Customers.Add(new Customer
+        {
+            Id = customerId,
+            Name = "عميل نشط عربي",
+            WhatsApp = "967777123456",
+            Status = "نشط",
+            IsArchived = false,
+            CreatedAt = DateTime.UtcNow
+        });
+        var template = new MessageTemplate
+        {
+            Id = Guid.NewGuid(),
+            TemplateCode = "customer_payment_recorded",
+            TemplateName = "دفعة العميل",
+            Channel = "WhatsApp",
+            BodyTemplate = "دفعة {{paymentAmount}} متبقٍ {{remainingBalance}}",
+            IsActive = true,
+            CreatedAt = DateTime.UtcNow
+        };
+        dbContext.MessageTemplates.Add(template);
+        var now = DateTime.UtcNow;
+        dbContext.FinancialPostings.AddRange(
+            new FinancialPosting
+            {
+                Id = Guid.NewGuid(),
+                PostingType = "CustomerPieceBatchCharge",
+                SourceType = "Customer",
+                SourceReference = customerId.ToString("D"),
+                OperationDate = now,
+                Year = now.Year,
+                Month = now.Month,
+                Amount = 75000m,
+                Direction = "Debit",
+                Status = "Posted",
+                CreatedAt = now
+            },
+            new FinancialPosting
+            {
+                Id = Guid.NewGuid(),
+                PostingType = "CustomerPayment",
+                SourceType = "Customer",
+                SourceReference = customerId.ToString("D"),
+                OperationDate = now,
+                Year = now.Year,
+                Month = now.Month,
+                Amount = 10000m,
+                Direction = "Credit",
+                Status = "Posted",
+                IdempotencyKey = "customer-payment-arabic-status",
+                CreatedAt = now
+            });
+        await dbContext.SaveChangesAsync();
+
+        var automation = CreateAutomation(dbContext);
+        var payment = await dbContext.FinancialPostings.SingleAsync(x => x.PostingType == "CustomerPayment");
+        var first = await automation.QueueCustomerPaymentNotificationAsync(payment);
+        var replay = await automation.QueueCustomerPaymentNotificationAsync(payment);
+
+        Assert.True(first?.IsSuccess == true);
+        Assert.True(replay?.IsReplay == true);
+        Assert.Equal(1, await dbContext.MessageOutbox.CountAsync(x => x.TemplateCode == "customer_payment_recorded"));
+
+        template.IsActive = false;
+        await dbContext.SaveChangesAsync();
+        var disabledPayment = new FinancialPosting
+        {
+            Id = Guid.NewGuid(),
+            PostingType = "CustomerPayment",
+            SourceType = "Customer",
+            SourceReference = customerId.ToString("D"),
+            OperationDate = now,
+            Year = now.Year,
+            Month = now.Month,
+            Amount = 5000m,
+            Direction = "Credit",
+            Status = "Posted",
+            IdempotencyKey = "disabled-template-payment",
+            CreatedAt = now
+        };
+        dbContext.FinancialPostings.Add(disabledPayment);
+        await dbContext.SaveChangesAsync();
+
+        var disabled = await automation.QueueCustomerPaymentNotificationAsync(disabledPayment);
+        Assert.Null(disabled);
+        Assert.Equal(1, await dbContext.MessageOutbox.CountAsync(x => x.TemplateCode == "customer_payment_recorded"));
+    }
+
+    [Fact]
     public async Task EmployeeProductionAndExpenseNotificationsAreReplaySafe()
     {
         var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()

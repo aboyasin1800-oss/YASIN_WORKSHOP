@@ -538,11 +538,14 @@ public sealed class CustomerOperationalFoundationTests
         {
             Name = "Payment Proof Customer",
             RelationshipType = "Wholesale",
-            Status = "Active"
+            Status = "نشط"
         });
         Assert.True(customer.IsSuccess);
 
-        await customerService.SetMonthlyPriceAsync(customer.Customer!.Id, 2026, 12, 5000m, "SAR");
+        customer.Customer!.Status = "نشط";
+        await dbContext.SaveChangesAsync();
+
+        await customerService.SetMonthlyPriceAsync(customer.Customer.Id, 2026, 12, 5000m, "SAR");
 
         var batchService = new CustomerPieceBatchService(dbContext);
         var batch = await batchService.CreateAsync(new CreateCustomerPieceBatchRequest
@@ -599,6 +602,17 @@ public sealed class CustomerOperationalFoundationTests
         Assert.True(replay.IsSuccess);
         Assert.Equal("idempotent-replay", replay.ResultCode);
         Assert.Equal(first.Payment!.Id, replay.Payment!.Id);
+
+        var mismatchedReplay = await paymentService.CreateAsync(new CreateCustomerPaymentRequest
+        {
+            CustomerId = customer.Customer.Id,
+            OperationDate = new DateTime(2026, 12, 6),
+            Amount = 19000m,
+            IdempotencyKey = "payment-proof-20000",
+            CreatedBy = "admin"
+        });
+        Assert.False(mismatchedReplay.IsSuccess);
+        Assert.Equal("conflict", mismatchedReplay.ResultCode);
 
         var overpayment = await paymentService.CreateAsync(new CreateCustomerPaymentRequest
         {
@@ -712,7 +726,7 @@ public sealed class CustomerOperationalFoundationTests
         Assert.Equal(25000m, revenue.TotalPaid);
         Assert.Equal(45000m, revenue.TotalRemaining);
 
-        var december = Assert.Single(revenue.Monthly.Where(month => month.Year == 2026 && month.Month == 12));
+        var december = Assert.Single(revenue.Monthly, month => month.Year == 2026 && month.Month == 12);
         Assert.True(december.HasMultipleRates);
         Assert.Null(december.SingleRate);
         Assert.Equal(15, december.TotalPieces);

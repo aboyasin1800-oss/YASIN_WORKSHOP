@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -8,6 +9,7 @@ import 'package:yasin_workshop_mobile/core/app_config.dart';
 import 'package:yasin_workshop_mobile/core/auth/auth_session.dart';
 import 'package:yasin_workshop_mobile/core/offline/local_sync_store.dart';
 import 'package:yasin_workshop_mobile/core/offline/sync_models.dart';
+import 'package:yasin_workshop_mobile/core/operational_api_error.dart';
 import 'package:yasin_workshop_mobile/data/api_client.dart';
 import 'package:yasin_workshop_mobile/features/customers/models/customer.dart';
 import 'package:yasin_workshop_mobile/features/customers/services/customer_api_service.dart';
@@ -436,7 +438,10 @@ void main() {
             'Name': 'مورد النور',
             'ContactName': 'خالد',
             'Phone': '0555555555',
+            'WhatsApp': '967700000010',
+            'Email': 'supplier@example.com',
             'SupplierType': 'General',
+            'Notes': 'مورد موثوق',
             'Status': 'Active',
             'IsArchived': false,
           },
@@ -455,6 +460,17 @@ void main() {
 
     expect(find.text('مورد النور'), findsOneWidget);
     expect(find.text('الرمز: SUP-001'), findsOneWidget);
+
+    await tester.tap(find.text('مورد النور'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('جهة الاتصال: خالد'), findsOneWidget);
+    expect(find.text('الهاتف: 0555555555'), findsOneWidget);
+    expect(find.text('واتساب: 967700000010'), findsOneWidget);
+    expect(find.text('البريد الإلكتروني: supplier@example.com'), findsOneWidget);
+    expect(find.text('النوع: General'), findsOneWidget);
+    expect(find.text('الحالة: Active'), findsOneWidget);
+    expect(find.text('الملاحظات: مورد موثوق'), findsOneWidget);
   });
 
   testWidgets('Supplier invoice dialog exposes multiple invoice lines', (
@@ -563,6 +579,22 @@ void main() {
     expect(find.textContaining('ملاحظات:'), findsNothing);
   });
 
+  test('Customer payment contract rejects missing official ID and classifies 400/409 offline-safe', () {
+    expect(customerPaymentIdFromResponse({'Payment': {'Id': 'official-payment-id'}}), 'official-payment-id');
+    expect(customerPaymentIdFromResponse({'Payment': {'Id': ''}}), isNull);
+    expect(customerPaymentIdFromResponse({'Payment': null}), isNull);
+    expect(isNetworkSaveError(const OperationalApiException(400, 'invalid')), isFalse);
+    expect(isNetworkSaveError(const OperationalApiException(409, 'conflict')), isFalse);
+    expect(isNetworkSaveError(TimeoutException('timeout')), isTrue);
+  });
+
+  test('Customer payment operation date uses date-only contract', () {
+    expect(
+      CustomerApiService.operationDateContract(DateTime(2026, 12, 9)),
+      '2026-12-09',
+    );
+  });
+
   testWidgets('Customer payment screen posts 20000 and closes safely', (
     tester,
   ) async {
@@ -607,11 +639,60 @@ void main() {
     await tester.ensureVisible(find.text('حفظ دفعة العميل'));
     await tester.pump();
     await tester.tap(find.text('حفظ دفعة العميل'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
 
     expect(find.byType(CustomerAddPaymentScreen), findsNothing);
-    await offlineService.close();
+  });
+
+  testWidgets('Customer payment backend rejection stays open and creates no offline payment', (
+    tester,
+  ) async {
+    final store = LocalSqliteStore(databasePath: await LocalSqliteStore.createTestDatabasePath());
+    final offlineService = CustomerPaymentOfflineService(store: store);
+    const customer = Customer(
+      id: '22222222-2222-2222-2222-222222222222',
+      name: 'عميل رفض الدفعة',
+      relationshipType: 'Wholesale',
+      status: 'Active',
+    );
+    final url = 'https://localhost:7262/api/customers/22222222-2222-2222-2222-222222222222/payments';
+    final service = CustomerApiService(
+      config: const AppConfig(
+        baseUrl: 'https://localhost:7262',
+        defaultUserName: 'admin',
+      ),
+      client: _StatusFakeClient(<String, http.Response>{
+        url: http.Response(jsonEncode(<String, dynamic>{
+          'Message': 'المبلغ المدفوع يتجاوز الرصيد المستحق.',
+        }), 400, headers: const {'content-type': 'application/json'}),
+      }),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('ar'),
+        home: CustomerAddPaymentScreen(
+          customer: customer,
+          remainingBalance: 30000,
+          apiService: service,
+          offlineService: offlineService,
+        ),
+      ),
+    );
+
+    await tester.enterText(find.byType(TextFormField).first, '20000');
+    await tester.ensureVisible(find.text('حفظ دفعة العميل'));
+    await tester.pump();
+    await tester.tap(find.text('حفظ دفعة العميل'));
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+
+    expect(find.byType(CustomerAddPaymentScreen), findsOneWidget);
+    final localPayments = await offlineService.getLocalPayments(customer.id);
+    expect(localPayments, isEmpty);
   });
 
   testWidgets('Independent customer piece batch screen renders Scaffold', (
@@ -676,6 +757,48 @@ void main() {
     await reopened.close();
   });
 
+  test('Customer payment offline push remains replay-safe and stores one synced record', () async {
+    final store = LocalSqliteStore(databasePath: await LocalSqliteStore.createTestDatabasePath());
+    final service = CustomerPaymentOfflineService(store: store);
+    const customerId = 'offline-payment-sync-proof';
+
+    await service.savePaymentOffline(
+      customerId: customerId,
+      operationDate: DateTime.utc(2026, 12, 8),
+      amount: 10000,
+      paymentMethod: 'نقدي',
+      reference: 'REC-PROOF',
+      notes: 'Offline sync proof',
+      idempotencyKey: 'customer-payment-sync-proof-key',
+    );
+
+    final pushed = await service.pushPendingPayments(
+      baseUrl: 'https://localhost:7262',
+      userName: 'admin',
+      client: _StatusFakeClient(<String, http.Response>{
+        'https://localhost:7262/api/customers/offline-payment-sync-proof/payments': http.Response(jsonEncode(<String, dynamic>{
+          'Payment': <String, dynamic>{
+            'Id': 'payment-server-proof',
+            'Amount': 10000,
+            'Status': 'Posted',
+          },
+        }), 200, headers: const {'content-type': 'application/json'}),
+      }),
+    );
+    final replayPush = await service.pushPendingPayments(
+      baseUrl: 'https://localhost:7262',
+      userName: 'admin',
+      client: _StatusFakeClient(const <String, http.Response>{}),
+    );
+
+    final payments = await service.getLocalPayments(customerId);
+    expect(pushed, 1);
+    expect(replayPush, 0);
+    expect(payments, hasLength(1));
+    expect(payments.first.syncState, SyncState.synced);
+    await service.close();
+  });
+
   test('Customer pieces search and counters match 5 pieces example', () {
     final pieces = <Map<String, dynamic>>[
       {'PieceName': 'عباية نواف', 'PageNumber': '001', 'IsDelivered': true},
@@ -725,6 +848,89 @@ void main() {
     expect(pieces.where((piece) => piece.isDelivered), hasLength(1));
     expect(pieces.firstWhere((piece) => piece.pieceId == pieceId).deliverySyncState, SyncState.pending);
     await reopenedStore.close();
+  });
+
+  testWidgets('Employee details card shows present fields and hides empty fields', (
+    tester,
+  ) async {
+    final apiService = EmployeeApiService(
+      config: const AppConfig(
+        baseUrl: 'https://localhost:7262',
+        defaultUserName: 'admin',
+      ),
+      client: _FakeClient(const {}),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('ar'),
+        home: Scaffold(
+          body: EmployeeDetailsScreen(
+            employee: Employee(
+              id: 'employee-details-proof',
+              employeeCode: 'M0F001',
+              name: 'موظف التفاصيل',
+              phone: '0500000001',
+              whatsApp: '967700000001',
+              email: 'employee@example.com',
+              employeeType: 'Piece',
+              status: 'Active',
+              startDate: DateTime.utc(2026, 1, 1),
+              endDate: DateTime.utc(2026, 12, 31),
+              pieceUnitRate: 500,
+              notes: 'ملاحظات الموظف',
+            ),
+            apiService: apiService,
+            financialApiService: null,
+            onEdit: () {},
+            onProduction: () {},
+            onExpense: () {},
+            onCompensation: () {},
+            onCorrection: () {},
+            onSettlement: () {},
+            onStatement: () {},
+          ),
+        ),
+      ),
+    );
+
+    expect(find.textContaining('رمز الموظف: M0F001'), findsOneWidget);
+    expect(find.textContaining('الهاتف: 0500000001'), findsOneWidget);
+    expect(find.textContaining('واتساب: 967700000001'), findsOneWidget);
+    expect(find.textContaining('البريد: employee@example.com'), findsOneWidget);
+    expect(find.textContaining('سعر القطعة:'), findsOneWidget);
+    expect(find.textContaining('ملاحظات: ملاحظات الموظف'), findsOneWidget);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('ar'),
+        home: Scaffold(
+          body: EmployeeDetailsScreen(
+            employee: const Employee(
+              id: 'employee-empty-proof',
+              employeeCode: 'EMP-EMPTY',
+              name: 'موظف بلا حقول',
+              employeeType: 'Piece',
+              status: 'Active',
+            ),
+            apiService: apiService,
+            financialApiService: null,
+            onEdit: () {},
+            onProduction: () {},
+            onExpense: () {},
+            onCompensation: () {},
+            onCorrection: () {},
+            onSettlement: () {},
+            onStatement: () {},
+          ),
+        ),
+      ),
+    );
+
+    expect(find.textContaining('الهاتف:'), findsNothing);
+    expect(find.textContaining('واتساب:'), findsNothing);
+    expect(find.textContaining('البريد:'), findsNothing);
+    expect(find.textContaining('ملاحظات:'), findsNothing);
   });
 
   test('Employee Piece draft serializes official unit rate', () {
@@ -1221,6 +1427,23 @@ class _FakeClient extends http.BaseClient {
       200,
       headers: {'content-type': 'application/json; charset=utf-8'},
     );
+    return http.StreamedResponse(
+      Stream.value(response.bodyBytes),
+      response.statusCode,
+      headers: response.headers,
+    );
+  }
+}
+
+class _StatusFakeClient extends http.BaseClient {
+  _StatusFakeClient(this.responses);
+
+  final Map<String, http.Response> responses;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final response = responses[request.url.toString()] ??
+        http.Response(jsonEncode(<String, dynamic>{'Message': 'Unexpected request'}), 404);
     return http.StreamedResponse(
       Stream.value(response.bodyBytes),
       response.statusCode,

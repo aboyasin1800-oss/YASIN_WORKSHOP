@@ -25,8 +25,8 @@ public sealed class StatementPdfService
     {
         var customer = await _dbContext.Customers
             .AsNoTracking()
-            .FirstOrDefaultAsync(x => x.Id == customerId && !x.IsArchived && x.Status == "Active", cancellationToken);
-        if (customer is null)
+            .FirstOrDefaultAsync(x => x.Id == customerId && !x.IsArchived, cancellationToken);
+        if (customer is null || !CustomerStatusPolicy.IsActive(customer.Status))
         {
             return null;
         }
@@ -48,6 +48,9 @@ public sealed class StatementPdfService
             $"المنشأة: {establishment}",
             $"اسم العميل: {customer.Name}",
             $"الفترة: {period}",
+            $"إجمالي الاستحقاقات: {statement.TotalDebits:F2} {statement.Currency}",
+            $"إجمالي المدفوعات: {statement.TotalCredits:F2} {statement.Currency}",
+            $"الرصيد المتبقي: {statement.DerivedBalance?.ToString("F2") ?? "غير ممثل رسميًا"} {statement.Currency}",
             $"عدد دفعات القطع: {statement.PieceBatchCount}",
             $"عدد القطع: {statement.PieceCount}",
             $"قيمة القطع: {statement.PieceBatchTotal:F2} {statement.Currency}",
@@ -57,12 +60,23 @@ public sealed class StatementPdfService
 
         foreach (var batch in statement.PieceBatches)
         {
-            lines.Add($"دفعة {batch.OperationDate:yyyy-MM-dd}: {batch.PieceCount} قطعة بقيمة {batch.TotalAmount:F2} {statement.Currency}");
+            lines.Add($"استحقاق دفعة قطع بتاريخ {batch.OperationDate:yyyy-MM-dd}: عدد القطع {batch.PieceCount}، سعر القطعة {batch.AppliedUnitPrice:F2} {batch.Currency}، الإجمالي {batch.TotalAmount:F2} {batch.Currency}");
         }
 
         foreach (var posting in statement.Lines)
         {
-            lines.Add($"حركة {posting.PostingType} بتاريخ {posting.OperationDate:yyyy-MM-dd}: {posting.Amount:F2} {statement.Currency} - {posting.Direction}");
+            if (posting.PostingType == "CustomerPayment")
+            {
+                var details = $"دفعة مالية بتاريخ {posting.OperationDate:yyyy-MM-dd}: المبلغ {posting.Amount:F2} {posting.Currency}";
+                if (!string.IsNullOrWhiteSpace(posting.PaymentMethod)) details += $"، وسيلة الدفع {posting.PaymentMethod}";
+                if (!string.IsNullOrWhiteSpace(posting.Reference)) details += $"، المرجع {posting.Reference}";
+                if (!string.IsNullOrWhiteSpace(posting.Notes)) details += $"، الملاحظات {posting.Notes}";
+                lines.Add(details);
+            }
+            else
+            {
+                lines.Add($"استحقاق بتاريخ {posting.OperationDate:yyyy-MM-dd}: المبلغ {posting.Amount:F2} {posting.Currency} - {posting.Direction}");
+            }
         }
 
         var fileName = $"customer-statement-{customerId:N}-{year:0000}-{month:00}-{DateTime.UtcNow:yyyyMMddHHmmss}.pdf";

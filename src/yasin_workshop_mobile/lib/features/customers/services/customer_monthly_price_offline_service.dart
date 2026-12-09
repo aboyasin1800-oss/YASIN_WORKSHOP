@@ -20,7 +20,7 @@ class CustomerMonthlyPriceOfflineService {
     required int year,
     required int month,
     required double monthlyRate,
-    String currency = 'SAR',
+    String currency = '',
   }) async {
     final now = DateTime.now().toUtc();
     final key = 'customer-monthly-price-$customerId-$year-$month';

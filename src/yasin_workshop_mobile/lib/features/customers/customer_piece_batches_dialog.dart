@@ -6,6 +6,7 @@ import 'package:speech_to_text/speech_recognition_error.dart';
 import 'package:speech_to_text/speech_recognition_result.dart';
 
 import '../../core/offline/local_sync_store.dart';
+import '../../core/operational_api_error.dart';
 import 'models/customer.dart';
 import 'services/customer_api_service.dart';
 import 'services/customer_piece_batch_offline_service.dart';
@@ -308,7 +309,7 @@ class _CustomerPieceBatchesDialogState
                         final currency =
                             batch['currency']?.toString() ??
                             batch['Currency']?.toString() ??
-                            'SAR';
+                            '';
 
                         return Card(
                           child: ListTile(
@@ -572,7 +573,7 @@ class _CustomerAddPieceBatchScreenState
   final _notesController = TextEditingController();
   DateTime _operationDate = DateTime.now();
   double? _appliedUnitPrice;
-  String _currency = 'SAR';
+  String _currency = '';
   String? _monthlyPriceId;
   bool _isLoadingPrice = true;
   bool _isSaving = false;
@@ -651,7 +652,7 @@ class _CustomerAddPieceBatchScreenState
           _currency =
               price['currency']?.toString() ??
               price['Currency']?.toString() ??
-              'SAR';
+              '';
           _monthlyPriceId = price['id']?.toString() ?? price['Id']?.toString();
           _isLoadingPrice = false;
         });
@@ -919,7 +920,7 @@ class _CustomerAddPieceBatchScreenState
 
   Future<void> _tryClose() async {
     if (!_dirty) {
-      Navigator.of(context).pop(false);
+      Navigator.of(context).pop();
       return;
     }
 
@@ -945,7 +946,7 @@ class _CustomerAddPieceBatchScreenState
     );
 
     if (discard == true && mounted) {
-      Navigator.of(context).pop(false);
+      Navigator.of(context).pop();
     }
   }
 
@@ -1077,6 +1078,17 @@ class _CustomerAddPieceBatchScreenState
         return;
       }
 
+      if (!isNetworkSaveError(error)) {
+        if (!mounted) return;
+        setState(() {
+          _isSaving = false;
+          _errorMessage = error is OperationalApiException
+              ? error.message
+              : 'تعذر اعتماد دفعة القطع في الخادم.';
+        });
+        return;
+      }
+
       try {
         await widget.offlineService.savePieceBatchOffline(
           customerId: widget.customer.id,
@@ -1088,7 +1100,7 @@ class _CustomerAddPieceBatchScreenState
           pieces: normalizedPieces,
         );
         if (!mounted) return;
-        Navigator.of(context).pop(true);
+        Navigator.of(context).pop(false);
       } catch (_) {
         if (!mounted) return;
         setState(() {

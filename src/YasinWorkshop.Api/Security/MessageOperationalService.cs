@@ -799,7 +799,7 @@ WHERE (
     {
         return recipientType switch
         {
-            "Customer" => await _dbContext.Customers.AsNoTracking().AnyAsync(x => x.Id == recipientId && !x.IsArchived && x.Status == "Active", cancellationToken),
+            "Customer" => await _dbContext.Customers.AsNoTracking().AnyAsync(x => x.Id == recipientId && !x.IsArchived && (x.Status == "Active" || x.Status == "نشط"), cancellationToken),
             "Employee" => await _dbContext.Employees.AsNoTracking().AnyAsync(x => x.Id == recipientId && !x.IsArchived && x.Status == "Active", cancellationToken),
             "Supplier" => await _dbContext.Suppliers.AsNoTracking().AnyAsync(x => x.Id == recipientId && !x.IsArchived && x.Status == "Active", cancellationToken),
             _ => false
@@ -1098,6 +1098,7 @@ public sealed record CustomerStatementPostingLine
     public string? PaymentMethod { get; init; }
     public string? Reference { get; init; }
     public string? Notes { get; init; }
+    public string Currency { get; init; } = "SAR";
 }
 
 public sealed record CustomerStatementPieceBatchLine
@@ -1107,6 +1108,7 @@ public sealed record CustomerStatementPieceBatchLine
     public int PieceCount { get; init; }
     public decimal AppliedUnitPrice { get; init; }
     public decimal TotalAmount { get; init; }
+    public string Currency { get; init; } = "SAR";
     public string Status { get; init; } = string.Empty;
     public IReadOnlyList<CustomerStatementPieceLine> Pieces { get; init; } = Array.Empty<CustomerStatementPieceLine>();
 }
@@ -1117,6 +1119,7 @@ public sealed record CustomerStatementPieceLine
     public string PieceName { get; init; } = string.Empty;
     public string PageNumber { get; init; } = string.Empty;
     public decimal AppliedUnitPrice { get; init; }
+    public string Currency { get; init; } = "SAR";
     public bool IsDelivered { get; init; }
     public DateTime? DeliveredAt { get; init; }
     public string? DeliveredBy { get; init; }
@@ -1219,7 +1222,8 @@ public sealed class StatementOperationalService
                 BatchId = posting.ReversalReference,
                 PaymentMethod = posting.PaymentMethod,
                 Reference = posting.Reference,
-                Notes = posting.Notes
+                Notes = posting.Notes,
+                Currency = monthlyPrice?.Currency ?? batches.FirstOrDefault()?.Currency ?? "SAR"
             })
             .ToList();
 
@@ -1231,6 +1235,7 @@ public sealed class StatementOperationalService
                 PieceCount = batch.PieceCount,
                 AppliedUnitPrice = batch.AppliedUnitPrice,
                 TotalAmount = batch.TotalAmount,
+                Currency = batch.Currency,
                 Status = batch.Status,
                 Pieces = batch.Pieces
                     .OrderBy(piece => piece.CreatedAt)
@@ -1240,6 +1245,7 @@ public sealed class StatementOperationalService
                         PieceName = piece.PieceName,
                         PageNumber = piece.PageNumber,
                         AppliedUnitPrice = piece.AppliedUnitPrice,
+                        Currency = piece.Currency,
                         IsDelivered = piece.IsDelivered,
                         DeliveredAt = piece.DeliveredAt,
                         DeliveredBy = piece.DeliveredBy

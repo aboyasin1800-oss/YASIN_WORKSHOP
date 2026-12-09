@@ -560,7 +560,7 @@ class CustomerPieceBatchOfflineService {
       final batchId = payload['id']?.toString() ?? item['entityId']?.toString() ?? '';
       final operationDate = DateTime.tryParse(payload['operationDate']?.toString() ?? '') ?? DateTime.now().toUtc();
       final appliedUnitPrice = (payload['appliedUnitPrice'] as num?)?.toDouble() ?? 0;
-      final currency = payload['currency']?.toString() ?? 'SAR';
+      final currency = payload['currency']?.toString() ?? '';
       final notes = payload['notes']?.toString();
       final idempotencyKey = payload['idempotencyKey']?.toString() ?? 'pulled-$batchId';
 

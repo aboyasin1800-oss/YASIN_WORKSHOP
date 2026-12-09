@@ -197,6 +197,7 @@ class CustomerOfflineService {
     var syncCount = 0;
 
     for (final operation in operations) {
+      if (operation.entityType != 'customer') continue;
       final payloadMap = jsonDecode(operation.payload) as Map<String, dynamic>;
       final requestBody = {
         'operationId': _newGuid(),
@@ -243,6 +244,14 @@ class CustomerOfflineService {
 
     final hex = values.map((value) => value.toRadixString(16).padLeft(2, '0')).join();
     return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
+  }
+
+  Future<Customer?> getLocalCustomer(String customerId) async {
+    final customers = await getLocalCustomers();
+    for (final customer in customers) {
+      if (customer.id == customerId) return customer;
+    }
+    return null;
   }
 
   Future<List<Customer>> getLocalCustomers() async {

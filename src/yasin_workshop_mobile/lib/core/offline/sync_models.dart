@@ -145,7 +145,7 @@ class CustomerMonthlyPriceRecord {
       year: (map['year'] as num?)?.toInt() ?? DateTime.now().year,
       month: (map['month'] as num?)?.toInt() ?? 1,
       monthlyRate: (map['monthly_rate'] as num?)?.toDouble() ?? 0,
-      currency: map['currency'] as String? ?? 'SAR',
+      currency: map['currency'] as String? ?? '',
       createdAt:
           DateTime.tryParse(map['created_at'] as String? ?? '') ??
           DateTime.now().toUtc(),

@@ -3,6 +3,26 @@ using YasinWorkshop.Api.Data;
 
 namespace YasinWorkshop.Api.Security;
 
+public static class CustomerStatusPolicy
+{
+    public static bool IsActive(string? status)
+    {
+        var normalized = status?.Trim();
+        return string.Equals(normalized, "Active", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(normalized, "نشط", StringComparison.Ordinal);
+    }
+
+    public static string Normalize(string? status)
+    {
+        var normalized = status?.Trim();
+        if (string.IsNullOrWhiteSpace(normalized))
+        {
+            return "Active";
+        }
+        return IsActive(normalized) ? "Active" : normalized;
+    }
+}
+
 public sealed record CreateCustomerRequest
 {
     public string Name { get; init; } = string.Empty;
@@ -63,7 +83,7 @@ public sealed class CustomerOperationalService
             Email = string.IsNullOrWhiteSpace(request.Email) ? null : request.Email.Trim(),
             RelationshipType = string.IsNullOrWhiteSpace(request.RelationshipType) ? "Wholesale" : request.RelationshipType.Trim(),
             DeliveryLocation = string.IsNullOrWhiteSpace(request.DeliveryLocation) ? null : request.DeliveryLocation.Trim(),
-            Status = string.IsNullOrWhiteSpace(request.Status) ? "Active" : request.Status.Trim(),
+            Status = CustomerStatusPolicy.Normalize(request.Status),
             IsArchived = request.IsArchived,
             Notes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim(),
             CreatedAt = DateTime.UtcNow,

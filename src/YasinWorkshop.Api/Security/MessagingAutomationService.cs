@@ -386,8 +386,8 @@ public sealed class MessagingAutomationService
 
         var customer = await _dbContext.Customers
             .AsNoTracking()
-            .FirstOrDefaultAsync(x => x.Id == customerId && !x.IsArchived && x.Status == "Active", cancellationToken);
-        if (customer is null || string.IsNullOrWhiteSpace(customer.WhatsApp))
+            .FirstOrDefaultAsync(x => x.Id == customerId && !x.IsArchived, cancellationToken);
+        if (customer is null || !CustomerStatusPolicy.IsActive(customer.Status) || string.IsNullOrWhiteSpace(customer.WhatsApp))
         {
             return null;
         }
@@ -407,13 +407,33 @@ public sealed class MessagingAutomationService
         var debits = postings.Where(x => x.Direction == "Debit").Sum(x => x.Amount);
         var credits = postings.Where(x => x.Direction == "Credit").Sum(x => x.Amount);
         var remainingBalance = decimal.Round(debits - credits, 4, MidpointRounding.AwayFromZero);
+        var monthlyPrice = await _dbContext.CustomerMonthlyPrices
+            .AsNoTracking()
+            .FirstOrDefaultAsync(x =>
+                x.CustomerId == customerId &&
+                x.Year == payment.OperationDate.Year &&
+                x.Month == payment.OperationDate.Month,
+                cancellationToken);
+        var batch = await _dbContext.CustomerPieceBatches
+            .AsNoTracking()
+            .FirstOrDefaultAsync(x =>
+                x.CustomerId == customerId &&
+                x.Year == payment.OperationDate.Year &&
+                x.Month == payment.OperationDate.Month,
+                cancellationToken);
+        var currency = !string.IsNullOrWhiteSpace(monthlyPrice?.Currency)
+            ? monthlyPrice.Currency.Trim()
+            : !string.IsNullOrWhiteSpace(batch?.Currency)
+                ? batch.Currency.Trim()
+                : "غير محدد";
+
         var payload = JsonSerializer.Serialize(new Dictionary<string, object?>
         {
             ["recipientName"] = customer.Name,
             ["customerName"] = customer.Name,
             ["paymentAmount"] = $"{payment.Amount:F2}",
             ["remainingBalance"] = $"{remainingBalance:F2}",
-            ["currency"] = "SAR"
+            ["currency"] = currency
         });
 
         var idempotencyKey = $"customer-payment-{payment.Id:D}-customer_payment_recorded";

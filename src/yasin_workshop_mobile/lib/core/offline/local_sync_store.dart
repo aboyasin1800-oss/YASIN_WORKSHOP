@@ -435,7 +435,7 @@ class LocalSqliteStore {
         year: (row['year'] as num?)?.toInt() ?? DateTime.now().year,
         month: (row['month'] as num?)?.toInt() ?? 1,
         monthlyRate: (row['monthly_rate'] as num?)?.toDouble() ?? 0,
-        currency: row['currency'] as String? ?? 'SAR',
+        currency: row['currency'] as String? ?? '',
         createdAt: DateTime.tryParse(row['created_at'] as String? ?? '') ?? DateTime.now().toUtc(),
         updatedAt: DateTime.tryParse(row['updated_at'] as String? ?? '') ?? DateTime.now().toUtc(),
         syncState: SyncState.values.firstWhere(
@@ -684,7 +684,7 @@ class LocalSqliteStore {
           pieceName: pieceRow['piece_name'] as String? ?? '',
           pageNumber: pieceRow['page_number'] as String? ?? '',
           appliedUnitPrice: (pieceRow['applied_unit_price'] as num?)?.toDouble() ?? 0,
-          currency: pieceRow['currency'] as String? ?? 'SAR',
+          currency: pieceRow['currency'] as String? ?? '',
           status: pieceRow['status'] as String? ?? 'Posted',
           isDelivered: (pieceRow['is_delivered'] as num?)?.toInt() == 1,
           deliveredAt: DateTime.tryParse(pieceRow['delivered_at'] as String? ?? ''),
@@ -706,7 +706,7 @@ class LocalSqliteStore {
         month: (row['month'] as num?)?.toInt() ?? DateTime.now().month,
         monthlyPriceId: row['monthly_price_id'] as String?,
         appliedUnitPrice: (row['applied_unit_price'] as num?)?.toDouble() ?? 0,
-        currency: row['currency'] as String? ?? 'SAR',
+        currency: row['currency'] as String? ?? '',
         pieceCount: (row['piece_count'] as num?)?.toInt() ?? pieces.length,
         totalAmount: (row['total_amount'] as num?)?.toDouble() ?? 0,
         syncState: SyncState.values.firstWhere(

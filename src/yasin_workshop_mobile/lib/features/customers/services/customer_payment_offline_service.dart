@@ -6,6 +6,14 @@ import 'package:http/http.dart' as http;
 import '../../../core/offline/local_sync_store.dart';
 import '../../../core/offline/sync_models.dart';
 
+String? customerPaymentIdFromResponse(Map<String, dynamic>? response) {
+  final payment = response?['Payment'] is Map<String, dynamic>
+      ? response!['Payment'] as Map<String, dynamic>
+      : null;
+  final id = (payment?['Id'] ?? payment?['id'])?.toString().trim() ?? '';
+  return id.isEmpty ? null : id;
+}
+
 class LocalCustomerPaymentRecord {
   const LocalCustomerPaymentRecord({
     required this.paymentId,
@@ -61,23 +69,28 @@ class CustomerPaymentOfflineService {
     String? paymentMethod,
     String? reference,
     String? notes,
+    String? idempotencyKey,
+    String currency = '',
   }) async {
     final now = DateTime.now().toUtc();
     final operationDateUtc = DateTime.utc(operationDate.year, operationDate.month, operationDate.day);
     final paymentId = _newGuid();
-    final idempotencyKey = 'customer-payment-$customerId-$paymentId';
+    final normalizedIdempotencyKey = idempotencyKey?.trim();
+    final operationKey = normalizedIdempotencyKey != null && normalizedIdempotencyKey.isNotEmpty
+        ? normalizedIdempotencyKey
+        : 'customer-payment-$customerId-$paymentId';
 
     final record = LocalCustomerPaymentRecord(
       paymentId: paymentId,
       customerId: customerId,
       operationDate: operationDateUtc,
       amount: amount,
-      currency: 'SAR',
+      currency: currency.trim(),
       paymentMethod: paymentMethod,
       reference: reference,
       notes: notes,
       syncState: SyncState.pending,
-      idempotencyKey: idempotencyKey,
+      idempotencyKey: operationKey,
       createdAt: now,
     );
 
@@ -91,7 +104,7 @@ class CustomerPaymentOfflineService {
       syncState: SyncState.pending,
     );
 
-    final operationId = idempotencyKey;
+    final operationId = operationKey;
     await _store.saveOutboxOperation(SyncOutboxOperation(
       operationId: operationId,
       entityType: 'customer_payment',
@@ -101,7 +114,7 @@ class CustomerPaymentOfflineService {
       createdAt: now,
       attemptCount: 0,
       syncState: SyncState.pending,
-      idempotencyKey: idempotencyKey,
+      idempotencyKey: operationKey,
     ));
 
     return record;
@@ -116,6 +129,7 @@ class CustomerPaymentOfflineService {
     String? paymentMethod,
     String? reference,
     String? notes,
+    String currency = '',
   }) async {
     final now = DateTime.now().toUtc();
     final record = LocalCustomerPaymentRecord(
@@ -123,7 +137,7 @@ class CustomerPaymentOfflineService {
       customerId: customerId,
       operationDate: operationDate,
       amount: amount,
-      currency: 'SAR',
+      currency: currency.trim(),
       paymentMethod: paymentMethod,
       reference: reference,
       notes: notes,
@@ -157,7 +171,7 @@ class CustomerPaymentOfflineService {
         customerId: payload['customerId']?.toString() ?? customerId,
         operationDate: DateTime.tryParse(payload['operationDate']?.toString() ?? '') ?? DateTime.now().toUtc(),
         amount: (payload['amount'] as num?)?.toDouble() ?? 0,
-        currency: payload['currency']?.toString() ?? 'SAR',
+        currency: payload['currency']?.toString().trim() ?? '',
         paymentMethod: payload['paymentMethod']?.toString(),
         reference: payload['reference']?.toString(),
         notes: payload['notes']?.toString(),
@@ -201,7 +215,7 @@ class CustomerPaymentOfflineService {
           'Idempotency-Key': operation.idempotencyKey,
         },
         body: jsonEncode(<String, dynamic>{
-          'OperationDate': payload['operationDate'],
+          'OperationDate': _operationDateContract(payload['operationDate']?.toString()),
           'Amount': payload['amount'],
           'PaymentMethod': payload['paymentMethod'],
           'Reference': payload['reference'],
@@ -216,19 +230,32 @@ class CustomerPaymentOfflineService {
         final payment = result?['Payment'] is Map<String, dynamic>
             ? result!['Payment'] as Map<String, dynamic>
             : null;
-        final paymentId = payment?['Id']?.toString() ??
-            payment?['id']?.toString() ??
-            operation.operationId;
+        final paymentId = customerPaymentIdFromResponse(result);
+        if (paymentId == null) {
+          await _store.updateOutboxOperationState(
+            operation.operationId,
+            SyncState.failed,
+            lastError: 'Backend response omitted the official payment ID',
+          );
+          continue;
+        }
 
+        final responseCurrency = (payment?['Currency'] ?? payment?['currency'])?.toString().trim() ?? '';
+        final currency = responseCurrency.isNotEmpty
+            ? responseCurrency
+            : payload['currency']?.toString().trim() ?? '';
+
+        final originalPaymentId = payload['paymentId']?.toString() ?? operation.operationId;
         await _store.saveLocalEntity(
           'customer_payment',
           operation.entityId,
           {
             ...payload,
             'paymentId': paymentId,
+            'currency': currency,
             'syncState': 'synced',
           },
-          id: paymentId,
+          id: originalPaymentId,
           updatedAt: DateTime.now().toUtc(),
           syncState: SyncState.synced,
         );
@@ -246,6 +273,12 @@ class CustomerPaymentOfflineService {
 
   Future<void> close() async {
     await _store.close();
+  }
+
+  static String _operationDateContract(String? value) {
+    final date = DateTime.tryParse(value ?? '');
+    if (date == null) return value ?? '';
+    return '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
   }
 
   static String _newGuid() {

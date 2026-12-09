@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -110,6 +111,7 @@ class CustomerApiService {
     required int year,
     required int month,
     required double monthlyRate,
+    String? currency,
   }) async {
     final response = await client
         .post(
@@ -119,7 +121,8 @@ class CustomerApiService {
             'Year': year,
             'Month': month,
             'MonthlyRate': monthlyRate,
-            'Currency': 'SAR',
+            if (currency != null && currency.trim().isNotEmpty)
+              'Currency': currency.trim(),
           }),
         )
         .timeout(const Duration(seconds: 6));
@@ -180,7 +183,7 @@ class CustomerApiService {
         .timeout(const Duration(seconds: 10));
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw Exception(_errorMessage(response));
+      throw operationalApiError(response);
     }
 
     final decoded = jsonDecode(response.body);
@@ -226,6 +229,10 @@ class CustomerApiService {
     return decoded;
   }
 
+  static String operationDateContract(DateTime operationDate) {
+    return '${operationDate.year.toString().padLeft(4, '0')}-${operationDate.month.toString().padLeft(2, '0')}-${operationDate.day.toString().padLeft(2, '0')}';
+  }
+
   Future<Map<String, dynamic>> createPayment({
     required String customerId,
     required DateTime operationDate,
@@ -240,7 +247,7 @@ class CustomerApiService {
           Uri.parse('${config.customerUrl(customerId)}/payments'),
           headers: {..._headers, 'Idempotency-Key': idempotencyKey},
           body: jsonEncode(<String, dynamic>{
-            'OperationDate': operationDate.toUtc().toIso8601String(),
+            'OperationDate': operationDateContract(operationDate),
             'Amount': amount,
             'PaymentMethod': paymentMethod,
             'Reference': reference,
@@ -251,7 +258,7 @@ class CustomerApiService {
         .timeout(const Duration(seconds: 8));
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw Exception(_errorMessage(response));
+      throw operationalApiError(response);
     }
 
     final decoded = jsonDecode(response.body);
@@ -259,6 +266,22 @@ class CustomerApiService {
       throw const FormatException('Customer payment response is invalid.');
     }
     return decoded;
+  }
+
+  Future<Uint8List> fetchStatementPdf({
+    required String customerId,
+    required int year,
+    required int month,
+  }) async {
+    final uri = Uri.parse('${config.customerUrl(customerId)}/statement/pdf')
+        .replace(queryParameters: {'year': '$year', 'month': '$month'});
+    final response = await client
+        .get(uri, headers: _headers)
+        .timeout(const Duration(seconds: 12));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw operationalApiError(response);
+    }
+    return response.bodyBytes;
   }
 
   Future<List<Map<String, dynamic>>> fetchPayments({
