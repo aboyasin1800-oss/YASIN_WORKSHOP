@@ -20,6 +20,7 @@ public sealed class LocalWhatsAppTransportTests
     [InlineData(HttpStatusCode.Conflict, "{\"code\":\"BUSY\",\"outcome\":\"Failed\",\"retryable\":true}", false, true, false, null)]
     [InlineData(HttpStatusCode.BadGateway, "{\"code\":\"SEND_UNCONFIRMED\",\"outcome\":\"Failed\",\"retryable\":false}", false, false, true, null)]
     [InlineData(HttpStatusCode.OK, "{\"outcome\":\"Sent\"}", false, false, true, null)]
+    [InlineData(HttpStatusCode.OK, "{\"outcome\":\"Sent\",\"providerMessageId\":\"\"}", false, false, true, null)]
     public async Task MapsGatewayOutcomesSafely(
         HttpStatusCode statusCode,
         string json,
@@ -51,6 +52,24 @@ public sealed class LocalWhatsAppTransportTests
         {
             Assert.Equal("SEND_UNCONFIRMED", result.ErrorMessage);
         }
+    }
+
+    [Fact]
+    public async Task SentResultPreservesProviderReferenceExactly()
+    {
+        using var fixture = new GatewayFixture(HttpStatusCode.OK, "{\"outcome\":\"Sent\",\"providerMessageId\":\"wamid.official.serialized\"}");
+        var transport = new LocalWhatsAppTransport(fixture.Client);
+
+        var result = await transport.SendAsync(new MessageTransportRequest
+        {
+            Destination = "967777123456",
+            RenderedContent = "fixture only",
+            CorrelationId = "correlation-must-not-be-provider-id"
+        });
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal("wamid.official.serialized", result.ProviderReference);
+        Assert.NotEqual("correlation-must-not-be-provider-id", result.ProviderReference);
     }
 
     [Fact]

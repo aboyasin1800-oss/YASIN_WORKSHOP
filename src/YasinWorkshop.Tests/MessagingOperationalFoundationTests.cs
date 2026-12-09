@@ -414,9 +414,19 @@ public sealed class MessagingOperationalFoundationTests
         Assert.Equal("Sent", entry.Status);
         Assert.Equal(1, entry.AttemptCount);
         Assert.NotNull(entry.SentAt);
+        Assert.NotNull(entry.CompletedAt);
+        Assert.Null(entry.ClaimToken);
+        Assert.Null(entry.ClaimedAt);
+        Assert.Null(entry.FailureMessage);
+        Assert.Null(entry.NextAttemptAt);
         var attempt = await dbContext.MessageAttempts.FirstAsync(x => x.MessageOutboxId == entry.Id);
         Assert.Equal(1, attempt.AttemptNumber);
-        Assert.Equal("wa-test-123", attempt.ProviderReference);
+        Assert.Equal("wamid.official.serialized", attempt.ProviderReference);
+        Assert.Equal("Succeeded", attempt.Status);
+
+        var replay = await service.ProcessPendingMessagesAsync();
+        Assert.Empty(replay);
+        Assert.Equal(1, await dbContext.MessageAttempts.CountAsync(x => x.MessageOutboxId == entry.Id));
     }
 
     [Fact]
@@ -706,7 +716,7 @@ public sealed class MessagingOperationalFoundationTests
             return Task.FromResult(new MessageTransportResult
             {
                 IsSuccess = true,
-                ProviderReference = "wa-test-123"
+                ProviderReference = "wamid.official.serialized"
             });
         }
     }

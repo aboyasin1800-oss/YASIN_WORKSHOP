@@ -240,7 +240,7 @@ public sealed class LocalWhatsAppGatewayClient
                 : null;
             var providerMessageId = payload.TryGetProperty("providerMessageId", out var providerElement)
                 && providerElement.ValueKind == JsonValueKind.String
-                    ? providerElement.GetString()?.Trim()
+                    ? providerElement.GetString()
                     : null;
 
             if (response.StatusCode == System.Net.HttpStatusCode.OK

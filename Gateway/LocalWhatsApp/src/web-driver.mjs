@@ -218,9 +218,7 @@ export class WebDriver extends EventEmitter {
 
     this.trackKnownProviderId(providerMessageId);
     const request = this.pendingConfirmations.find(item =>
-      !item.resolved && item.customerMessageId != null
-      && item.customerMessageId === this.pendingCustomerMessageId
-    ) ?? this.pendingConfirmations.find(item => !item.resolved && item.eligible(message));
+      !item.resolved && item.eligible(message));
     if (!request) {
       console.error(JSON.stringify({
         marker: 'LOCAL_WA_SAFE_OBSERVABILITY',
@@ -384,7 +382,22 @@ export class WebDriver extends EventEmitter {
         outcome: 'error',
         exceptionType: this.lastSendDiagnostics.SEND_EXCEPTION_TYPE,
       }));
-      throw error;
+
+      const confirmedId = await confirmationWait;
+      if (confirmedId) {
+        this.trackKnownProviderId(confirmedId);
+        if (this.pendingCustomerMessageId != null) {
+          this.emit('provider-id', confirmedId, this.pendingCustomerMessageId);
+        }
+      }
+      this.lastSendDiagnostics.EXTRACTED_PROVIDER_ID_PRESENT = confirmedId ? 'YES' : 'NO';
+      console.error(JSON.stringify({
+        marker: 'LOCAL_WA_SAFE_OBSERVABILITY',
+        stage: 'official-confirmation-result',
+        outcome: confirmedId ? 'sent' : 'unconfirmed',
+        trustedProviderIdPresent: Boolean(confirmedId),
+      }));
+      return confirmedId;
     }
   }
 
@@ -479,56 +492,29 @@ function isSafeProviderValue(value) {
   if (normalized.startsWith('undefined') || normalized.startsWith('null')) return false;
   const lower = normalized.toLowerCase();
   const blocked = [
-    'undefined', 'null', 'placeholder', 'fake', 'mock', 'test', 'example', 'invalid',
+    'undefined', 'null', 'placeholder', 'fake', 'mock', 'example', 'invalid',
     'n/a', 'na', 'temp', 'unknown', 'fallback-id', 'sample-id', 'placeholder-id',
   ];
-  if (blocked.some(token => lower === token || lower.includes(token))) return false;
+  if (blocked.includes(lower) || lower.startsWith('fallback-id') || lower.startsWith('placeholder')) return false;
   if (lower.startsWith('tok_')) return false;
   return true;
 }
 
 function extractProviderMessageId(message) {
-  const official = [
-    message?.id?._serialized,
-    message?._serialized,
-    message?.id?.['$1'],
+  if (!message || typeof message !== 'object') return null;
+
+  const officialCandidates = [
+    message.id?._serialized,
+    message.message?.id?._serialized,
+    message.data?.message?.id?._serialized,
+    message.data?.id?._serialized,
+    message._data?.id?._serialized,
   ];
 
-  for (const value of official) {
+  for (const value of officialCandidates) {
     if (typeof value !== 'string') continue;
-    const normalized = value.trim();
-    if (isSafeProviderValue(normalized)) {
-      return normalized;
-    }
-  }
-
-  const nested = message?.id;
-  if (nested && typeof nested === 'object') {
-    const fromMe = typeof nested.fromMe === 'boolean' ? nested.fromMe : null;
-    const remoteValue = nested.remote;
-    const remote = typeof remoteValue === 'string' ? remoteValue.trim() : (
-      remoteValue && typeof remoteValue === 'object' && typeof remoteValue._serialized === 'string' ? remoteValue._serialized.trim() : ''
-    );
-    const id = typeof nested.id === 'string' ? nested.id.trim() : '';
-
-    if (fromMe !== null && remote.length > 0 && id.length > 0 && isSafeProviderValue(remote) && isSafeProviderValue(id)) {
-      const reconstructed = `${fromMe}_${remote}_${id}`;
-      if (reconstructed.length > 0 && reconstructed.length <= 200 && !reconstructed.startsWith('undefined')) {
-        return reconstructed;
-      }
-    }
-  }
-
-  const direct = [
-    typeof message?.id === 'string' ? message.id : null,
-    message?.id?.id,
-  ];
-
-  for (const value of direct) {
-    if (typeof value !== 'string') continue;
-    const normalized = value.trim();
-    if (isSafeProviderValue(normalized)) {
-      return normalized;
+    if (isSafeProviderValue(value)) {
+      return value;
     }
   }
 

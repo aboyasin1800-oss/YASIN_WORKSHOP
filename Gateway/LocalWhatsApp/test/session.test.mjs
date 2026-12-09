@@ -229,6 +229,76 @@ test('idempotency rejects a legacy provider mapping with no verifiable fingerpri
   assert.equal(manager.providerIdStatus(405).providerMessageId, 'wamid.legacy');
 });
 
+test('direct send result accepts only result.id._serialized', async () => {
+  const driver = new WebDriver('test-data');
+  driver.confirmationTimeoutMs = 20;
+  driver.client = { sendMessage: async () => ({
+    id: { _serialized: 'wamid.direct.offical' },
+    message: { id: { _serialized: 'wamid.wrapped.ignored' } },
+  }) };
+
+  assert.equal(await driver.send({ recipient: '967777123456', text: 'direct' }), 'wamid.direct.offical');
+
+  driver.client = { sendMessage: async () => ({
+    message: { id: { _serialized: 'wamid.wrapped.official' } },
+  }) };
+  assert.equal(await driver.send({ recipient: '967777123456', text: 'wrapped' }), 'wamid.wrapped.official');
+
+  driver.client = { sendMessage: async () => ({ id: { _serialized: '   ' } }) };
+  assert.equal(await driver.send({ recipient: '967777123456', text: 'empty' }), null);
+
+  driver.client = { sendMessage: async () => ({ id: { id: 'not-serialized-provider-id' } }) };
+  assert.equal(await driver.send({ recipient: '967777123456', text: 'id-only' }), null);
+});
+
+test('message_create rejects fromMe=false, wrong recipient, and wrong text', async () => {
+  const driver = new WebDriver('test-data');
+  driver.confirmationTimeoutMs = 20;
+  const client = new EventEmitter();
+  client.sendMessage = async () => ({ id: { fromMe: true } });
+  driver.client = client;
+
+  const sendPromise = driver.send({
+    recipient: '967777123456',
+    text: 'official-only',
+    customerMessageId: 33,
+  });
+  client.emit('message_create', {
+    fromMe: false,
+    body: 'official-only',
+    to: { _serialized: '967777123456@c.us' },
+    id: { _serialized: 'wamid.from-incoming' },
+  });
+  client.emit('message_create', {
+    fromMe: true,
+    body: 'official-only',
+    to: { _serialized: '967777111111@c.us' },
+    id: { _serialized: 'wamid.wrong-recipient' },
+  });
+  client.emit('message_create', {
+    fromMe: true,
+    body: 'different-text',
+    to: { _serialized: '967777123456@c.us' },
+    id: { _serialized: 'wamid.wrong-text' },
+  });
+
+  assert.equal(await sendPromise, null);
+});
+
+test('correlation and customer message ids are not provider ids', async () => {
+  const driver = new WebDriver('test-data');
+  driver.confirmationTimeoutMs = 20;
+  driver.client = { sendMessage: async () => ({ id: { id: 'customer-id-33' } }) };
+
+  const result = await driver.send({
+    recipient: '967777123456',
+    text: 'correlation-only',
+    customerMessageId: 33,
+  });
+
+  assert.equal(result, null);
+});
+
 test('web driver waits for the official message_create event when the direct send result has no trusted provider id', async () => {
   const driver = new WebDriver('test-data');
   const client = new EventEmitter();
@@ -296,6 +366,7 @@ test('web driver accepts an early outgoing message_create event when it arrives 
 
 test('web driver supports the installed whatsapp-web.js message contract and blocks unconfirmed sends', async () => {
   const driver = new WebDriver('test-data');
+  driver.confirmationTimeoutMs = 20;
   driver.client = {
     sendMessage: async () => ({
       id: { _serialized: 'wamid.1', id: 'remote-id-valid' },
@@ -336,7 +407,7 @@ test('web driver supports the installed whatsapp-web.js message contract and blo
     },
     body: 'ok',
   });
-  assert.equal(await driver.send({ recipient: '967777123456', text: 'hello-image', media: mediaPayload }), 'false_967777123456@c.us_media-message-123');
+  assert.equal(await driver.send({ recipient: '967777123456', text: 'hello-image', media: mediaPayload }), null);
 
   const manager = new SessionManager(() => ({
     initialize: async () => {},
@@ -436,8 +507,9 @@ test('web driver captures safe send diagnostics for all required send outcomes',
   assert.equal(driver.lastSendDiagnostics.EXTRACTED_PROVIDER_ID_PRESENT, 'YES');
   assert.equal(driver.lastSendDiagnostics.SEND_EXCEPTION_TYPE, null);
 
+  driver.confirmationTimeoutMs = 20;
   driver.client.sendMessage = async () => { throw new TypeError('send failed'); };
-  await assert.rejects(driver.send({ recipient: '967777123456', text: 'boom' }), /send failed/);
+  assert.equal(await driver.send({ recipient: '967777123456', text: 'boom' }), null);
   assert.equal(driver.lastSendDiagnostics.SEND_MESSAGE_RETURNED, 'NO');
   assert.equal(driver.lastSendDiagnostics.RETURN_OBJECT_TYPE, 'null');
   assert.equal(driver.lastSendDiagnostics.MESSAGE_ID_PRESENT, 'NO');
@@ -453,16 +525,17 @@ test('web driver captures safe send diagnostics for all required send outcomes',
   assert.equal(driver.lastSendDiagnostics.MESSAGE_ID_SERIALIZED_PRESENT, 'YES');
 
   driver.client.sendMessage = async () => ({ id: { id: 'wamid.valid-id' } });
-  assert.equal(await driver.send({ recipient: '967777123456', text: 'id-only' }), 'wamid.valid-id');
+  assert.equal(await driver.send({ recipient: '967777123456', text: 'id-only' }), null);
   assert.equal(driver.lastSendDiagnostics.MESSAGE_ID_ID_PRESENT, 'YES');
+  assert.equal(driver.lastSendDiagnostics.EXTRACTED_PROVIDER_ID_PRESENT, 'NO');
 
   driver.client.sendMessage = async () => ({ id: { id: 'placeholder', _serialized: 'placeholder' } });
   assert.equal(await driver.send({ recipient: '967777123456', text: 'placeholder' }), null);
   assert.equal(driver.lastSendDiagnostics.EXTRACTED_PROVIDER_ID_PRESENT, 'NO');
 
   driver.client.sendMessage = async () => ({ id: { fromMe: true, remote: { _serialized: '967777123456@c.us' }, id: 'safe-proof' } });
-  assert.equal(await driver.send({ recipient: '967777123456', text: 'proof' }), 'true_967777123456@c.us_safe-proof');
-  assert.equal(driver.lastSendDiagnostics.EXTRACTED_PROVIDER_ID_PRESENT, 'YES');
+  assert.equal(await driver.send({ recipient: '967777123456', text: 'proof' }), null);
+  assert.equal(driver.lastSendDiagnostics.EXTRACTED_PROVIDER_ID_PRESENT, 'NO');
 
   const serialized = JSON.stringify(driver.lastSendDiagnostics);
   assert.equal(serialized.includes('967777123456'), false);
