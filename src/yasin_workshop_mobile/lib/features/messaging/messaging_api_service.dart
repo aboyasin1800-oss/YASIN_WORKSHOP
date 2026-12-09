@@ -32,6 +32,16 @@ class MessagingApiService {
     return _decodedList(response, 'استجابة رسائل Outbox غير صالحة.');
   }
 
+  Future<List<Map<String, dynamic>>> fetchHistory() async {
+    final response = await client
+        .get(
+          Uri.parse('${config.baseUrl}/api/messages/history'),
+          headers: _headers,
+        )
+        .timeout(const Duration(seconds: 8));
+    return _decodedList(response, 'استجابة سجل الرسائل غير صالحة.');
+  }
+
   Future<List<Map<String, dynamic>>> fetchTemplates() async {
     final response = await client
         .get(

@@ -176,6 +176,145 @@ public sealed class MessagingOperationalFoundationTests
     }
 
     [Fact]
+    public async Task UnconfirmedDeliveryCannotBeRequeued()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        var customerId = Guid.NewGuid();
+        dbContext.Customers.Add(new Customer
+        {
+            Id = customerId,
+            Name = "Unconfirmed Customer",
+            WhatsApp = "967777123456",
+            Status = "Active",
+            IsArchived = false,
+            CreatedAt = DateTime.UtcNow
+        });
+        dbContext.MessageTemplates.Add(new MessageTemplate
+        {
+            Id = Guid.NewGuid(),
+            TemplateCode = "unconfirmed_test",
+            TemplateName = "Unconfirmed Test",
+            Channel = "WhatsApp",
+            BodyTemplate = "Test {{customerName}}",
+            IsActive = true,
+            CreatedAt = DateTime.UtcNow
+        });
+        await dbContext.SaveChangesAsync();
+
+        var service = new MessageOperationalService(dbContext, new FakeMessageTransport());
+        var queued = await service.QueueMessageAsync(new EnqueueMessageRequest
+        {
+            IdempotencyKey = "unconfirmed-1",
+            TemplateCode = "unconfirmed_test",
+            RecipientType = "Customer",
+            RecipientReference = customerId.ToString("D"),
+            Payload = "{}"
+        });
+
+        Assert.True(queued.IsSuccess);
+        var entry = await dbContext.MessageOutbox.FirstAsync(x => x.Id == queued.OutboxEntry!.Id);
+        entry.Status = "Failed";
+        entry.AttemptCount = 1;
+        entry.FailureMessage = "UNCONFIRMED: SEND_UNCONFIRMED";
+        await dbContext.SaveChangesAsync();
+
+        var retry = await service.RetryMessageAsync(entry.Id);
+
+        Assert.False(retry.IsSuccess);
+        Assert.Equal("Failed", entry.Status);
+        Assert.Equal(1, entry.AttemptCount);
+    }
+
+    [Fact]
+    public async Task EmptyQueueReturnsWithoutCreatingAttempts()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        var service = new MessageOperationalService(dbContext, new FakeMessageTransport());
+
+        var first = await service.ProcessPendingMessagesAsync();
+        var second = await service.ProcessPendingMessagesAsync();
+
+        Assert.Empty(first);
+        Assert.Empty(second);
+        Assert.Equal(0, await dbContext.MessageAttempts.CountAsync());
+        Assert.Equal(0, await dbContext.MessageOutbox.CountAsync());
+    }
+
+    [Fact]
+    public async Task FiveQueuedMessagesClaimOnceAndStopAfterEmptyAttempt()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        var customerId = Guid.NewGuid();
+        dbContext.Customers.Add(new Customer
+        {
+            Id = customerId,
+            Name = "Batch Customer",
+            WhatsApp = "967777123456",
+            Status = "Active",
+            IsArchived = false,
+            CreatedAt = DateTime.UtcNow
+        });
+        dbContext.MessageTemplates.Add(new MessageTemplate
+        {
+            Id = Guid.NewGuid(),
+            TemplateCode = "batch_test",
+            TemplateName = "Batch Test",
+            Channel = "WhatsApp",
+            BodyTemplate = "Hello {{customerName}}",
+            IsActive = true,
+            CreatedAt = DateTime.UtcNow
+        });
+
+        var now = DateTime.UtcNow;
+        for (var index = 0; index < 5; index++)
+        {
+            dbContext.MessageOutbox.Add(new MessageOutboxEntry
+            {
+                Id = Guid.NewGuid(),
+                MessageKey = $"batch-{index}",
+                IdempotencyKey = $"batch-{index}",
+                TemplateCode = "batch_test",
+                Provider = "WhatsApp",
+                Channel = "WhatsApp",
+                RecipientType = "Customer",
+                RecipientReference = customerId.ToString("D"),
+                MessageType = "Notification",
+                Status = "Queued",
+                AttemptCount = 0,
+                MaxAttempts = 5,
+                AvailableAt = now,
+                MessagePayload = "{\"customerName\":\"Batch Customer\"}",
+                RenderedContent = "Hello Batch Customer",
+                CreatedAt = now,
+                UpdatedAt = now
+            });
+        }
+        await dbContext.SaveChangesAsync();
+
+        var service = new MessageOperationalService(dbContext, new FakeMessageTransport());
+        var first = await service.ProcessPendingMessagesAsync();
+        var second = await service.ProcessPendingMessagesAsync();
+
+        Assert.Equal(5, first.Count);
+        Assert.Empty(second);
+        Assert.Equal(5, await dbContext.MessageAttempts.CountAsync());
+        Assert.Equal(5, await dbContext.MessageOutbox.CountAsync(x => x.Status == "Sent"));
+        Assert.All(await dbContext.MessageOutbox.ToListAsync(), entry => Assert.Equal(1, entry.AttemptCount));
+    }
+
+    [Fact]
     public async Task ConcurrentProcessClaimsPreventDoubleDelivery()
     {
         var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
@@ -270,6 +409,96 @@ public sealed class MessagingOperationalFoundationTests
 
         Assert.Single(processed);
         Assert.Equal("967715591121", transport.Destination);
+
+        var entry = await dbContext.MessageOutbox.FirstAsync();
+        Assert.Equal("Sent", entry.Status);
+        Assert.Equal(1, entry.AttemptCount);
+        Assert.NotNull(entry.SentAt);
+        var attempt = await dbContext.MessageAttempts.FirstAsync(x => x.MessageOutboxId == entry.Id);
+        Assert.Equal(1, attempt.AttemptNumber);
+        Assert.Equal("wa-test-123", attempt.ProviderReference);
+    }
+
+    [Fact]
+    public async Task MessageHistoryReturnsNewest50WithoutMutatingRows()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        var customerId = Guid.NewGuid();
+        dbContext.Customers.Add(new Customer
+        {
+            Id = customerId,
+            Name = "History Customer",
+            WhatsApp = "967777123456",
+            Status = "Active",
+            IsArchived = false,
+            CreatedAt = DateTime.UtcNow
+        });
+        dbContext.MessageTemplates.Add(new MessageTemplate
+        {
+            Id = Guid.NewGuid(),
+            TemplateCode = "customer_statement",
+            TemplateName = "كشف عميل",
+            Channel = "WhatsApp",
+            BodyTemplate = "Statement for {{customerName}}",
+            IsActive = true,
+            CreatedAt = DateTime.UtcNow
+        });
+
+        var now = DateTime.UtcNow;
+        for (var index = 0; index < 55; index++)
+        {
+            var entry = new MessageOutboxEntry
+            {
+                Id = Guid.NewGuid(),
+                TemplateCode = "customer_statement",
+                RecipientType = "Customer",
+                RecipientReference = customerId.ToString("D"),
+                Status = index == 0 ? "Sent" : "Failed",
+                AttemptCount = 1,
+                MaxAttempts = 5,
+                CreatedAt = now.AddSeconds(-index),
+                UpdatedAt = now.AddSeconds(-index),
+                SentAt = index == 0 ? now : null,
+                Channel = "WhatsApp",
+                MessagePayload = "{}",
+                RenderedContent = "fixture"
+            };
+            dbContext.MessageOutbox.Add(entry);
+            if (index == 0)
+            {
+                dbContext.MessageAttempts.Add(new MessageAttempt
+                {
+                    Id = Guid.NewGuid(),
+                    MessageOutboxId = entry.Id,
+                    AttemptNumber = 1,
+                    Status = "Succeeded",
+                    ProviderReference = "wamid-history-fixture",
+                    StartedAt = now,
+                    CompletedAt = now,
+                    CreatedAt = now
+                });
+            }
+        }
+        await dbContext.SaveChangesAsync();
+
+        var service = new MessageOperationalService(dbContext, new FakeMessageTransport());
+        var history = await service.GetMessageHistoryAsync();
+
+        Assert.Equal(50, history.Count);
+        Assert.Equal("Sent", history[0].Status);
+        Assert.Equal(1, history[0].AttemptCount);
+        Assert.Equal("wamid-history-fixture", history[0].ProviderReference);
+        Assert.Equal("History Customer", history[0].RecipientName);
+        Assert.Equal("***3456", history[0].RecipientPhoneMasked);
+
+        var before = await dbContext.MessageOutbox.AsNoTracking().ToDictionaryAsync(x => x.Id, x => (x.Status, x.AttemptCount, x.SentAt));
+        _ = await service.GetMessageHistoryAsync();
+        var after = await dbContext.MessageOutbox.AsNoTracking().ToDictionaryAsync(x => x.Id, x => (x.Status, x.AttemptCount, x.SentAt));
+        Assert.Equal(before, after);
     }
 
     [Fact]

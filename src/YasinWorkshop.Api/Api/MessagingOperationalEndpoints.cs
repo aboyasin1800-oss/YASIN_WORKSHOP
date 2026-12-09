@@ -103,6 +103,22 @@ public static class MessagingOperationalEndpoints
             }));
         });
 
+        app.MapGet("/api/messages/history", async (
+            HttpContext httpContext,
+            YasinWorkshopDbContext dbContext,
+            UserSecurityService userSecurityService,
+            MessageOperationalService service,
+            CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "messages.read", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            return Results.Ok(await service.GetMessageHistoryAsync(cancellationToken));
+        });
+
         app.MapPost("/api/messages/outbox/process", async (
             HttpContext httpContext,
             YasinWorkshopDbContext dbContext,
@@ -302,6 +318,7 @@ public static class MessagingOperationalEndpoints
                 gatewayHealthy = health,
                 status.State,
                 status.Linked,
+                status.LastError,
                 status.ReadyToSend,
                 status.GatewayAvailable,
                 status.OwnerActionRequired,
@@ -379,6 +396,7 @@ public static class MessagingOperationalEndpoints
                 {
                     status.State,
                     status.Linked,
+                    status.LastError,
                     status.ReadyToSend,
                     status.GatewayAvailable,
                     status.OwnerActionRequired,

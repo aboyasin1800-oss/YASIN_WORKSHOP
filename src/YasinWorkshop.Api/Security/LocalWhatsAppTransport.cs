@@ -9,6 +9,7 @@ public sealed record LocalWhatsAppGatewayStatus
 {
     public string State { get; init; } = "Unavailable";
     public string? CurrentNumber { get; init; }
+    public string? LastError { get; init; }
     public bool Linked { get; init; }
     public bool ReadyToSend { get; init; }
     public bool GatewayAvailable { get; init; }
@@ -369,6 +370,7 @@ public sealed class LocalWhatsAppGatewayClient
         {
             State = state,
             CurrentNumber = currentNumber,
+            LastError = lastError,
             Linked = payload.TryGetProperty("linked", out var linkedElement) && linkedElement.ValueKind == JsonValueKind.True,
             ReadyToSend = readyToSend,
             GatewayAvailable = payload.TryGetProperty("gatewayAvailable", out var gatewayElement)

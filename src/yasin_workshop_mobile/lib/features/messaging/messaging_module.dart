@@ -25,7 +25,7 @@ class MessagingModuleViewState extends State<MessagingModuleView> {
   bool _isGatewayProcessing = false;
   String? _errorMessage;
   String? _gatewayError;
-  List<Map<String, dynamic>> _pending = const [];
+  List<Map<String, dynamic>> _history = const [];
   List<Map<String, dynamic>> _templates = const [];
   Map<String, dynamic>? _gatewayStatus;
   Map<String, dynamic>? _linkMaterial;
@@ -44,11 +44,11 @@ class MessagingModuleViewState extends State<MessagingModuleView> {
     });
 
     try {
-      final pending = await widget.apiService.fetchPending();
+      final history = await widget.apiService.fetchHistory();
       final templates = await widget.apiService.fetchTemplates();
       if (!mounted) return;
       setState(() {
-        _pending = pending;
+        _history = history;
         _templates = templates;
         _isLoading = false;
       });
@@ -289,10 +289,14 @@ class MessagingModuleViewState extends State<MessagingModuleView> {
     try {
       final processed = await widget.apiService.processPending();
       if (!mounted) return;
+      await _load();
+      if (!mounted) return;
       setState(() {
-        _pending = processed;
         _isProcessing = false;
       });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('تمت معالجة دفعة محدودة: ${processed.length} رسالة.')),
+      );
     } catch (error) {
       if (!mounted) return;
       setState(() => _isProcessing = false);
@@ -358,14 +362,108 @@ class MessagingModuleViewState extends State<MessagingModuleView> {
       case 'processing':
         return 'قيد المعالجة';
       case 'retryscheduled':
-        return 'إعادة مجدولة';
+        return 'مجدولة لإعادة المحاولة';
       case 'sent':
-        return 'تم التسليم من المنفذ المسجل';
+        return 'أُرسلت';
       case 'failed':
-        return 'فشل';
+        return 'فشلت';
+      case 'unconfirmed':
+        return 'إرسال غير مؤكد';
       default:
-        return status;
+        return 'رسالة نظام';
     }
+  }
+
+  String _arabicTemplateCode(String code) {
+    switch (code.toLowerCase()) {
+      case 'customer_statement':
+      case 'customer_monthly_statement':
+      case 'customer_daily_summary':
+        return 'كشف العميل';
+      case 'customer_payment_recorded':
+        return 'تسجيل دفعة العميل';
+      case 'customer_piece_batch_recorded':
+        return 'تسجيل دفعة أكوات';
+      case 'customer_piece_delivery':
+        return 'تسليم أكوات';
+      case 'employee_production_recorded':
+        return 'تسجيل إنتاج الموظف';
+      case 'employee_expense_recorded':
+        return 'تسجيل مصروف الموظف';
+      case 'employee_monthly_statement':
+      case 'employee_statement':
+      case 'employee_daily_summary':
+        return 'كشف الموظف';
+      case 'supplier_invoice_created':
+        return 'تسجيل فاتورة المورد';
+      case 'supplier_payment_recorded':
+        return 'تسجيل دفعة المورد';
+      case 'supplier_monthly_statement':
+      case 'supplier_statement':
+        return 'كشف المورد';
+      default:
+        return 'رسالة نظام';
+    }
+  }
+
+  String _arabicRecipientType(String type) {
+    switch (type.toLowerCase()) {
+      case 'customer':
+        return 'عميل';
+      case 'employee':
+        return 'موظف';
+      case 'supplier':
+        return 'مورد';
+      default:
+        return 'مستلم غير متاح';
+    }
+  }
+
+  String _formatDateTime(String raw) {
+    final value = DateTime.tryParse(raw);
+    if (value == null) return '-';
+    final local = value.toLocal();
+    final month = local.month.toString().padLeft(2, '0');
+    final day = local.day.toString().padLeft(2, '0');
+    final hour = local.hour.toString().padLeft(2, '0');
+    final minute = local.minute.toString().padLeft(2, '0');
+    return '${local.year}-$month-$day $hour:$minute';
+  }
+
+  String _channelNotReadyReason() {
+    final status = _gatewayStatus;
+    if (status == null) return 'جارٍ فحص حالة القناة.';
+
+    final warning = _value(status, const ['warning', 'Warning']);
+    if (warning != '-') return warning;
+
+    final lastError = _value(status, const ['lastError', 'LastError']);
+    switch (lastError) {
+      case 'SEND_UNCONFIRMED':
+        return 'إرسال غير مؤكد؛ لم تثبت نتيجة الإرسال النهائية.';
+      case 'SESSION_LOGGED_OUT':
+        return 'تم تسجيل خروج الحساب؛ يلزم الربط مرة أخرى.';
+      case 'CONNECTION_LOST':
+        return 'فُقد الاتصال بالحساب المرتبط.';
+      case 'SESSION_CONNECTION_FAILED':
+        return 'تعذر تأسيس اتصال جلسة واتساب.';
+      case 'CURRENT_NUMBER_UNCONFIRMED':
+        return 'تعذر تأكيد رقم الحساب المرتبط.';
+      case 'SESSION_STORAGE_ERROR':
+        return 'تعذر الوصول الآمن إلى جلسة واتساب المحلية.';
+    }
+
+    final state = _value(status, const ['State', 'state']).toLowerCase();
+    if (state == 'reconnecting') return 'قناة واتساب المحلية تعيد الاتصال حاليًا.';
+    if (state == 'disconnected') return 'القناة غير متصلة بالحساب المحلي.';
+    if (state == 'loggedout') return 'الحساب غير مرتبط حاليًا.';
+    if (state == 'linking') return 'جارٍ الربط بحساب واتساب.';
+    if (state == 'notlinked') return 'الحساب غير مرتبط؛ يلزم ربطه أولًا.';
+    if (state == 'error') return 'حدث خطأ في جلسة واتساب المحلية.';
+
+    final linked = status['Linked'] == true || status['linked'] == true;
+    if (!linked) return 'الحساب غير مرتبط حاليًا.';
+    return 'لا تتوفر الجاهزية للإرسال حاليًا.';
   }
 
   @override
@@ -385,7 +483,7 @@ class MessagingModuleViewState extends State<MessagingModuleView> {
           children: [
             const TabBar(
               tabs: [
-                Tab(text: 'Outbox'),
+                Tab(text: 'سجل الرسائل'),
                 Tab(text: 'القوالب'),
                 Tab(text: 'قناة واتساب'),
               ],
@@ -398,27 +496,39 @@ class MessagingModuleViewState extends State<MessagingModuleView> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        FilledButton.icon(
-                          onPressed: _isProcessing ? null : _process,
-                          icon: const Icon(Icons.play_arrow_rounded),
-                          label: Text(
-                            _isProcessing
-                                ? 'جارٍ المعالجة...'
-                                : 'معالجة الرسائل المستحقة',
-                          ),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: FilledButton.icon(
+                                onPressed: _isProcessing ? null : _process,
+                                icon: const Icon(Icons.play_arrow_rounded),
+                                label: Text(
+                                  _isProcessing
+                                      ? 'جارٍ المعالجة...'
+                                      : 'معالجة الرسائل المستحقة',
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            IconButton(
+                              tooltip: 'تحديث السجل',
+                              onPressed: _load,
+                              icon: const Icon(Icons.refresh_rounded),
+                            ),
+                          ],
                         ),
                         const SizedBox(height: 12),
                         Expanded(
-                          child: _pending.isEmpty
+                          child: _history.isEmpty
                               ? const OperationalEmptyPanel(
-                                  message: 'لا توجد رسائل معلقة في Outbox.',
+                                  message: 'لا توجد رسائل في السجل.',
                                 )
                               : ListView.separated(
-                                  itemCount: _pending.length,
+                                  itemCount: _history.length,
                                   separatorBuilder: (_, _) =>
                                       const SizedBox(height: 8),
                                   itemBuilder: (context, index) {
-                                    final item = _pending[index];
+                                    final item = _history[index];
                                     final id = _value(item, const ['Id', 'id']);
                                     final status = _value(
                                       item,
@@ -432,20 +542,32 @@ class MessagingModuleViewState extends State<MessagingModuleView> {
                                       item,
                                       const ['FailureMessage', 'failureMessage'],
                                     );
+                                    final templateCode = _value(item, const ['TemplateCode', 'templateCode']);
+                                    final recipientName = _value(item, const ['RecipientName', 'recipientName']);
+                                    final recipientType = _arabicRecipientType(
+                                      _value(item, const ['RecipientType', 'recipientType']),
+                                    );
+                                    final phoneMasked = _value(item, const ['RecipientPhoneMasked', 'recipientPhoneMasked']);
+                                    final createdAt = _formatDateTime(_value(item, const ['CreatedAt', 'createdAt']));
+                                    final lastAttemptAt = _formatDateTime(_value(item, const ['LastAttemptAt', 'lastAttemptAt']));
+                                    final sentAt = _formatDateTime(_value(item, const ['SentAt', 'sentAt']));
+                                    final templateDisplay = _arabicTemplateCode(templateCode);
                                     return Card(
                                       child: ListTile(
-                                        title: Text(
-                                          _value(
-                                            item,
-                                            const ['TemplateCode', 'templateCode'],
-                                          ),
-                                        ),
+                                        title: Text(templateDisplay),
                                         subtitle: Column(
                                           crossAxisAlignment:
                                               CrossAxisAlignment.start,
                                           children: [
-                                            Text('المستلم: ${_value(item, const ['RecipientType', 'recipientType'])}'),
+                                            Text('المستلم: $recipientName'),
+                                            Text('النوع: $recipientType'),
+                                            Text('الرقم: $phoneMasked'),
+                                            Text('القناة: واتساب محلي'),
                                             Text('المحاولات: $attempts'),
+                                            Text('وقت الإنشاء: $createdAt'),
+                                            Text('آخر محاولة: $lastAttemptAt'),
+                                            if (status.toLowerCase() == 'sent')
+                                              Text('وقت الإرسال: $sentAt'),
                                             if (failure != '-')
                                               Text('تفاصيل الفشل: $failure'),
                                           ],
@@ -456,7 +578,8 @@ class MessagingModuleViewState extends State<MessagingModuleView> {
                                             OperationalStatusChip(
                                               label: _arabicStatus(status),
                                             ),
-                                            if (status.toLowerCase() == 'failed')
+                                            if (status.toLowerCase() == 'failed'
+                                                && !failure.toUpperCase().startsWith('UNCONFIRMED:'))
                                               IconButton(
                                                 tooltip: 'إعادة المحاولة',
                                                 onPressed: id == '-' ? null : () => _retry(id),
@@ -570,13 +693,15 @@ class MessagingModuleViewState extends State<MessagingModuleView> {
                                     leading: const Icon(Icons.phone_android_rounded),
                                     title: const Text('الحساب المرتبط'),
                                     subtitle: Text(
-                                      'الرقم: ${_value(_gatewayStatus ?? const {}, const ['currentNumberMasked', 'CurrentNumberMasked'])}',
+                                      _gatewayStatus == null
+                                          ? 'الرقم: جارٍ الفحص'
+                                          : 'الرقم: ${_value(_gatewayStatus!, const ['currentNumberMasked', 'CurrentNumberMasked'])}\n${_channelNotReadyReason()}',
                                     ),
                                     trailing: OperationalStatusChip(
                                       label: (_gatewayStatus?['readyToSend'] == true ||
                                               _gatewayStatus?['readyToSend'] == 'true')
                                           ? 'جاهز للإرسال'
-                                          : 'غير جاهز',
+                                          : 'غير جاهز للإرسال',
                                     ),
                                   ),
                                 ),

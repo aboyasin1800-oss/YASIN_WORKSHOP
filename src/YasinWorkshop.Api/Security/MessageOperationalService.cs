@@ -77,6 +77,26 @@ public sealed record MessageRetryResult
     public MessageOutboxEntry? OutboxEntry { get; init; }
 }
 
+public sealed record MessageHistoryEntry
+{
+    public Guid Id { get; init; }
+    public string TemplateCode { get; init; } = string.Empty;
+    public string TemplateName { get; init; } = "رسالة نظام";
+    public string RecipientType { get; init; } = "Customer";
+    public string RecipientName { get; init; } = "مستلم غير متاح";
+    public string RecipientPhoneMasked { get; init; } = "رقم غير متاح";
+    public string Status { get; init; } = "Queued";
+    public int AttemptCount { get; init; }
+    public int MaxAttempts { get; init; } = 5;
+    public DateTime CreatedAt { get; init; }
+    public DateTime? LastAttemptAt { get; init; }
+    public DateTime? SentAt { get; init; }
+    public DateTime? CompletedAt { get; init; }
+    public string Channel { get; init; } = "WhatsApp";
+    public string? ProviderReference { get; init; }
+    public string? FailureMessage { get; init; }
+}
+
 public sealed record MessageTransportRequest
 {
     public string TemplateCode { get; init; } = string.Empty;
@@ -552,6 +572,141 @@ public sealed class MessageOperationalService
             .ToListAsync(cancellationToken);
     }
 
+    public async Task<List<MessageHistoryEntry>> GetMessageHistoryAsync(CancellationToken cancellationToken = default)
+    {
+        var entries = await _dbContext.MessageOutbox
+            .AsNoTracking()
+            .Include(x => x.Attempts)
+            .OrderByDescending(x => x.CreatedAt)
+            .ThenByDescending(x => x.Id)
+            .Take(50)
+            .ToListAsync(cancellationToken);
+
+        if (entries.Count == 0)
+        {
+            return new List<MessageHistoryEntry>();
+        }
+
+        var templateCodes = entries
+            .Select(x => x.TemplateCode)
+            .Where(x => !string.IsNullOrWhiteSpace(x))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var templateNames = await _dbContext.MessageTemplates
+            .AsNoTracking()
+            .Where(x => templateCodes.Contains(x.TemplateCode))
+            .ToDictionaryAsync(x => x.TemplateCode, x => x.TemplateName, cancellationToken);
+
+        var customerIds = entries
+            .Where(x => string.Equals(x.RecipientType, "Customer", StringComparison.OrdinalIgnoreCase))
+            .Select(x => Guid.TryParse(x.RecipientReference, out var id) ? id : Guid.Empty)
+            .Where(x => x != Guid.Empty)
+            .Distinct()
+            .ToList();
+        var employeeIds = entries
+            .Where(x => string.Equals(x.RecipientType, "Employee", StringComparison.OrdinalIgnoreCase))
+            .Select(x => Guid.TryParse(x.RecipientReference, out var id) ? id : Guid.Empty)
+            .Where(x => x != Guid.Empty)
+            .Distinct()
+            .ToList();
+        var supplierIds = entries
+            .Where(x => string.Equals(x.RecipientType, "Supplier", StringComparison.OrdinalIgnoreCase))
+            .Select(x => Guid.TryParse(x.RecipientReference, out var id) ? id : Guid.Empty)
+            .Where(x => x != Guid.Empty)
+            .Distinct()
+            .ToList();
+
+        var customers = await _dbContext.Customers
+            .AsNoTracking()
+            .Where(x => customerIds.Contains(x.Id))
+            .ToListAsync(cancellationToken);
+        var employees = await _dbContext.Employees
+            .AsNoTracking()
+            .Where(x => employeeIds.Contains(x.Id))
+            .ToListAsync(cancellationToken);
+        var suppliers = await _dbContext.Suppliers
+            .AsNoTracking()
+            .Where(x => supplierIds.Contains(x.Id))
+            .ToListAsync(cancellationToken);
+
+        var customerLookup = customers.ToDictionary(x => x.Id, x => (Name: x.Name, Phone: x.WhatsApp));
+        var employeeLookup = employees.ToDictionary(x => x.Id, x => (Name: x.Name, Phone: x.WhatsApp));
+        var supplierLookup = suppliers.ToDictionary(x => x.Id, x => (Name: x.Name, Phone: x.WhatsApp));
+
+        var history = new List<MessageHistoryEntry>(entries.Count);
+        foreach (var entry in entries)
+        {
+            var recipientName = "مستلم غير متاح";
+            var recipientPhone = (string?)null;
+
+            if (Guid.TryParse(entry.RecipientReference, out var recipientId))
+            {
+                if (string.Equals(entry.RecipientType, "Customer", StringComparison.OrdinalIgnoreCase)
+                    && customerLookup.TryGetValue(recipientId, out var customer))
+                {
+                    recipientName = string.IsNullOrWhiteSpace(customer.Name) ? recipientName : customer.Name;
+                    recipientPhone = customer.Phone;
+                }
+                else if (string.Equals(entry.RecipientType, "Employee", StringComparison.OrdinalIgnoreCase)
+                    && employeeLookup.TryGetValue(recipientId, out var employee))
+                {
+                    recipientName = string.IsNullOrWhiteSpace(employee.Name) ? recipientName : employee.Name;
+                    recipientPhone = employee.Phone;
+                }
+                else if (string.Equals(entry.RecipientType, "Supplier", StringComparison.OrdinalIgnoreCase)
+                    && supplierLookup.TryGetValue(recipientId, out var supplier))
+                {
+                    recipientName = string.IsNullOrWhiteSpace(supplier.Name) ? recipientName : supplier.Name;
+                    recipientPhone = supplier.Phone;
+                }
+            }
+
+            var templateName = "رسالة نظام";
+            if (!string.IsNullOrWhiteSpace(entry.TemplateCode)
+                && templateNames.TryGetValue(entry.TemplateCode, out var configuredTemplateName)
+                && !string.IsNullOrWhiteSpace(configuredTemplateName))
+            {
+                templateName = configuredTemplateName;
+            }
+
+            var displayStatus = entry.Status;
+            if (entry.Status == "Failed"
+                && entry.FailureMessage?.StartsWith("UNCONFIRMED:", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                displayStatus = "UNCONFIRMED";
+            }
+
+            var providerReference = entry.Attempts
+                .Where(x => !string.IsNullOrWhiteSpace(x.ProviderReference))
+                .OrderByDescending(x => x.AttemptNumber)
+                .ThenByDescending(x => x.CompletedAt)
+                .Select(x => x.ProviderReference)
+                .FirstOrDefault();
+
+            history.Add(new MessageHistoryEntry
+            {
+                Id = entry.Id,
+                TemplateCode = entry.TemplateCode,
+                TemplateName = templateName,
+                RecipientType = entry.RecipientType,
+                RecipientName = recipientName,
+                RecipientPhoneMasked = MaskPhoneNumber(recipientPhone),
+                Status = displayStatus,
+                AttemptCount = entry.AttemptCount,
+                MaxAttempts = entry.MaxAttempts,
+                CreatedAt = entry.CreatedAt,
+                LastAttemptAt = entry.LastAttemptAt,
+                SentAt = entry.SentAt,
+                CompletedAt = entry.CompletedAt,
+                Channel = entry.Channel,
+                ProviderReference = providerReference,
+                FailureMessage = entry.FailureMessage
+            });
+        }
+
+        return history;
+    }
+
     public async Task<List<MessageOutboxEntry>> ProcessPendingMessagesAsync(CancellationToken cancellationToken = default)
     {
         var claimed = await ClaimPendingMessagesAsync(cancellationToken);
@@ -714,6 +869,12 @@ public sealed class MessageOperationalService
         if (entry.Status == "Processing")
         {
             return new MessageRetryResult { IsSuccess = false, Message = "The message is currently being processed and cannot be retried concurrently." };
+        }
+
+        if (entry.Status == "Failed"
+            && entry.FailureMessage?.StartsWith("UNCONFIRMED:", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            return new MessageRetryResult { IsSuccess = false, Message = "An unconfirmed delivery cannot be sent again automatically." };
         }
 
         if (entry.Status == "Sent")
@@ -956,6 +1117,22 @@ WHERE (
         }
 
         return new MessageTemplateResult { IsSuccess = true, Message = "Template variables are approved." };
+    }
+
+    private static string MaskPhoneNumber(string? phone)
+    {
+        if (string.IsNullOrWhiteSpace(phone))
+        {
+            return "رقم غير متاح";
+        }
+
+        var digits = new string(phone.Where(char.IsDigit).ToArray());
+        if (digits.Length < 5)
+        {
+            return "رقم مخفي جزئيًا";
+        }
+
+        return "***" + digits[^4..];
     }
 
     private static string? NormalizeDestination(string destination)

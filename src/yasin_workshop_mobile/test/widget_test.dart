@@ -984,11 +984,14 @@ void main() {
     tester,
   ) async {
     final client = _FakeClient({
-      'https://localhost:7262/api/messages/outbox/pending': jsonEncode([
+      'https://localhost:7262/api/messages/history': jsonEncode([
         {
           'Id': '44444444-4444-4444-4444-444444444444',
           'TemplateCode': 'customer_statement',
+          'TemplateName': 'كشف عميل',
           'RecipientType': 'Customer',
+          'RecipientName': 'عميل اختبار',
+          'RecipientPhoneMasked': '***3456',
           'Status': 'Failed',
           'AttemptCount': 2,
         },
@@ -1019,8 +1022,48 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
 
-    expect(find.text('customer_statement'), findsWidgets);
-    expect(find.text('فشل'), findsOneWidget);
+    expect(find.text('كشف العميل'), findsWidgets);
+    expect(find.text('فشلت'), findsOneWidget);
+  });
+
+  testWidgets('WhatsApp channel displays exact not-ready reason for SEND_UNCONFIRMED', (
+    tester,
+  ) async {
+    final client = _FakeClient({
+      'https://localhost:7262/api/messages/history': jsonEncode(const []),
+      'https://localhost:7262/api/messages/templates': jsonEncode(const []),
+      'https://localhost:7262/api/messages/whatsapp/gateway/status': jsonEncode({
+        'gatewayHealthy': true,
+        'State': 'Connected',
+        'Linked': true,
+        'LastError': 'SEND_UNCONFIRMED',
+        'ReadyToSend': false,
+        'GatewayAvailable': true,
+        'OwnerActionRequired': false,
+        'currentNumberMasked': '***1121',
+      }),
+    });
+    final service = MessagingApiService(
+      config: const AppConfig(
+        baseUrl: 'https://localhost:7262',
+        defaultUserName: 'yasin',
+      ),
+      client: client,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('ar'),
+        home: Scaffold(body: MessagingModuleView(apiService: service)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.textContaining('قناة واتساب').last);
+    await tester.pumpAndSettle();
+
+    expect(find.text('غير جاهز للإرسال'), findsOneWidget);
+    expect(find.textContaining('إرسال غير مؤكد'), findsOneWidget);
   });
 
   testWidgets('WhatsApp channel displays QR dialog from backend qr field without duplicate link post', (
@@ -1030,7 +1073,7 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
     final client = _FakeClient({
-      'https://localhost:7262/api/messages/outbox/pending': jsonEncode(const []),
+      'https://localhost:7262/api/messages/history': jsonEncode(const []),
       'https://localhost:7262/api/messages/templates': jsonEncode(const []),
       'https://localhost:7262/api/messages/whatsapp/gateway/status': jsonEncode({
         'gatewayHealthy': true,
