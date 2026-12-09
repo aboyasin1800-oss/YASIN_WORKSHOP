@@ -119,6 +119,22 @@ public static class MessagingOperationalEndpoints
             return Results.Ok(await service.GetMessageHistoryAsync(cancellationToken));
         });
 
+        app.MapGet("/api/messages/history/summary", async (
+            HttpContext httpContext,
+            YasinWorkshopDbContext dbContext,
+            UserSecurityService userSecurityService,
+            MessageOperationalService service,
+            CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "messages.read", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            return Results.Ok(await service.GetMessageHistorySummaryAsync(cancellationToken));
+        });
+
         app.MapPost("/api/messages/outbox/process", async (
             HttpContext httpContext,
             YasinWorkshopDbContext dbContext,

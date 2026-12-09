@@ -992,10 +992,19 @@ void main() {
           'RecipientType': 'Customer',
           'RecipientName': 'عميل اختبار',
           'RecipientPhoneMasked': '***3456',
+          'RenderedContent': 'كشف عميل رسمي للاختبار',
           'Status': 'Failed',
           'AttemptCount': 2,
         },
       ]),
+      'https://localhost:7262/api/messages/history/summary': jsonEncode({
+        'TotalCount': 1,
+        'SentCount': 0,
+        'PendingCount': 0,
+        'RetryScheduledCount': 0,
+        'UnconfirmedCount': 0,
+        'FailedCount': 1,
+      }),
       'https://localhost:7262/api/messages/templates': jsonEncode([
         {
           'TemplateCode': 'customer_statement',
@@ -1024,6 +1033,8 @@ void main() {
 
     expect(find.text('كشف العميل'), findsWidgets);
     expect(find.text('فشلت'), findsOneWidget);
+    expect(find.textContaining('الإجمالي: 1'), findsOneWidget);
+    expect(find.textContaining('نص الرسالة: كشف عميل رسمي للاختبار'), findsOneWidget);
   });
 
   testWidgets('WhatsApp channel displays exact not-ready reason for SEND_UNCONFIRMED', (
@@ -1031,6 +1042,14 @@ void main() {
   ) async {
     final client = _FakeClient({
       'https://localhost:7262/api/messages/history': jsonEncode(const []),
+      'https://localhost:7262/api/messages/history/summary': jsonEncode({
+        'TotalCount': 0,
+        'SentCount': 0,
+        'PendingCount': 0,
+        'RetryScheduledCount': 0,
+        'UnconfirmedCount': 0,
+        'FailedCount': 0,
+      }),
       'https://localhost:7262/api/messages/templates': jsonEncode(const []),
       'https://localhost:7262/api/messages/whatsapp/gateway/status': jsonEncode({
         'gatewayHealthy': true,
@@ -1074,6 +1093,14 @@ void main() {
 
     final client = _FakeClient({
       'https://localhost:7262/api/messages/history': jsonEncode(const []),
+      'https://localhost:7262/api/messages/history/summary': jsonEncode({
+        'TotalCount': 0,
+        'SentCount': 0,
+        'PendingCount': 0,
+        'RetryScheduledCount': 0,
+        'UnconfirmedCount': 0,
+        'FailedCount': 0,
+      }),
       'https://localhost:7262/api/messages/templates': jsonEncode(const []),
       'https://localhost:7262/api/messages/whatsapp/gateway/status': jsonEncode({
         'gatewayHealthy': true,
@@ -1223,6 +1250,73 @@ void main() {
     await tester.pump();
 
     expect(find.text('جارٍ الحفظ...'), findsOneWidget);
+  });
+
+  testWidgets('Employee statement displays official production and expense movements', (
+    tester,
+  ) async {
+    final employee = const Employee(
+      id: '22222222-2222-2222-2222-222222222222',
+      employeeCode: 'EMP-001',
+      name: 'سعد الأحمد',
+      employeeType: 'Piece',
+      status: 'Active',
+    );
+    final service = EmployeeFinancialApiService(
+      config: const AppConfig(
+        baseUrl: 'https://localhost:7262',
+        defaultUserName: 'admin',
+      ),
+      client: _FakeClient({
+        'https://localhost:7262/api/employees/22222222-2222-2222-2222-222222222222/statement?year=2026&month=12': jsonEncode({
+          'EmployeeId': '22222222-2222-2222-2222-222222222222',
+          'Year': 2026,
+          'Month': 12,
+          'ProductionEarnings': 120,
+          'ExpenseTotal': 30,
+          'DerivedBalance': 90,
+          'OutstandingDebt': 0,
+          'ProductionEntries': [
+            {
+              'Id': '55555555-5555-5555-5555-555555555555',
+              'OperationDate': '2026-12-09T00:00:00',
+              'Quantity': 10,
+              'ResolvedUnitRate': 12,
+              'CalculatedAmount': 120,
+            },
+          ],
+          'ExpenseEntries': [
+            {
+              'Id': '66666666-6666-6666-6666-666666666666',
+              'OperationDate': '2026-12-10T00:00:00',
+              'Amount': 30,
+              'Notes': 'مصروف اختبار',
+            },
+          ],
+        }),
+      }),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('ar'),
+        home: Scaffold(
+          body: EmployeeStatementDialog(employee: employee, apiService: service),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('عرض الكشف'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('إنتاج الشهر: 120'), findsOneWidget);
+    expect(find.textContaining('المصروفات: 30'), findsOneWidget);
+
+    await tester.drag(find.byType(ListView).last, const Offset(0, -280));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('كمية 10'), findsOneWidget);
+    expect(find.textContaining('مبلغ 30'), findsOneWidget);
   });
 
   testWidgets(

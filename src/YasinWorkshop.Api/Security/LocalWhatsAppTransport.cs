@@ -31,6 +31,13 @@ public sealed class LocalWhatsAppGatewayClient
     private readonly Uri _baseUri;
     private readonly bool _enabled;
     private readonly string _activeProvider;
+    private readonly SemaphoreSlim _statusSnapshotLock = new(1, 1);
+    private readonly SemaphoreSlim _healthSnapshotLock = new(1, 1);
+    private LocalWhatsAppGatewayStatus? _statusSnapshot;
+    private DateTimeOffset _statusSnapshotExpiresAt;
+    private bool? _healthSnapshot;
+    private DateTimeOffset _healthSnapshotExpiresAt;
+    private static readonly TimeSpan SnapshotLifetime = TimeSpan.FromSeconds(2);
 
     public LocalWhatsAppGatewayClient(
         IHttpClientFactory httpClientFactory,
@@ -56,27 +63,72 @@ public sealed class LocalWhatsAppGatewayClient
 
     public async Task<bool> HealthAsync(CancellationToken cancellationToken = default)
     {
+        var now = DateTimeOffset.UtcNow;
+        if (_healthSnapshot.HasValue && now < _healthSnapshotExpiresAt)
+        {
+            return _healthSnapshot.Value;
+        }
+
+        await _healthSnapshotLock.WaitAsync(cancellationToken);
         try
         {
-            using var response = await SendAsync(HttpMethod.Get, "health", null, cancellationToken);
-            if (!response.IsSuccessStatusCode)
+            now = DateTimeOffset.UtcNow;
+            if (_healthSnapshot.HasValue && now < _healthSnapshotExpiresAt)
             {
-                return false;
+                return _healthSnapshot.Value;
             }
 
-            using var document = await response.Content.ReadFromJsonAsync<JsonDocument>(cancellationToken: cancellationToken);
-            return document?.RootElement.TryGetProperty("healthy", out var healthy) == true
-                && healthy.ValueKind == JsonValueKind.True;
+            var result = false;
+            try
+            {
+                using var response = await SendAsync(HttpMethod.Get, "health", null, cancellationToken);
+                if (response.IsSuccessStatusCode)
+                {
+                    using var document = await response.Content.ReadFromJsonAsync<JsonDocument>(cancellationToken: cancellationToken);
+                    result = document?.RootElement.TryGetProperty("healthy", out var healthy) == true
+                        && healthy.ValueKind == JsonValueKind.True;
+                }
+            }
+            catch
+            {
+                result = false;
+            }
+
+            _healthSnapshot = result;
+            _healthSnapshotExpiresAt = DateTimeOffset.UtcNow.Add(SnapshotLifetime);
+            return result;
         }
-        catch
+        finally
         {
-            return false;
+            _healthSnapshotLock.Release();
         }
     }
 
-    public Task<LocalWhatsAppGatewayStatus> StatusAsync(CancellationToken cancellationToken = default)
+    public async Task<LocalWhatsAppGatewayStatus> StatusAsync(CancellationToken cancellationToken = default)
     {
-        return ReadStatusAsync("session/status", cancellationToken);
+        var now = DateTimeOffset.UtcNow;
+        if (_statusSnapshot is not null && now < _statusSnapshotExpiresAt)
+        {
+            return _statusSnapshot;
+        }
+
+        await _statusSnapshotLock.WaitAsync(cancellationToken);
+        try
+        {
+            now = DateTimeOffset.UtcNow;
+            if (_statusSnapshot is not null && now < _statusSnapshotExpiresAt)
+            {
+                return _statusSnapshot;
+            }
+
+            _statusSnapshot = await ReadStatusAsync("session/status", cancellationToken);
+            _statusSnapshotExpiresAt = DateTimeOffset.UtcNow.Add(SnapshotLifetime);
+            return _statusSnapshot;
+        }
+        finally
+        {
+            _statusSnapshotLock.Release();
+        }
     }
 
     public async Task<LocalWhatsAppLinkMaterial> LinkMaterialAsync(CancellationToken cancellationToken = default)
@@ -362,9 +414,15 @@ public sealed class LocalWhatsAppGatewayClient
                 : null;
         var readyReported = payload.TryGetProperty("readyToSend", out var readyElement)
             && readyElement.ValueKind == JsonValueKind.True;
+        var realConnectionError = lastError is
+            "NOT_CONNECTED" or
+            "CURRENT_NUMBER_UNCONFIRMED" or
+            "SESSION_CONNECTION_FAILED" or
+            "CONNECTION_LOST" or
+            "SESSION_LOGGED_OUT" or
+            "SESSION_STORAGE_ERROR";
         var readyToSend = readyReported
-            && string.IsNullOrWhiteSpace(lastError)
-            && !string.Equals(lastError, "SEND_UNCONFIRMED", StringComparison.OrdinalIgnoreCase);
+            && !realConnectionError;
 
         return new LocalWhatsAppGatewayStatus
         {
@@ -389,7 +447,17 @@ public sealed class LocalWhatsAppGatewayClient
     {
         if (_processHost is not null)
         {
-            await _processHost.EnsureStartedAsync(cancellationToken);
+            var snapshotReady = _statusSnapshot is not null
+                && DateTimeOffset.UtcNow < _statusSnapshotExpiresAt
+                && _statusSnapshot.State == "Connected"
+                && _statusSnapshot.Linked
+                && _statusSnapshot.GatewayAvailable
+                && _statusSnapshot.ReadyToSend;
+
+            if (relativePath != "messages/send" || !snapshotReady)
+            {
+                await _processHost.EnsureStartedAsync(cancellationToken);
+            }
         }
 
         var token = _processHost?.ReadGatewayToken() ?? ReadGatewayToken();

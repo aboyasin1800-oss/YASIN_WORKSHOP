@@ -95,6 +95,17 @@ public sealed record MessageHistoryEntry
     public string Channel { get; init; } = "WhatsApp";
     public string? ProviderReference { get; init; }
     public string? FailureMessage { get; init; }
+    public string RenderedContent { get; init; } = string.Empty;
+}
+
+public sealed record MessageHistorySummary
+{
+    public int TotalCount { get; init; }
+    public int SentCount { get; init; }
+    public int PendingCount { get; init; }
+    public int RetryScheduledCount { get; init; }
+    public int UnconfirmedCount { get; init; }
+    public int FailedCount { get; init; }
 }
 
 public sealed record MessageTransportRequest
@@ -700,11 +711,34 @@ public sealed class MessageOperationalService
                 CompletedAt = entry.CompletedAt,
                 Channel = entry.Channel,
                 ProviderReference = providerReference,
-                FailureMessage = entry.FailureMessage
+                FailureMessage = entry.FailureMessage,
+                RenderedContent = entry.RenderedContent
             });
         }
 
         return history;
+    }
+
+    public async Task<MessageHistorySummary> GetMessageHistorySummaryAsync(CancellationToken cancellationToken = default)
+    {
+        var totalCount = await _dbContext.MessageOutbox.AsNoTracking().CountAsync(cancellationToken);
+        var sentCount = await _dbContext.MessageOutbox.AsNoTracking().CountAsync(x => x.Status == "Sent", cancellationToken);
+        var pendingCount = await _dbContext.MessageOutbox.AsNoTracking().CountAsync(x => x.Status == "Queued" || x.Status == "Processing", cancellationToken);
+        var retryScheduledCount = await _dbContext.MessageOutbox.AsNoTracking().CountAsync(x => x.Status == "RetryScheduled", cancellationToken);
+        var unconfirmedCount = await _dbContext.MessageOutbox.AsNoTracking().CountAsync(x =>
+            x.Status == "Failed" && x.FailureMessage != null && x.FailureMessage.StartsWith("UNCONFIRMED:"), cancellationToken);
+        var failedCount = await _dbContext.MessageOutbox.AsNoTracking().CountAsync(x =>
+            x.Status == "Failed" && (x.FailureMessage == null || !x.FailureMessage.StartsWith("UNCONFIRMED:")), cancellationToken);
+
+        return new MessageHistorySummary
+        {
+            TotalCount = totalCount,
+            SentCount = sentCount,
+            PendingCount = pendingCount,
+            RetryScheduledCount = retryScheduledCount,
+            UnconfirmedCount = unconfirmedCount,
+            FailedCount = failedCount
+        };
     }
 
     public async Task<List<MessageOutboxEntry>> ProcessPendingMessagesAsync(CancellationToken cancellationToken = default)

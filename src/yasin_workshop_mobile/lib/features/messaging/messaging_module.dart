@@ -26,6 +26,7 @@ class MessagingModuleViewState extends State<MessagingModuleView> {
   String? _errorMessage;
   String? _gatewayError;
   List<Map<String, dynamic>> _history = const [];
+  Map<String, dynamic>? _historySummary;
   List<Map<String, dynamic>> _templates = const [];
   Map<String, dynamic>? _gatewayStatus;
   Map<String, dynamic>? _linkMaterial;
@@ -45,10 +46,12 @@ class MessagingModuleViewState extends State<MessagingModuleView> {
 
     try {
       final history = await widget.apiService.fetchHistory();
+      final historySummary = await widget.apiService.fetchHistorySummary();
       final templates = await widget.apiService.fetchTemplates();
       if (!mounted) return;
       setState(() {
         _history = history;
+        _historySummary = historySummary;
         _templates = templates;
         _isLoading = false;
       });
@@ -374,6 +377,28 @@ class MessagingModuleViewState extends State<MessagingModuleView> {
     }
   }
 
+  String _arabicFailureMessage(String failure) {
+    if (failure.toUpperCase().startsWith('UNCONFIRMED:')) {
+      return 'إرسال غير مؤكد';
+    }
+    if (failure.contains('LOCAL_GATEWAY_NOT_READY')) {
+      return 'قناة واتساب غير جاهزة للإرسال';
+    }
+    if (failure.contains('SEND_UNCONFIRMED')) {
+      return 'تم طلب الإرسال ولكن لم يصل تأكيد تقني من واتساب';
+    }
+    if (failure.contains('Recipient has no approved WhatsApp destination')) {
+      return 'المستلم ليس لديه رقم واتساب معتمد';
+    }
+    if (failure.contains('Recipient WhatsApp destination')) {
+      return 'رقم المستلم غير معتمد للإرسال';
+    }
+    if (failure.contains('INVALID_MESSAGE')) {
+      return 'تعذر إنشاء طلب إرسال صالح';
+    }
+    return 'تعذر إتمام الإرسال بسبب فشل التشغيل الآمن';
+  }
+
   String _arabicTemplateCode(String code) {
     switch (code.toLowerCase()) {
       case 'customer_statement':
@@ -518,6 +543,20 @@ class MessagingModuleViewState extends State<MessagingModuleView> {
                           ],
                         ),
                         const SizedBox(height: 12),
+                        if (_historySummary != null)
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              Text('الإجمالي: ${_value(_historySummary!, const ['TotalCount', 'totalCount'])}'),
+                              Text('أُرسلت: ${_value(_historySummary!, const ['SentCount', 'sentCount'])}'),
+                              Text('بانتظار الإرسال: ${_value(_historySummary!, const ['PendingCount', 'pendingCount'])}'),
+                              Text('مجدولة: ${_value(_historySummary!, const ['RetryScheduledCount', 'retryScheduledCount'])}'),
+                              Text('غير مؤكد: ${_value(_historySummary!, const ['UnconfirmedCount', 'unconfirmedCount'])}'),
+                              Text('فشلت: ${_value(_historySummary!, const ['FailedCount', 'failedCount'])}'),
+                            ],
+                          ),
+                        const SizedBox(height: 12),
                         Expanded(
                           child: _history.isEmpty
                               ? const OperationalEmptyPanel(
@@ -551,6 +590,7 @@ class MessagingModuleViewState extends State<MessagingModuleView> {
                                     final createdAt = _formatDateTime(_value(item, const ['CreatedAt', 'createdAt']));
                                     final lastAttemptAt = _formatDateTime(_value(item, const ['LastAttemptAt', 'lastAttemptAt']));
                                     final sentAt = _formatDateTime(_value(item, const ['SentAt', 'sentAt']));
+                                    final renderedContent = _value(item, const ['RenderedContent', 'renderedContent']);
                                     final templateDisplay = _arabicTemplateCode(templateCode);
                                     return Card(
                                       child: ListTile(
@@ -568,8 +608,10 @@ class MessagingModuleViewState extends State<MessagingModuleView> {
                                             Text('آخر محاولة: $lastAttemptAt'),
                                             if (status.toLowerCase() == 'sent')
                                               Text('وقت الإرسال: $sentAt'),
+                                            if (renderedContent != '-')
+                                              Text('نص الرسالة: $renderedContent'),
                                             if (failure != '-')
-                                              Text('تفاصيل الفشل: $failure'),
+                                              Text('تفاصيل الفشل: ${_arabicFailureMessage(failure)}'),
                                           ],
                                         ),
                                         trailing: Row(
@@ -579,7 +621,8 @@ class MessagingModuleViewState extends State<MessagingModuleView> {
                                               label: _arabicStatus(status),
                                             ),
                                             if (status.toLowerCase() == 'failed'
-                                                && !failure.toUpperCase().startsWith('UNCONFIRMED:'))
+                                                && !failure.toUpperCase().startsWith('UNCONFIRMED:')
+                                                && !failure.contains('LOCAL_GATEWAY_NOT_READY'))
                                               IconButton(
                                                 tooltip: 'إعادة المحاولة',
                                                 onPressed: id == '-' ? null : () => _retry(id),

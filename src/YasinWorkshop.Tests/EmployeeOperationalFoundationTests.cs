@@ -537,6 +537,11 @@ public sealed class EmployeeOperationalFoundationTests
         Assert.NotNull(february);
         Assert.Equal(120m, february!.ProductionEarnings);
         Assert.Equal(30m, february.ExpenseTotal);
+        Assert.Single(february.ProductionEntries);
+        Assert.Equal(10m, february.ProductionEntries.Single().Quantity);
+        Assert.Equal(120m, february.ProductionEntries.Single().CalculatedAmount);
+        Assert.Single(february.ExpenseEntries);
+        Assert.Equal(30m, february.ExpenseEntries.Single().Amount);
     }
 
     public static async Task<Employee> CreateEmployeeAsync(YasinWorkshopDbContext dbContext, string employeeCode, string name)

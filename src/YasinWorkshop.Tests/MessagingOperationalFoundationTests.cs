@@ -504,6 +504,15 @@ public sealed class MessagingOperationalFoundationTests
         Assert.Equal("wamid-history-fixture", history[0].ProviderReference);
         Assert.Equal("History Customer", history[0].RecipientName);
         Assert.Equal("***3456", history[0].RecipientPhoneMasked);
+        Assert.Equal("fixture", history[0].RenderedContent);
+
+        var summary = await service.GetMessageHistorySummaryAsync();
+        Assert.Equal(55, summary.TotalCount);
+        Assert.Equal(1, summary.SentCount);
+        Assert.Equal(54, summary.FailedCount);
+        Assert.Equal(0, summary.PendingCount);
+        Assert.Equal(0, summary.RetryScheduledCount);
+        Assert.Equal(0, summary.UnconfirmedCount);
 
         var before = await dbContext.MessageOutbox.AsNoTracking().ToDictionaryAsync(x => x.Id, x => (x.Status, x.AttemptCount, x.SentAt));
         _ = await service.GetMessageHistoryAsync();

@@ -75,6 +75,24 @@ public sealed record EmployeeFinancialActionResult
     public EmployeeSettlement? Settlement { get; init; }
 }
 
+public sealed record EmployeeProductionEntrySummary
+{
+    public Guid Id { get; init; }
+    public DateTime OperationDate { get; init; }
+    public decimal Quantity { get; init; }
+    public decimal ResolvedUnitRate { get; init; }
+    public decimal CalculatedAmount { get; init; }
+    public string? Notes { get; init; }
+}
+
+public sealed record EmployeeExpenseEntrySummary
+{
+    public Guid Id { get; init; }
+    public DateTime OperationDate { get; init; }
+    public decimal Amount { get; init; }
+    public string? Notes { get; init; }
+}
+
 public sealed record EmployeeStatementSummary
 {
     public Guid EmployeeId { get; init; }
@@ -88,6 +106,8 @@ public sealed record EmployeeStatementSummary
     public decimal DebtRecovery { get; init; }
     public decimal OutstandingDebt { get; init; }
     public decimal DerivedBalance { get; init; }
+    public IReadOnlyList<EmployeeProductionEntrySummary> ProductionEntries { get; init; } = Array.Empty<EmployeeProductionEntrySummary>();
+    public IReadOnlyList<EmployeeExpenseEntrySummary> ExpenseEntries { get; init; } = Array.Empty<EmployeeExpenseEntrySummary>();
 }
 
 public sealed class EmployeeFinancialService
@@ -268,15 +288,45 @@ public sealed class EmployeeFinancialService
             Notes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim()
         };
 
-        _dbContext.EmployeeProductionEntries.Add(production);
-        await _dbContext.SaveChangesAsync();
-
-        if (!string.IsNullOrWhiteSpace(normalizedIdempotencyKey))
+        Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? transaction = null;
+        if (_dbContext.Database.IsRelational())
         {
-            await SaveIdempotencyRecordAsync("employee-production", normalizedIdempotencyKey, production.Id.ToString());
+            transaction = await _dbContext.Database.BeginTransactionAsync();
         }
 
-        await RecoverOpenDebtAsync(employee.Id, "production", production.CalculatedAmount, production.CreatedBy, production.Id, production.OperationDate.Year, production.OperationDate.Month);
+        try
+        {
+            _dbContext.EmployeeProductionEntries.Add(production);
+            await _dbContext.SaveChangesAsync();
+
+            if (!string.IsNullOrWhiteSpace(normalizedIdempotencyKey))
+            {
+                await SaveIdempotencyRecordAsync("employee-production", normalizedIdempotencyKey, production.Id.ToString());
+            }
+
+            await RecoverOpenDebtAsync(employee.Id, "production", production.CalculatedAmount, production.CreatedBy, production.Id, production.OperationDate.Year, production.OperationDate.Month);
+            await _dbContext.SaveChangesAsync();
+
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync();
+            }
+        }
+        catch
+        {
+            if (transaction is not null)
+            {
+                await transaction.RollbackAsync();
+            }
+            throw;
+        }
+        finally
+        {
+            if (transaction is not null)
+            {
+                await transaction.DisposeAsync();
+            }
+        }
 
         return new EmployeeFinancialActionResult
         {
@@ -328,12 +378,41 @@ public sealed class EmployeeFinancialService
             Notes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim()
         };
 
-        _dbContext.EmployeeExpenses.Add(expense);
-        await _dbContext.SaveChangesAsync();
-
-        if (!string.IsNullOrWhiteSpace(normalizedIdempotencyKey))
+        Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? transaction = null;
+        if (_dbContext.Database.IsRelational())
         {
-            await SaveIdempotencyRecordAsync("employee-expense", normalizedIdempotencyKey, expense.Id.ToString());
+            transaction = await _dbContext.Database.BeginTransactionAsync();
+        }
+
+        try
+        {
+            _dbContext.EmployeeExpenses.Add(expense);
+            await _dbContext.SaveChangesAsync();
+
+            if (!string.IsNullOrWhiteSpace(normalizedIdempotencyKey))
+            {
+                await SaveIdempotencyRecordAsync("employee-expense", normalizedIdempotencyKey, expense.Id.ToString());
+            }
+
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync();
+            }
+        }
+        catch
+        {
+            if (transaction is not null)
+            {
+                await transaction.RollbackAsync();
+            }
+            throw;
+        }
+        finally
+        {
+            if (transaction is not null)
+            {
+                await transaction.DisposeAsync();
+            }
         }
 
         return new EmployeeFinancialActionResult
@@ -561,17 +640,25 @@ public sealed class EmployeeFinancialService
             return null;
         }
 
-        var production = await _dbContext.EmployeeProductionEntries
+        var productionEntries = await _dbContext.EmployeeProductionEntries
+            .AsNoTracking()
             .Where(x => x.EmployeeId == employeeId && x.OperationDate.Year == year && x.OperationDate.Month == month)
-            .SumAsync(x => (decimal?)x.CalculatedAmount) ?? 0m;
+            .OrderBy(x => x.OperationDate)
+            .ThenBy(x => x.CreatedAt)
+            .ToListAsync();
+        var production = productionEntries.Sum(x => x.CalculatedAmount);
 
         var salary = await _dbContext.EmployeeMonthlyCompensations
             .Where(x => x.EmployeeId == employeeId && x.Year == year && x.Month == month && x.CompensationType == "Salary")
             .SumAsync(x => (decimal?)x.Amount) ?? 0m;
 
-        var expenses = await _dbContext.EmployeeExpenses
+        var expenseEntries = await _dbContext.EmployeeExpenses
+            .AsNoTracking()
             .Where(x => x.EmployeeId == employeeId && x.OperationDate.Year == year && x.OperationDate.Month == month)
-            .SumAsync(x => (decimal?)x.Amount) ?? 0m;
+            .OrderBy(x => x.OperationDate)
+            .ThenBy(x => x.CreatedAt)
+            .ToListAsync();
+        var expenses = expenseEntries.Sum(x => x.Amount);
 
         var settlements = await _dbContext.EmployeeSettlementAllocations
             .Where(x => x.EmployeeId == employeeId && x.AllocationDate.Year == year && x.AllocationDate.Month == month)
@@ -603,7 +690,23 @@ public sealed class EmployeeFinancialService
             DebtCreated = debtCreated,
             DebtRecovery = debtRecovery,
             OutstandingDebt = outstandingDebt,
-            DerivedBalance = derivedBalance
+            DerivedBalance = derivedBalance,
+            ProductionEntries = productionEntries.Select(x => new EmployeeProductionEntrySummary
+            {
+                Id = x.Id,
+                OperationDate = x.OperationDate,
+                Quantity = x.Quantity,
+                ResolvedUnitRate = x.ResolvedUnitRate,
+                CalculatedAmount = x.CalculatedAmount,
+                Notes = x.Notes
+            }).ToList(),
+            ExpenseEntries = expenseEntries.Select(x => new EmployeeExpenseEntrySummary
+            {
+                Id = x.Id,
+                OperationDate = x.OperationDate,
+                Amount = x.Amount,
+                Notes = x.Notes
+            }).ToList()
         };
     }
 

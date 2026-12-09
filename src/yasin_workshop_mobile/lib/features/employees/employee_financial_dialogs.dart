@@ -454,8 +454,22 @@ class _EmployeeStatementDialogState extends State<EmployeeStatementDialog> {
     return null;
   }
 
+  List<Map<String, dynamic>> _entries(List<String> names) {
+    final statement = _statement;
+    if (statement == null) return const [];
+    for (final name in names) {
+      final value = statement[name];
+      if (value is List) {
+        return value.whereType<Map<String, dynamic>>().toList(growable: false);
+      }
+    }
+    return const [];
+  }
+
   @override
   Widget build(BuildContext context) {
+    final productionEntries = _entries(const ['ProductionEntries', 'productionEntries']);
+    final expenseEntries = _entries(const ['ExpenseEntries', 'expenseEntries']);
     final size = MediaQuery.sizeOf(context);
     final narrow = size.width < 600;
     return AlertDialog(
@@ -540,13 +554,43 @@ class _EmployeeStatementDialogState extends State<EmployeeStatementDialog> {
                                         CrossAxisAlignment.start,
                                     children: [
                                       Text('الموظف: ${_value(const ['EmployeeName', 'employeeName']) ?? widget.employee.name}'),
-                                      Text('إنتاج الشهر: ${_value(const ['ProductionAmount', 'productionAmount']) ?? '-'}'),
-                                      Text('المصروفات: ${_value(const ['ExpenseAmount', 'expenseAmount']) ?? '-'}'),
+                                      Text('إنتاج الشهر: ${_value(const ['ProductionEarnings', 'productionEarnings']) ?? '0'}'),
+                                      Text('المصروفات: ${_value(const ['ExpenseTotal', 'expenseTotal']) ?? '0'}'),
                                       Text('الرصيد المشتق: ${_value(const ['DerivedBalance', 'derivedBalance']) ?? '-'}'),
                                       Text('الذمم المستحقة: ${_value(const ['OutstandingDebt', 'outstandingDebt']) ?? '-'}'),
                                     ],
                                   ),
                                 ),
+                                if (productionEntries.isNotEmpty) ...[
+                                  const SizedBox(height: 12),
+                                  OperationalSectionCard(
+                                    title: 'حركات الإنتاج',
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: productionEntries.map((entry) {
+                                        final date = (entry['OperationDate'] ?? entry['operationDate'] ?? '').toString().split('T').first;
+                                        final quantity = entry['Quantity'] ?? entry['quantity'] ?? '0';
+                                        final amount = entry['CalculatedAmount'] ?? entry['calculatedAmount'] ?? '0';
+                                        return Text('اليوم $date: كمية $quantity، القيمة $amount');
+                                      }).toList(growable: false),
+                                    ),
+                                  ),
+                                ],
+                                if (expenseEntries.isNotEmpty) ...[
+                                  const SizedBox(height: 12),
+                                  OperationalSectionCard(
+                                    title: 'حركات المصروف',
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: expenseEntries.map((entry) {
+                                        final date = (entry['OperationDate'] ?? entry['operationDate'] ?? '').toString().split('T').first;
+                                        final amount = entry['Amount'] ?? entry['amount'] ?? '0';
+                                        final notes = entry['Notes'] ?? entry['notes'];
+                                        return Text('اليوم $date: مبلغ $amount${notes == null || notes.toString().isEmpty ? '' : ' - ${notes.toString()}'}');
+                                      }).toList(growable: false),
+                                    ),
+                                  ),
+                                ],
                               ],
                             ),
             ),

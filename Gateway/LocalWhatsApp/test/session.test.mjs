@@ -39,6 +39,20 @@ test('link exposes temporary QR only through material, never status', async () =
   assert.equal(manager.linkMaterial().value, null);
 });
 
+test('SEND_UNCONFIRMED does not block transport readiness for an otherwise connected session', () => {
+  const { manager, drivers } = fixture({ linked: true, connect: true });
+  manager.state = 'Connected';
+  manager.currentNumber = '967777123456';
+  manager.driver = drivers[0] ?? { send: async () => 'wamid.ready' };
+
+  manager.lastError = 'SEND_UNCONFIRMED';
+  assert.equal(manager.status().readyToSend, true);
+  assert.equal(manager.status().linked, true);
+
+  manager.lastError = 'CONNECTION_LOST';
+  assert.equal(manager.status().readyToSend, false);
+});
+
 test('disconnect retains persisted session and reconnect uses it', async () => {
   const { manager, drivers } = fixture();
   await manager.command('link');

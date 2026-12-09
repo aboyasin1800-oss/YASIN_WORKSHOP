@@ -73,6 +73,44 @@ public sealed class LocalWhatsAppTransportTests
     }
 
     [Fact]
+    public async Task SendUnconfirmedDoesNotBlockConnectedReadiness()
+    {
+        using var fixture = new GatewayFixture(HttpStatusCode.OK, "{\"outcome\":\"Sent\",\"providerMessageId\":\"wamid.ready\"}");
+        fixture.SetStatusPayload("{\"state\":\"Connected\",\"linked\":true,\"readyToSend\":true,\"gatewayAvailable\":true,\"ownerActionRequired\":false,\"currentNumber\":\"967777123456\",\"lastError\":\"SEND_UNCONFIRMED\"}");
+
+        var status = await fixture.Client.StatusAsync(CancellationToken.None);
+
+        Assert.True(status.ReadyToSend);
+        Assert.True(status.Linked);
+        Assert.Equal("Connected", status.State);
+        Assert.Equal("SEND_UNCONFIRMED", status.LastError);
+    }
+
+    [Fact]
+    public async Task RealConnectionFailureBlocksReadiness()
+    {
+        using var fixture = new GatewayFixture(HttpStatusCode.OK, "{\"outcome\":\"Sent\",\"providerMessageId\":\"wamid.ready\"}");
+        fixture.SetStatusPayload("{\"state\":\"Connected\",\"linked\":true,\"readyToSend\":true,\"gatewayAvailable\":true,\"ownerActionRequired\":false,\"currentNumber\":\"967777123456\",\"lastError\":\"CONNECTION_LOST\"}");
+
+        var status = await fixture.Client.StatusAsync(CancellationToken.None);
+
+        Assert.False(status.ReadyToSend);
+    }
+
+    [Fact]
+    public async Task StatusSnapshotAvoidsRepeatedGatewayStatusCalls()
+    {
+        using var fixture = new GatewayFixture(HttpStatusCode.OK, "{\"outcome\":\"Sent\",\"providerMessageId\":\"wamid.snapshot\"}");
+
+        var first = await fixture.Client.StatusAsync(CancellationToken.None);
+        var second = await fixture.Client.StatusAsync(CancellationToken.None);
+
+        Assert.True(first.ReadyToSend);
+        Assert.True(second.ReadyToSend);
+        Assert.Equal(1, fixture.StatusCallCount);
+    }
+
+    [Fact]
     public async Task ReadyFixtureStatusIsParsedWithoutSend()
     {
         using var fixture = new GatewayFixture(HttpStatusCode.OK, "{\"outcome\":\"Sent\",\"providerMessageId\":\"wamid.test\"}");
@@ -180,6 +218,11 @@ public sealed class LocalWhatsAppTransportTests
             Client = new LocalWhatsAppGatewayClient(factory, configuration);
         }
 
+        public void SetStatusPayload(string statusPayload)
+        {
+            _handler.StatusPayload = statusPayload;
+        }
+
         public void Dispose()
         {
             Environment.SetEnvironmentVariable("LOCALAPPDATA", string.IsNullOrEmpty(_previousLocalAppData) ? null : _previousLocalAppData);
@@ -197,6 +240,7 @@ public sealed class LocalWhatsAppTransportTests
             private readonly bool _throwRequestException;
             private readonly bool _readyToSend;
 
+            public string? StatusPayload { get; set; }
             public int SendCallCount { get; private set; }
             public int StatusCallCount { get; private set; }
 
@@ -213,7 +257,8 @@ public sealed class LocalWhatsAppTransportTests
                 if (request.RequestUri?.AbsolutePath == "/session/status")
                 {
                     StatusCallCount += 1;
-                    var statusJson = $"{{\"state\":\"Connected\",\"linked\":true,\"readyToSend\":{(_readyToSend ? "true" : "false")},\"gatewayAvailable\":true,\"ownerActionRequired\":false}}";
+                    var statusJson = StatusPayload
+                        ?? $"{{\"state\":\"Connected\",\"linked\":true,\"readyToSend\":{(_readyToSend ? "true" : "false")},\"gatewayAvailable\":true,\"ownerActionRequired\":false}}";
                     return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                     {
                         Content = new StringContent(statusJson, Encoding.UTF8, "application/json")

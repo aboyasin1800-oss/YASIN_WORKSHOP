@@ -51,10 +51,19 @@ export class SessionManager {
   }
 
   status() {
+    const realConnectionErrors = new Set([
+      'CURRENT_NUMBER_UNCONFIRMED',
+      'SESSION_CONNECTION_FAILED',
+      'CONNECTION_LOST',
+      'SESSION_LOGGED_OUT',
+      'SESSION_STORAGE_ERROR',
+      'NOT_CONNECTED',
+    ]);
     const readyToSend = this.state === 'Connected'
       && this.saved.linked
       && !!this.currentNumber
-      && !['SEND_UNCONFIRMED', 'CURRENT_NUMBER_UNCONFIRMED', 'SESSION_CONNECTION_FAILED', 'CONNECTION_LOST'].includes(this.lastError);
+      && !!this.driver
+      && !realConnectionErrors.has(this.lastError);
     const gatewayAvailable = this.state !== 'Unavailable' && this.state !== 'Error' && this.state !== 'NotLinked';
     const ownerActionRequired = this.state === 'NotLinked' || this.state === 'LoggedOut' || this.state === 'Error' || (this.state === 'Disconnected' && !this.saved.linked);
     const warning = readyToSend ? null
