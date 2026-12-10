@@ -185,7 +185,7 @@ export class WebDriver extends EventEmitter {
 
   handleOutgoingMessageCreate(message) {
     if (!message || typeof message !== 'object') return;
-    if (message.fromMe !== true) {
+    if (deriveOutgoingFromMe(message) !== true) {
       console.error(JSON.stringify({
         marker: 'LOCAL_WA_SAFE_OBSERVABILITY',
         stage: 'message-create-filtered',
@@ -205,15 +205,11 @@ export class WebDriver extends EventEmitter {
       return;
     }
 
-    const hasMedia = Boolean(message?.hasMedia
-      || message?.type === 'image'
-      || message?.type === 'video'
-      || message?._data?.hasMedia
-      || message?._data?.type === 'image'
-      || message?._data?.type === 'video');
+    const hasMedia = hasOutgoingMedia(message);
+    const textCandidates = getEventTextCandidates(message);
     const messageKey = {
-      recipient: normalizeChatRecipient(message?.to?._serialized ?? message?.to ?? message?.from?._serialized ?? message?.from),
-      text: String(message?.body ?? message?.caption ?? '').trim(),
+      recipient: getEventRecipient(message),
+      text: textCandidates[0] ?? '',
       mediaSignature: hasMedia ? 'media-event' : null,
       hasMedia,
     };
@@ -232,14 +228,16 @@ export class WebDriver extends EventEmitter {
     this.trackKnownProviderId(providerMessageId);
     let request = null;
     if (eventCustomerMessageId !== null) {
-      request = this.pendingConfirmations.find(item =>
-        !item.resolved
-        && item.customerMessageId === eventCustomerMessageId
-        && item.eligible(message));
+      request = this.pendingConfirmations.find(item => {
+        if (item.resolved || item.customerMessageId !== eventCustomerMessageId) return false;
+        if (messageKey.recipient && item.recipient !== messageKey.recipient) return false;
+        return item.eligible(message);
+      });
     }
     if (!request) {
-      request = this.pendingConfirmations.find(item =>
+      const fallbackRequests = this.pendingConfirmations.filter(item =>
         !item.resolved && item.eligible(message));
+      if (fallbackRequests.length === 1) request = fallbackRequests[0];
     }
     if (!request) {
       console.error(JSON.stringify({
@@ -259,8 +257,8 @@ export class WebDriver extends EventEmitter {
       item.providerMessageId !== providerMessageId
       || item.recipient !== messageKey.recipient
       || item.text !== messageKey.text);
-    if (eventCustomerMessageId !== null) {
-      this.emit('provider-id', providerMessageId, eventCustomerMessageId);
+    if (request.customerMessageId !== null) {
+      this.emit('provider-id', providerMessageId, request.customerMessageId);
     }
     request.resolve(providerMessageId);
     console.error(JSON.stringify({
@@ -280,7 +278,7 @@ export class WebDriver extends EventEmitter {
       ACK_LEVEL: Number.isFinite(ackValue) ? ackValue : null,
       TRUSTED_PROVIDER_ID_PRESENT: providerMessageId ? 'YES' : 'NO',
     };
-    if (!providerMessageId || !isSafeProviderValue(providerMessageId)) {
+    if (deriveOutgoingFromMe(message) !== true || !providerMessageId || !isSafeProviderValue(providerMessageId)) {
       console.error(JSON.stringify({
         marker: 'LOCAL_WA_SAFE_OBSERVABILITY',
         stage: 'message-ack',
@@ -290,30 +288,55 @@ export class WebDriver extends EventEmitter {
       }));
       return;
     }
-    const known = this.recordAck(providerMessageId, ackValue);
-    if (!known) {
-      console.error(JSON.stringify({
-        marker: 'LOCAL_WA_SAFE_OBSERVABILITY',
-        stage: 'message-ack',
-        outcome: 'ignored',
-        reason: 'no-known-provider-id',
-        ackLevel: Number.isFinite(ackValue) ? ackValue : null,
-      }));
-      return;
+
+    const known = this.trackKnownProviderId(providerMessageId);
+    const eventCustomerMessageId = this.pendingCustomerMessageId == null
+      ? null
+      : String(this.pendingCustomerMessageId);
+    let request = null;
+    if (eventCustomerMessageId !== null) {
+      const eventRecipient = getEventRecipient(message);
+      request = this.pendingConfirmations.find(item =>
+        !item.resolved
+        && item.customerMessageId === eventCustomerMessageId
+        && (!eventRecipient || item.recipient === eventRecipient));
     }
+    if (!request) {
+      const eventRecipient = getEventRecipient(message);
+      const fallbackRequests = this.pendingConfirmations.filter(item =>
+        !item.resolved
+        && (eventRecipient === null || item.recipient === eventRecipient)
+        && item.eligible(message)
+      );
+      if (fallbackRequests.length === 1) request = fallbackRequests[0];
+    }
+
+    if (request) {
+      request.resolved = true;
+      clearTimeout(request.timer);
+      this.pendingConfirmations = this.pendingConfirmations.filter(item => item !== request);
+      const customerMessageId = request.customerMessageId;
+      if (customerMessageId !== null) {
+        this.emit('provider-id', providerMessageId, customerMessageId);
+      }
+      request.resolve(providerMessageId);
+    }
+
+    const recorded = this.recordAck(providerMessageId, ackValue);
+    if (!recorded) return;
     this.emit('ack', providerMessageId, {
       providerMessageId,
-      ackLevel: known.ackLevel,
-      status: known.status,
-      occurredAtUtc: new Date(known.seenAt).toISOString(),
+      ackLevel: recorded.ackLevel,
+      status: recorded.status,
+      occurredAtUtc: new Date(recorded.seenAt).toISOString(),
     });
     console.error(JSON.stringify({
       marker: 'LOCAL_WA_SAFE_OBSERVABILITY',
       stage: 'message-ack',
-      outcome: known.status === 'Delivered' ? 'delivered' : 'accepted',
-      ackLevel: known.ackLevel,
+      outcome: request ? 'confirmation-resolved' : recorded.status === 'Delivered' ? 'delivered' : 'accepted',
+      ackLevel: recorded.ackLevel,
       trustedProviderIdPresent: true,
-      duplicate: Number.isFinite(ackValue) && known.ackLevel === ackValue && known.seenAt !== Date.now(),
+      duplicate: Number.isFinite(ackValue) && recorded.ackLevel === ackValue,
     }));
   }
 
@@ -460,15 +483,20 @@ export class WebDriver extends EventEmitter {
         : String(customerMessageId);
       const request = {
         recipient: normalizeChatRecipient(recipient),
-        text: typeof text === 'string' ? text.trim() : '',
+        text: normalizeConfirmationText(text),
         mediaSignature: media ? `${media.mimeType}:${media.filename}:${Buffer.byteLength(media.base64, 'base64')}` : null,
         customerMessageId: normalizedCustomerMessageId,
         resolved: false,
         eligible: (message) => {
-          const eventChat = normalizeChatRecipient(message?.to?._serialized ?? message?.to ?? message?.from?._serialized ?? message?.from);
-          const eventText = String(message?.body ?? message?.caption ?? '').trim();
-          if (eventChat !== request.recipient || eventText !== request.text || message?.fromMe !== true) return false;
-          if (media && !message?.caption) return false;
+          if (deriveOutgoingFromMe(message) !== true) return false;
+          const eventChat = getEventRecipient(message);
+          if (eventChat && eventChat !== request.recipient) return false;
+          const eventTextCandidates = getEventTextCandidates(message);
+          if (request.text && eventTextCandidates.length > 0
+              && !eventTextCandidates.includes(request.text)) return false;
+          const eventHasMedia = hasOutgoingMedia(message);
+          if (media && !eventHasMedia) return false;
+          if (!media && eventHasMedia) return false;
           return true;
         },
         resolve,
@@ -499,7 +527,7 @@ export class WebDriver extends EventEmitter {
 
       const replay = this.recentOfficialMessageCreates.find(item => {
         const keyMatches = item.recipient === request.recipient
-          && item.text === request.text
+          && (!request.text || !item.text || item.text === request.text)
           && (media
             ? item.hasMedia === true
             : item.mediaSignature === null);
@@ -541,7 +569,79 @@ export class WebDriver extends EventEmitter {
   }
 }
 
+function normalizeConfirmationText(value) {
+  if (typeof value !== 'string') return '';
+  return value.normalize('NFKC')
+    .replace(/[ -]/g, ' ')
+    .replace(/[ -]/g, ' ')
+    .replace(/[\u0610-\u061a\u064b-\u065f\u0670\u06d6-\u06ed\u200c-\u200f\u202a-\u202e\u2060-\u206f]/gu, '')
+    .replace(/\u0640/g, '')
+    .replace(/[\r\n\t ]+/g, ' ')
+    .trim();
+}
+
+function hasOutgoingMedia(message) {
+  return Boolean(message?.hasMedia
+    || message?.type === 'image'
+    || message?.type === 'video'
+    || message?.type === 'document'
+    || message?._data?.hasMedia
+    || message?._data?.type === 'image'
+    || message?._data?.type === 'video'
+    || message?._data?.type === 'document');
+}
+
+function getEventTextCandidates(message) {
+  const values = [
+    message?.body,
+    message?.caption,
+    message?._data?.body,
+    message?._data?.caption,
+    message?.message?.body,
+    message?.message?.caption,
+    message?.data?.body,
+    message?.data?.caption,
+  ];
+  return [...new Set(values
+    .map(normalizeConfirmationText)
+    .filter(Boolean))];
+}
+
+function getEventRecipient(message) {
+  if (!message || typeof message !== 'object') return null;
+  return normalizeChatRecipient(
+    message?.to?._serialized ?? message?.to
+    ?? message?.from?._serialized ?? message?.from
+    ?? message?._data?.to?._serialized ?? message?._data?.to
+    ?? message?._data?.from?._serialized ?? message?._data?.from
+    ?? message?.message?.to?._serialized ?? message?.message?.to
+    ?? message?.message?.from?._serialized ?? message?.message?.from
+    ?? message?.data?.to?._serialized ?? message?.data?.to
+    ?? message?.data?.from?._serialized ?? message?.data?.from
+  );
+}
+
+function deriveOutgoingFromMe(message) {
+  if (!message || typeof message !== 'object') return null;
+  if (message.fromMe === false || message._data?.fromMe === false) return false;
+  if (message.fromMe === true) return true;
+  const containers = [message.id, message._data?.id, message.data?.id, message.message?.id];
+  for (const container of containers) {
+    if (container && typeof container === 'object' && container.fromMe === false) return false;
+  }
+  for (const container of containers) {
+    if (container && typeof container === 'object' && container.fromMe === true) return true;
+  }
+  return null;
+}
+
 function normalizeChatRecipient(value) {
+  if (value && typeof value === 'object') {
+    value = value._serialized
+      ?? value._id
+      ?? (typeof value.toString === 'function' ? value.toString() : null)
+      ?? (typeof value.user === 'string' && typeof value.server === 'string' ? `${value.user}@${value.server}` : null);
+  }
   if (typeof value !== 'string') return null;
   const digits = value.replace(/\D+/g, '');
   if (!digits) return null;
@@ -575,50 +675,85 @@ function reconstructSerializedMessageId(idObject) {
   if (!idObject || typeof idObject !== 'object') return null;
   if (idObject.fromMe !== true || typeof idObject.id !== 'string') return null;
 
-  const remoteValue = idObject.remote?._serialized
-    ?? idObject.remote?._id
-    ?? (typeof idObject.remote === 'string' ? idObject.remote : null);
-  if (typeof remoteValue !== 'string') return null;
-
-  const remote = normalizeChatRecipient(remoteValue);
+  const remote = normalizeChatRecipient(idObject.remote);
   if (!remote) return null;
   const localId = idObject.id.trim();
   if (!isSafeProviderValue(localId)) return null;
+  if (/(?:undefined|null)/i.test(remote) || /(?:undefined|null)/i.test(localId)) return null;
+
   const reconstructed = `true_${remote}_${localId}`;
   return isSafeProviderValue(reconstructed) ? reconstructed : null;
 }
 
+function isOfficialProviderIdCandidate(value) {
+  if (!isSafeProviderValue(value)) return false;
+  const normalized = value.trim();
+  return normalized.toLowerCase().startsWith('wamid.')
+    || /^true_[^_]+_[^_]+$/.test(normalized);
+}
+
 function extractProviderMessageId(message) {
   if (!message || typeof message !== 'object') return null;
+  if (message.fromMe === false || message._data?.fromMe === false) return null;
+
+  const idContainer = message.id && typeof message.id === 'object' ? message.id : null;
+  if (idContainer?.fromMe === false) return null;
 
   const officialCandidates = [
+    idContainer?._serialized,
     typeof message._serialized === 'string' ? message._serialized : null,
+    idContainer?.['$1'],
     typeof message.id === 'string' ? message.id : null,
-    message.id?._serialized,
-    message.message?.id?._serialized,
-    message.message?._serialized,
-    message.data?.message?.id?._serialized,
-    message.data?.id?._serialized,
-    message.data?.id,
-    message._data?.id?._serialized,
-    message._data?.id,
   ];
 
   for (const value of officialCandidates) {
     if (typeof value !== 'string') continue;
-    if (isSafeProviderValue(value)) return value;
+    const normalized = value.trim();
+    if (isSafeProviderValue(normalized)) return normalized;
+  }
+
+  const nestedCandidates = [
+    message.message?.id?._serialized,
+    message.message?._serialized,
+    message.data?.message?.id?._serialized,
+    message.data?.id?._serialized,
+    typeof message.data?.id === 'string' ? message.data.id : null,
+    message._data?.id?._serialized,
+    typeof message._data?.id === 'string' ? message._data.id : null,
+    message._data?.message?.id?._serialized,
+  ];
+  for (const value of nestedCandidates) {
+    if (typeof value !== 'string') continue;
+    const normalized = value.trim();
+    if (isSafeProviderValue(normalized)) return normalized;
   }
 
   const idContainers = [
-    message.id,
+    idContainer,
     message.message?.id,
     message.data?.message?.id,
     message.data?.id,
     message._data?.id,
+    message._data?.message?.id,
   ];
-  for (const idContainer of idContainers) {
-    const reconstructed = reconstructSerializedMessageId(idContainer);
+  for (const container of idContainers) {
+    if (container && typeof container === 'object' && container.fromMe === false) continue;
+    const reconstructed = reconstructSerializedMessageId(container);
     if (reconstructed) return reconstructed;
+  }
+
+  const directIdContainers = [
+    idContainer,
+    message.message?.id,
+    message.data?.id,
+    message._data?.id,
+  ];
+  for (const container of directIdContainers) {
+    if (!container || typeof container !== 'object') continue;
+    if (container.fromMe === false) continue;
+    if (typeof container.id === 'string' && isOfficialProviderIdCandidate(container.id)) {
+      return container.id.trim();
+    }
   }
 
   return null;

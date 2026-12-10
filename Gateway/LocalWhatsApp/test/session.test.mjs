@@ -117,6 +117,8 @@ test('errors never expose raw library data, and unknown send is not retried', as
   drivers[0].send = async () => { throw new Error('secret phone'); };
   await assert.rejects(manager.send({ text: 'final' }), { code: 'SEND_UNCONFIRMED' });
   assert.equal(manager.status().lastError, 'SEND_UNCONFIRMED');
+  assert.equal(manager.busy, false);
+  assert.equal(manager.activeSend.size, 0);
 });
 
 test('concurrent commands are rejected while sending, not queued', async () => {
@@ -130,6 +132,8 @@ test('concurrent commands are rejected while sending, not queued', async () => {
   await assert.rejects(manager.send({ text: 'other' }), { code: 'BUSY' });
   complete('provider-id');
   assert.deepEqual(await sending, { outcome: 'Sent', providerMessageId: 'provider-id', retryable: false });
+  assert.equal(manager.busy, false);
+  assert.equal(manager.activeSend.size, 0);
 });
 
 test('idempotency replays the saved provider result and rejects changed payloads', async () => {
@@ -361,6 +365,36 @@ test('web driver only accepts trusted provider ids for ack mapping and ignores d
   assert.equal(driver.knownProviderIds.get(providerId).ackLevel, 3);
 });
 
+test('web driver resolves send from an early trusted message_ack without message_create', async () => {
+  const driver = new WebDriver('test-data');
+  driver.confirmationTimeoutMs = 100;
+  const client = new EventEmitter();
+  client.sendMessage = async () => undefined;
+  driver.client = client;
+
+  const sendPromise = driver.send({
+    recipient: '967777123456',
+    text: 'ack-only confirmation',
+    customerMessageId: 74,
+  });
+  client.emit('message_ack', {
+    fromMe: true,
+    body: 'ack-only confirmation',
+    to: { _serialized: '967777123456@c.us' },
+    _data: {
+      id: {
+        fromMe: true,
+        remote: { _serialized: '967777123456@c.us' },
+        id: 'ack-only-target-id',
+        _serialized: 'wamid.ack.only',
+      },
+    },
+  }, 1);
+
+  assert.equal(await sendPromise, 'wamid.ack.only');
+  assert.equal(driver.knownProviderIds.has('wamid.ack.only'), true);
+});
+
 test('web driver accepts an early outgoing message_create event when it arrives before the pending confirmation request is registered', async () => {
   const driver = new WebDriver('test-data');
   const client = new EventEmitter();
@@ -436,6 +470,8 @@ test('web driver supports the installed whatsapp-web.js message contract and blo
   await assert.rejects(session.send({ text: 'final' }), { code: 'SEND_UNCONFIRMED' });
   assert.equal(session.status().lastError, 'SEND_UNCONFIRMED');
   assert.equal(session.status().readyToSend, false);
+  assert.equal(session.busy, false);
+  assert.equal(session.activeSend.size, 0);
 
   session.driver = { send: async () => { throw new Error('secret post-send exception'); } };
   await assert.rejects(session.send({ text: 'final' }), { code: 'SEND_UNCONFIRMED' });
@@ -503,6 +539,32 @@ test('concurrent same-text sends are not correlated across customer ids', async 
   assert.equal(await first, 'wamid.same-text.81');
 });
 
+test('provider id extraction supports official nested shapes and remote variants', async () => {
+  const driver = new WebDriver('test-data');
+  driver.confirmationTimeoutMs = 20;
+
+  driver.client = { sendMessage: async () => ({ id: { '$1': 'wamid.dollar' } }) };
+  assert.equal(await driver.send({ recipient: '967777123456', text: 'dollar' }), 'wamid.dollar');
+
+  driver.client = { sendMessage: async () => ({ _data: { id: { _serialized: 'wamid.data.serialized' } } }) };
+  assert.equal(await driver.send({ recipient: '967777123456', text: 'data-serialized' }), 'wamid.data.serialized');
+
+  driver.client = { sendMessage: async () => ({ data: { id: { _serialized: 'wamid.data.nested' } } }) };
+  assert.equal(await driver.send({ recipient: '967777123456', text: 'data-nested' }), 'wamid.data.nested');
+
+  driver.client = { sendMessage: async () => ({ data: { id: 'wamid.data.string' } }) };
+  assert.equal(await driver.send({ recipient: '967777123456', text: 'data-string' }), 'wamid.data.string');
+
+  driver.client = { sendMessage: async () => ({ id: { fromMe: true, remote: '967777123456@c.us', id: 'remote-string-id' } }) };
+  assert.equal(await driver.send({ recipient: '967777123456', text: 'remote-string' }), 'true_967777123456@c.us_remote-string-id');
+
+  driver.client = { sendMessage: async () => ({ id: { fromMe: true, remote: { _serialized: '967777123456@c.us' }, id: 'remote-object-id' } }) };
+  assert.equal(await driver.send({ recipient: '967777123456', text: 'remote-object' }), 'true_967777123456@c.us_remote-object-id');
+
+  driver.client = { sendMessage: async () => ({ id: { fromMe: true, remote: { toString: () => '967777123456@c.us' }, id: 'remote-wid-id' } }) };
+  assert.equal(await driver.send({ recipient: '967777123456', text: 'remote-wid' }), 'true_967777123456@c.us_remote-wid-id');
+});
+
 test('provider id extraction rejects fake and non-official id shapes', async () => {
   const driver = new WebDriver('test-data');
   driver.confirmationTimeoutMs = 20;
@@ -539,6 +601,48 @@ test('successful recovery clears only SEND_UNCONFIRMED and preserves real sessio
   manager.lastError = 'SESSION_CONNECTION_FAILED';
   assert.equal(manager.providerIdStatus(33)?.status, 'Delivered');
   assert.equal(manager.status().lastError, 'SESSION_CONNECTION_FAILED');
+});
+
+test('small text formatting differences and Arabic formatting do not reject an official event', async () => {
+  const driver = new WebDriver('test-data');
+  driver.confirmationTimeoutMs = 40;
+  const client = new EventEmitter();
+  client.sendMessage = async () => ({ id: { fromMe: true } });
+  driver.client = client;
+
+  const sendPromise = driver.send({ recipient: '967777123456', text: 'دفعـة\r\nالعميل  ', customerMessageId: 75 });
+  client.emit('message_create', {
+    fromMe: true,
+    body: 'دفعة العميل',
+    to: { _serialized: '967777123456@c.us' },
+    id: { _serialized: 'wamid.formatting-safe' },
+  });
+
+  assert.equal(await sendPromise, 'wamid.formatting-safe');
+});
+
+test('provider-id mapping is saved only when the active fingerprint exists', async () => {
+  const { manager, drivers } = fixture();
+  await manager.command('link');
+  drivers[0].emit('ready', '967777123456');
+
+  drivers[0].emit('provider-id', 'wamid.orphan', 76);
+  assert.equal(manager.providerIdStatus(76), null);
+
+  let providerCalls = 0;
+  drivers[0].send = async () => {
+    providerCalls += 1;
+    drivers[0].emit('provider-id', 'wamid.fingerprinted', 76);
+    return 'wamid.fingerprinted';
+  };
+  assert.deepEqual(
+    await manager.send({ customerMessageId: 76, recipient: '967777123456', text: 'fingerprint proof' }),
+    { outcome: 'Sent', providerMessageId: 'wamid.fingerprinted', retryable: false }
+  );
+  assert.equal(providerCalls, 1);
+  assert.equal(manager.providerIdStatus(76).providerMessageId, 'wamid.fingerprinted');
+  assert.equal(manager.busy, false);
+  assert.equal(manager.activeSend.size, 0);
 });
 
 test('gateway send logs are tagged and safe when the send is unconfirmed', async () => {
@@ -600,9 +704,9 @@ test('web driver captures safe send diagnostics for all required send outcomes',
   assert.equal(driver.lastSendDiagnostics.MESSAGE_ID_SERIALIZED_PRESENT, 'YES');
 
   driver.client.sendMessage = async () => ({ id: { id: 'wamid.valid-id' } });
-  assert.equal(await driver.send({ recipient: '967777123456', text: 'id-only' }), null);
+  assert.equal(await driver.send({ recipient: '967777123456', text: 'id-only' }), 'wamid.valid-id');
   assert.equal(driver.lastSendDiagnostics.MESSAGE_ID_ID_PRESENT, 'YES');
-  assert.equal(driver.lastSendDiagnostics.EXTRACTED_PROVIDER_ID_PRESENT, 'NO');
+  assert.equal(driver.lastSendDiagnostics.EXTRACTED_PROVIDER_ID_PRESENT, 'YES');
 
   driver.client.sendMessage = async () => ({ id: { id: 'placeholder', _serialized: 'placeholder' } });
   assert.equal(await driver.send({ recipient: '967777123456', text: 'placeholder' }), null);
