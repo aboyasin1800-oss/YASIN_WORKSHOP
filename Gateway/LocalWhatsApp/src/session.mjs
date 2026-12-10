@@ -10,9 +10,16 @@ export class GatewayError extends Error {
 
 export function normalizeCustomerMessageId(value) {
   if (value == null) return null;
-  if (typeof value === 'string' && /^[1-9][0-9]{0,15}$/.test(value)) value = Number(value);
-  if (!Number.isSafeInteger(value) || value <= 0) throw new GatewayError('INVALID_MESSAGE', 400);
-  return String(value);
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^[1-9][0-9]{0,15}$/.test(trimmed)) {
+      const numeric = Number(trimmed);
+      if (Number.isSafeInteger(numeric) && numeric > 0) return String(numeric);
+    }
+    if (/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(trimmed)) return trimmed;
+  }
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value);
+  throw new GatewayError('INVALID_MESSAGE', 400);
 }
 
 function sendFingerprint({ recipient, text, media }, imageUrl) {

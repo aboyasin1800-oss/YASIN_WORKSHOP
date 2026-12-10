@@ -247,6 +247,7 @@ public sealed class LocalWhatsAppGatewayClient
         {
             recipient = request.Destination,
             text = request.RenderedContent,
+            customerMessageId = request.CustomerMessageId,
             media
         };
 

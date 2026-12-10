@@ -227,200 +227,216 @@ public sealed class EmployeeFinancialService
 
     public async Task<EmployeeFinancialActionResult> CreateProductionAsync(CreateEmployeeProductionRequest request)
     {
-        var employee = await _dbContext.Employees.FirstOrDefaultAsync(x => x.Id == request.EmployeeId);
-        if (employee is null)
-        {
-            return new EmployeeFinancialActionResult { IsSuccess = false, Message = "Employee was not found." };
-        }
-
-        if (!string.Equals(employee.EmployeeType, "Piece", StringComparison.OrdinalIgnoreCase))
-        {
-            return new EmployeeFinancialActionResult { IsSuccess = false, Message = "Only Piece workers can create production entries." };
-        }
-
-        if (request.Quantity < 0)
-        {
-            return new EmployeeFinancialActionResult { IsSuccess = false, Message = "Quantity cannot be negative." };
-        }
-
         var normalizedIdempotencyKey = string.IsNullOrWhiteSpace(request.IdempotencyKey) ? null : request.IdempotencyKey.Trim();
-        if (!string.IsNullOrWhiteSpace(normalizedIdempotencyKey))
-        {
-            var replay = await TryGetProductionReplayAsync(normalizedIdempotencyKey);
-            if (replay is not null)
-            {
-                return new EmployeeFinancialActionResult
-                {
-                    IsSuccess = true,
-                    Message = "replay",
-                    Production = replay
-                };
-            }
-        }
+        var strategy = _dbContext.Database.CreateExecutionStrategy();
 
-        var contract = await GetEffectiveCompensationAsync(employee.Id, request.OperationDate.Year, request.OperationDate.Month);
-        if (contract is null)
+        return await strategy.ExecuteAsync(async () =>
         {
-            return new EmployeeFinancialActionResult { IsSuccess = false, Message = "No valid Piece unit rate exists for the operation month." };
-        }
-        if (!string.Equals(contract.CompensationType, "Piece", StringComparison.OrdinalIgnoreCase))
-        {
-            return new EmployeeFinancialActionResult { IsSuccess = false, Message = "No valid Piece unit rate exists for the operation month." };
-        }
-        if (contract.Amount <= 0m)
-        {
-            return new EmployeeFinancialActionResult { IsSuccess = false, Message = "The official Piece unit rate must be greater than zero." };
-        }
-
-        var now = _clock.UtcNow;
-        var production = new EmployeeProductionEntry
-        {
-            Id = Guid.NewGuid(),
-            EmployeeId = employee.Id,
-            OperationDate = request.OperationDate.Date,
-            Quantity = request.Quantity,
-            ResolvedUnitRate = contract.Amount,
-            CalculatedAmount = request.Quantity * contract.Amount,
-            FirstSavedAt = now,
-            CreatedAt = now,
-            UpdatedAt = now,
-            CreatedBy = string.IsNullOrWhiteSpace(request.CreatedBy) ? "system" : request.CreatedBy.Trim(),
-            Notes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim()
-        };
-
-        Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? transaction = null;
-        if (_dbContext.Database.IsRelational())
-        {
-            transaction = await _dbContext.Database.BeginTransactionAsync();
-        }
-
-        try
-        {
-            _dbContext.EmployeeProductionEntries.Add(production);
-            await _dbContext.SaveChangesAsync();
+            _dbContext.ChangeTracker.Clear();
 
             if (!string.IsNullOrWhiteSpace(normalizedIdempotencyKey))
             {
-                await SaveIdempotencyRecordAsync("employee-production", normalizedIdempotencyKey, production.Id.ToString());
+                var replay = await TryGetProductionReplayAsync(normalizedIdempotencyKey);
+                if (replay is not null)
+                {
+                    return new EmployeeFinancialActionResult
+                    {
+                        IsSuccess = true,
+                        Message = "replay",
+                        Production = replay
+                    };
+                }
             }
 
-            await RecoverOpenDebtAsync(employee.Id, "production", production.CalculatedAmount, production.CreatedBy, production.Id, production.OperationDate.Year, production.OperationDate.Month);
-            await _dbContext.SaveChangesAsync();
+            var employee = await _dbContext.Employees.FirstOrDefaultAsync(x => x.Id == request.EmployeeId);
+            if (employee is null)
+            {
+                return new EmployeeFinancialActionResult { IsSuccess = false, Message = "Employee was not found." };
+            }
 
-            if (transaction is not null)
+            if (!string.Equals(employee.EmployeeType, "Piece", StringComparison.OrdinalIgnoreCase))
             {
-                await transaction.CommitAsync();
+                return new EmployeeFinancialActionResult { IsSuccess = false, Message = "Only Piece workers can create production entries." };
             }
-        }
-        catch
-        {
-            if (transaction is not null)
-            {
-                await transaction.RollbackAsync();
-            }
-            throw;
-        }
-        finally
-        {
-            if (transaction is not null)
-            {
-                await transaction.DisposeAsync();
-            }
-        }
 
-        return new EmployeeFinancialActionResult
-        {
-            IsSuccess = true,
-            Message = "Production entry created successfully.",
-            Production = production
-        };
+            if (request.Quantity < 0)
+            {
+                return new EmployeeFinancialActionResult { IsSuccess = false, Message = "Quantity cannot be negative." };
+            }
+
+            var contract = await GetEffectiveCompensationAsync(employee.Id, request.OperationDate.Year, request.OperationDate.Month);
+            if (contract is null)
+            {
+                return new EmployeeFinancialActionResult { IsSuccess = false, Message = "No valid Piece unit rate exists for the operation month." };
+            }
+            if (!string.Equals(contract.CompensationType, "Piece", StringComparison.OrdinalIgnoreCase))
+            {
+                return new EmployeeFinancialActionResult { IsSuccess = false, Message = "No valid Piece unit rate exists for the operation month." };
+            }
+            if (contract.Amount <= 0m)
+            {
+                return new EmployeeFinancialActionResult { IsSuccess = false, Message = "The official Piece unit rate must be greater than zero." };
+            }
+
+            var now = _clock.UtcNow;
+            var production = new EmployeeProductionEntry
+            {
+                Id = Guid.NewGuid(),
+                EmployeeId = employee.Id,
+                OperationDate = request.OperationDate.Date,
+                Quantity = request.Quantity,
+                ResolvedUnitRate = contract.Amount,
+                CalculatedAmount = request.Quantity * contract.Amount,
+                FirstSavedAt = now,
+                CreatedAt = now,
+                UpdatedAt = now,
+                CreatedBy = string.IsNullOrWhiteSpace(request.CreatedBy) ? "system" : request.CreatedBy.Trim(),
+                Notes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim()
+            };
+
+            Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? transaction = null;
+            var ownsTransaction = false;
+            try
+            {
+                if (_dbContext.Database.IsRelational() && _dbContext.Database.CurrentTransaction is null)
+                {
+                    transaction = await _dbContext.Database.BeginTransactionAsync();
+                    ownsTransaction = true;
+                }
+
+                _dbContext.EmployeeProductionEntries.Add(production);
+                if (!string.IsNullOrWhiteSpace(normalizedIdempotencyKey))
+                {
+                    await SaveIdempotencyRecordAsync("employee-production", normalizedIdempotencyKey, production.Id.ToString());
+                }
+
+                await RecoverOpenDebtAsync(employee.Id, "production", production.CalculatedAmount, production.CreatedBy, production.Id, production.OperationDate.Year, production.OperationDate.Month);
+                await _dbContext.SaveChangesAsync();
+
+                if (transaction is not null && ownsTransaction)
+                {
+                    await transaction.CommitAsync();
+                }
+
+                return new EmployeeFinancialActionResult
+                {
+                    IsSuccess = true,
+                    Message = "Production entry created successfully.",
+                    Production = production
+                };
+            }
+            catch
+            {
+                if (transaction is not null && ownsTransaction)
+                {
+                    await transaction.RollbackAsync();
+                }
+                throw;
+            }
+            finally
+            {
+                if (transaction is not null && ownsTransaction)
+                {
+                    await transaction.DisposeAsync();
+                }
+            }
+        });
     }
 
     public async Task<EmployeeFinancialActionResult> CreateExpenseAsync(CreateEmployeeExpenseRequest request)
     {
-        var employee = await _dbContext.Employees.FirstOrDefaultAsync(x => x.Id == request.EmployeeId);
-        if (employee is null)
-        {
-            return new EmployeeFinancialActionResult { IsSuccess = false, Message = "Employee was not found." };
-        }
-
-        if (request.Amount < 0)
-        {
-            return new EmployeeFinancialActionResult { IsSuccess = false, Message = "Amount cannot be negative." };
-        }
-
         var normalizedIdempotencyKey = string.IsNullOrWhiteSpace(request.IdempotencyKey) ? null : request.IdempotencyKey.Trim();
-        if (!string.IsNullOrWhiteSpace(normalizedIdempotencyKey))
-        {
-            var replay = await TryGetExpenseReplayAsync(normalizedIdempotencyKey);
-            if (replay is not null)
-            {
-                return new EmployeeFinancialActionResult
-                {
-                    IsSuccess = true,
-                    Message = "replay",
-                    Expense = replay
-                };
-            }
-        }
+        var strategy = _dbContext.Database.CreateExecutionStrategy();
 
-        var now = _clock.UtcNow;
-        var expense = new EmployeeExpense
+        return await strategy.ExecuteAsync(async () =>
         {
-            Id = Guid.NewGuid(),
-            EmployeeId = employee.Id,
-            OperationDate = request.OperationDate.Date,
-            Amount = request.Amount,
-            FirstSavedAt = now,
-            CreatedAt = now,
-            UpdatedAt = now,
-            CreatedBy = string.IsNullOrWhiteSpace(request.CreatedBy) ? "system" : request.CreatedBy.Trim(),
-            Notes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim()
-        };
-
-        Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? transaction = null;
-        if (_dbContext.Database.IsRelational())
-        {
-            transaction = await _dbContext.Database.BeginTransactionAsync();
-        }
-
-        try
-        {
-            _dbContext.EmployeeExpenses.Add(expense);
-            await _dbContext.SaveChangesAsync();
+            _dbContext.ChangeTracker.Clear();
 
             if (!string.IsNullOrWhiteSpace(normalizedIdempotencyKey))
             {
-                await SaveIdempotencyRecordAsync("employee-expense", normalizedIdempotencyKey, expense.Id.ToString());
+                var replay = await TryGetExpenseReplayAsync(normalizedIdempotencyKey);
+                if (replay is not null)
+                {
+                    return new EmployeeFinancialActionResult
+                    {
+                        IsSuccess = true,
+                        Message = "replay",
+                        Expense = replay
+                    };
+                }
             }
 
-            if (transaction is not null)
+            var employee = await _dbContext.Employees.FirstOrDefaultAsync(x => x.Id == request.EmployeeId);
+            if (employee is null)
             {
-                await transaction.CommitAsync();
+                return new EmployeeFinancialActionResult { IsSuccess = false, Message = "Employee was not found." };
             }
-        }
-        catch
-        {
-            if (transaction is not null)
-            {
-                await transaction.RollbackAsync();
-            }
-            throw;
-        }
-        finally
-        {
-            if (transaction is not null)
-            {
-                await transaction.DisposeAsync();
-            }
-        }
 
-        return new EmployeeFinancialActionResult
-        {
-            IsSuccess = true,
-            Message = "Expense recorded successfully.",
-            Expense = expense
-        };
+            if (request.Amount < 0)
+            {
+                return new EmployeeFinancialActionResult { IsSuccess = false, Message = "Amount cannot be negative." };
+            }
+
+            var now = _clock.UtcNow;
+            var expense = new EmployeeExpense
+            {
+                Id = Guid.NewGuid(),
+                EmployeeId = employee.Id,
+                OperationDate = request.OperationDate.Date,
+                Amount = request.Amount,
+                FirstSavedAt = now,
+                CreatedAt = now,
+                UpdatedAt = now,
+                CreatedBy = string.IsNullOrWhiteSpace(request.CreatedBy) ? "system" : request.CreatedBy.Trim(),
+                Notes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim()
+            };
+
+            Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? transaction = null;
+            var ownsTransaction = false;
+            try
+            {
+                if (_dbContext.Database.IsRelational() && _dbContext.Database.CurrentTransaction is null)
+                {
+                    transaction = await _dbContext.Database.BeginTransactionAsync();
+                    ownsTransaction = true;
+                }
+
+                _dbContext.EmployeeExpenses.Add(expense);
+                if (!string.IsNullOrWhiteSpace(normalizedIdempotencyKey))
+                {
+                    await SaveIdempotencyRecordAsync("employee-expense", normalizedIdempotencyKey, expense.Id.ToString());
+                }
+
+                await _dbContext.SaveChangesAsync();
+
+                if (transaction is not null && ownsTransaction)
+                {
+                    await transaction.CommitAsync();
+                }
+
+                return new EmployeeFinancialActionResult
+                {
+                    IsSuccess = true,
+                    Message = "Expense recorded successfully.",
+                    Expense = expense
+                };
+            }
+            catch
+            {
+                if (transaction is not null && ownsTransaction)
+                {
+                    await transaction.RollbackAsync();
+                }
+                throw;
+            }
+            finally
+            {
+                if (transaction is not null && ownsTransaction)
+                {
+                    await transaction.DisposeAsync();
+                }
+            }
+        });
     }
 
     private async Task SaveIdempotencyRecordAsync(string operationScope, string idempotencyKey, string responsePayload)
@@ -433,7 +449,6 @@ public sealed class EmployeeFinancialService
             existing.Status = "success";
             existing.ResponsePayload = responsePayload;
             existing.CreatedAt = existing.CreatedAt == default ? _clock.UtcNow : existing.CreatedAt;
-            await _dbContext.SaveChangesAsync();
             return;
         }
 

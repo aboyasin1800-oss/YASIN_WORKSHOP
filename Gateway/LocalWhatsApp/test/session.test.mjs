@@ -461,6 +461,67 @@ test('customer message id correlates early replay without cross-correlation', as
   assert.equal(driver.recentOfficialMessageCreates.some(item => item.providerMessageId === 'wamid.provider-33'), false);
 });
 
+test('send exception is recovered only when an official message_create follows', async () => {
+  const driver = new WebDriver('test-data');
+  driver.confirmationTimeoutMs = 20;
+  const client = new EventEmitter();
+  client.sendMessage = async () => { throw new TypeError('post-send exception'); };
+  driver.client = client;
+
+  const sendPromise = driver.send({
+    recipient: '967777123456',
+    text: 'post-send official',
+    customerMessageId: 73,
+  });
+  client.emit('message_create', {
+    fromMe: true,
+    body: 'post-send official',
+    to: { _serialized: '967777123456@c.us' },
+    id: { _serialized: 'wamid.post-send.official' },
+  });
+
+  assert.equal(await sendPromise, 'wamid.post-send.official');
+});
+
+test('concurrent same-text sends are not correlated across customer ids', async () => {
+  const driver = new WebDriver('test-data');
+  driver.confirmationTimeoutMs = 20;
+  const client = new EventEmitter();
+  client.sendMessage = async () => ({ id: { fromMe: true } });
+  driver.client = client;
+
+  const first = driver.send({ recipient: '967777123456', text: 'same text', customerMessageId: 81 });
+  const second = driver.send({ recipient: '967777123456', text: 'same text', customerMessageId: 82 });
+
+  assert.equal(await second, null);
+  client.emit('message_create', {
+    fromMe: true,
+    body: 'same text',
+    to: { _serialized: '967777123456@c.us' },
+    id: { _serialized: 'wamid.same-text.81' },
+  });
+  assert.equal(await first, 'wamid.same-text.81');
+});
+
+test('provider id extraction rejects fake and non-official id shapes', async () => {
+  const driver = new WebDriver('test-data');
+  driver.confirmationTimeoutMs = 20;
+  const client = new EventEmitter();
+  client.sendMessage = async () => ({ id: { _serialized: 'test' } });
+  driver.client = client;
+
+  assert.equal(await driver.send({ recipient: '967777123456', text: 'fake-id' }), null);
+
+  client.sendMessage = async () => ({ id: { _serialized: 'mock' } });
+  assert.equal(await driver.send({ recipient: '967777123456', text: 'mock-id' }), null);
+
+  client.sendMessage = async () => ({ data: { id: { _serialized: 'wamid.data.safe' } } });
+  assert.equal(await driver.send({ recipient: '967777123456', text: 'data-id' }), 'wamid.data.safe');
+
+  client.sendMessage = async () => ({ message: { id: { _serialized: 'wamid.message.safe' } } });
+  assert.equal(await driver.send({ recipient: '967777123456', text: 'message-id' }), 'wamid.message.safe');
+});
+
 test('successful recovery clears only SEND_UNCONFIRMED and preserves real session errors', () => {
   const { manager, drivers } = fixture();
   manager.state = 'Connected';
@@ -548,8 +609,8 @@ test('web driver captures safe send diagnostics for all required send outcomes',
   assert.equal(driver.lastSendDiagnostics.EXTRACTED_PROVIDER_ID_PRESENT, 'NO');
 
   driver.client.sendMessage = async () => ({ id: { fromMe: true, remote: { _serialized: '967777123456@c.us' }, id: 'safe-proof' } });
-  assert.equal(await driver.send({ recipient: '967777123456', text: 'proof' }), null);
-  assert.equal(driver.lastSendDiagnostics.EXTRACTED_PROVIDER_ID_PRESENT, 'NO');
+  assert.equal(await driver.send({ recipient: '967777123456', text: 'proof' }), 'true_967777123456@c.us_safe-proof');
+  assert.equal(driver.lastSendDiagnostics.EXTRACTED_PROVIDER_ID_PRESENT, 'YES');
 
   const serialized = JSON.stringify(driver.lastSendDiagnostics);
   assert.equal(serialized.includes('967777123456'), false);

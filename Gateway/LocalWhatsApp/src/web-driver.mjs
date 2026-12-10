@@ -64,6 +64,7 @@ export class WebDriver extends EventEmitter {
     this.pendingConfirmations = [];
     this.recentOfficialMessageCreates = [];
     this.knownProviderIds = new Map();
+    this.pendingCustomerMessageId = null;
     this._boundClient = null;
     this.lastSendDiagnostics = {
       SEND_MESSAGE_RETURNED: 'NO',
@@ -204,21 +205,42 @@ export class WebDriver extends EventEmitter {
       return;
     }
 
+    const hasMedia = Boolean(message?.hasMedia
+      || message?.type === 'image'
+      || message?.type === 'video'
+      || message?._data?.hasMedia
+      || message?._data?.type === 'image'
+      || message?._data?.type === 'video');
     const messageKey = {
       recipient: normalizeChatRecipient(message?.to?._serialized ?? message?.to ?? message?.from?._serialized ?? message?.from),
       text: String(message?.body ?? message?.caption ?? '').trim(),
-      mediaSignature: null,
+      mediaSignature: hasMedia ? 'media-event' : null,
+      hasMedia,
     };
+    const eventCustomerMessageId = this.pendingCustomerMessageId == null
+      ? null
+      : String(this.pendingCustomerMessageId);
+
     this.recentOfficialMessageCreates = this.recentOfficialMessageCreates.filter(item => Date.now() - item.createdAt < this.confirmationTimeoutMs);
     this.recentOfficialMessageCreates.push({
       ...messageKey,
+      customerMessageId: eventCustomerMessageId,
       providerMessageId,
       createdAt: Date.now(),
     });
 
     this.trackKnownProviderId(providerMessageId);
-    const request = this.pendingConfirmations.find(item =>
-      !item.resolved && item.eligible(message));
+    let request = null;
+    if (eventCustomerMessageId !== null) {
+      request = this.pendingConfirmations.find(item =>
+        !item.resolved
+        && item.customerMessageId === eventCustomerMessageId
+        && item.eligible(message));
+    }
+    if (!request) {
+      request = this.pendingConfirmations.find(item =>
+        !item.resolved && item.eligible(message));
+    }
     if (!request) {
       console.error(JSON.stringify({
         marker: 'LOCAL_WA_SAFE_OBSERVABILITY',
@@ -233,13 +255,19 @@ export class WebDriver extends EventEmitter {
     request.resolved = true;
     clearTimeout(request.timer);
     this.pendingConfirmations = this.pendingConfirmations.filter(item => item !== request);
-    this.recentOfficialMessageCreates = this.recentOfficialMessageCreates.filter(item => item.providerMessageId !== providerMessageId || item.recipient !== messageKey.recipient || item.text !== messageKey.text);
+    this.recentOfficialMessageCreates = this.recentOfficialMessageCreates.filter(item =>
+      item.providerMessageId !== providerMessageId
+      || item.recipient !== messageKey.recipient
+      || item.text !== messageKey.text);
+    if (eventCustomerMessageId !== null) {
+      this.emit('provider-id', providerMessageId, eventCustomerMessageId);
+    }
     request.resolve(providerMessageId);
     console.error(JSON.stringify({
       marker: 'LOCAL_WA_SAFE_OBSERVABILITY',
       stage: 'confirmation-correlation',
       outcome: 'matched',
-      reason: 'official-message-create',
+      reason: eventCustomerMessageId !== null ? 'customer-message-id-first' : 'safe-recipient-text-media-fallback',
       trustedProviderIdPresent: true,
     }));
   }
@@ -289,13 +317,22 @@ export class WebDriver extends EventEmitter {
     }));
   }
 
-  async send({ recipient, text, media }) {
+  async send({ recipient, text, media, customerMessageId }) {
     this.ensureClientBindings();
+    const normalizedCustomerMessageId = customerMessageId == null
+      ? null
+      : String(customerMessageId).trim() || null;
+    this.pendingCustomerMessageId = normalizedCustomerMessageId;
     const chatId = `${recipient}@c.us`;
     const mediaFileName = media?.filename || 'yasin-workshop-image';
     const mediaPayload = media ? new MessageMedia(media.mimeType, media.base64, mediaFileName) : null;
     const sendOptions = media ? { caption: text, sendSeen: false, waitUntilMsgSent: true } : undefined;
-    const confirmationWait = this.waitForOfficialSendConfirmation({ recipient, text, media });
+    const confirmationWait = this.waitForOfficialSendConfirmation({
+      recipient,
+      text,
+      media,
+      customerMessageId: normalizedCustomerMessageId,
+    });
 
     this.lastSendDiagnostics = {
       SEND_MESSAGE_RETURNED: 'NO',
@@ -331,16 +368,27 @@ export class WebDriver extends EventEmitter {
       this.lastSendDiagnostics.SEND_EXCEPTION_TYPE = null;
       if (providerMessageId) {
         this.trackKnownProviderId(providerMessageId);
-        const request = this.pendingConfirmations.find(item =>
-          !item.resolved
-          && item.recipient === normalizeChatRecipient(recipient)
-          && item.text === String(text ?? '').trim()
-          && item.mediaSignature === (media ? `${media.mimeType}:${media.filename}:${Buffer.byteLength(media.base64, 'base64')}` : null));
+        let request = null;
+        if (normalizedCustomerMessageId !== null) {
+          request = this.pendingConfirmations.find(item =>
+            !item.resolved
+            && item.customerMessageId === normalizedCustomerMessageId);
+        }
+        if (!request) {
+          request = this.pendingConfirmations.find(item =>
+            !item.resolved
+            && item.recipient === normalizeChatRecipient(recipient)
+            && item.text === String(text ?? '').trim()
+            && item.mediaSignature === (media ? `${media.mimeType}:${media.filename}:${Buffer.byteLength(media.base64, 'base64')}` : null));
+        }
         if (request) {
           request.resolved = true;
           clearTimeout(request.timer);
           this.pendingConfirmations = this.pendingConfirmations.filter(item => item !== request);
           request.resolve(providerMessageId);
+        }
+        if (normalizedCustomerMessageId !== null) {
+          this.emit('provider-id', providerMessageId, normalizedCustomerMessageId);
         }
       }
       console.error(JSON.stringify({
@@ -355,8 +403,8 @@ export class WebDriver extends EventEmitter {
       const confirmedId = await confirmationWait;
       if (confirmedId) {
         this.trackKnownProviderId(confirmedId);
-        if (this.pendingCustomerMessageId != null) {
-          this.emit('provider-id', confirmedId, this.pendingCustomerMessageId);
+        if (normalizedCustomerMessageId !== null) {
+          this.emit('provider-id', confirmedId, normalizedCustomerMessageId);
         }
       }
       this.lastSendDiagnostics.EXTRACTED_PROVIDER_ID_PRESENT = confirmedId ? 'YES' : 'NO';
@@ -386,8 +434,8 @@ export class WebDriver extends EventEmitter {
       const confirmedId = await confirmationWait;
       if (confirmedId) {
         this.trackKnownProviderId(confirmedId);
-        if (this.pendingCustomerMessageId != null) {
-          this.emit('provider-id', confirmedId, this.pendingCustomerMessageId);
+        if (normalizedCustomerMessageId !== null) {
+          this.emit('provider-id', confirmedId, normalizedCustomerMessageId);
         }
       }
       this.lastSendDiagnostics.EXTRACTED_PROVIDER_ID_PRESENT = confirmedId ? 'YES' : 'NO';
@@ -398,15 +446,21 @@ export class WebDriver extends EventEmitter {
         trustedProviderIdPresent: Boolean(confirmedId),
       }));
       return confirmedId;
+    } finally {
+      this.pendingCustomerMessageId = null;
     }
   }
 
-  waitForOfficialSendConfirmation({ recipient, text, media }) {
+  waitForOfficialSendConfirmation({ recipient, text, media, customerMessageId }) {
     return new Promise(resolve => {
+      const normalizedCustomerMessageId = customerMessageId == null
+        ? null
+        : String(customerMessageId);
       const request = {
         recipient: normalizeChatRecipient(recipient),
         text: typeof text === 'string' ? text.trim() : '',
         mediaSignature: media ? `${media.mimeType}:${media.filename}:${Buffer.byteLength(media.base64, 'base64')}` : null,
+        customerMessageId: normalizedCustomerMessageId,
         resolved: false,
         eligible: (message) => {
           const eventChat = normalizeChatRecipient(message?.to?._serialized ?? message?.to ?? message?.from?._serialized ?? message?.from);
@@ -418,7 +472,10 @@ export class WebDriver extends EventEmitter {
         resolve,
         timer: setTimeout(() => {
           this.pendingConfirmations = this.pendingConfirmations.filter(item => item !== request);
-          this.recentOfficialMessageCreates = this.recentOfficialMessageCreates.filter(item => item.recipient !== request.recipient || item.text !== request.text || item.mediaSignature !== request.mediaSignature);
+          this.recentOfficialMessageCreates = this.recentOfficialMessageCreates.filter(item =>
+            item.recipient !== request.recipient
+            || item.text !== request.text
+            || item.customerMessageId !== request.customerMessageId);
           if (!request.resolved) resolve(null);
         }, this.confirmationTimeoutMs),
       };
@@ -438,23 +495,34 @@ export class WebDriver extends EventEmitter {
         return;
       }
 
-      const replay = this.recentOfficialMessageCreates.find(item =>
-        item.recipient === request.recipient
-        && item.text === request.text
-        && item.mediaSignature === request.mediaSignature
-        && Date.now() - item.createdAt < this.confirmationTimeoutMs
-      );
+      const replay = this.recentOfficialMessageCreates.find(item => {
+        const keyMatches = item.recipient === request.recipient
+          && item.text === request.text
+          && (media
+            ? item.hasMedia === true
+            : item.mediaSignature === null);
+        if (!keyMatches) return false;
+        if (normalizedCustomerMessageId !== null) {
+          return item.customerMessageId === normalizedCustomerMessageId;
+        }
+        return true;
+      });
       if (replay) {
         this.recentOfficialMessageCreates = this.recentOfficialMessageCreates.filter(item => item !== replay);
         request.resolved = true;
         clearTimeout(request.timer);
         this.pendingConfirmations = this.pendingConfirmations.filter(item => item !== request);
+        if (normalizedCustomerMessageId !== null) {
+          this.emit('provider-id', replay.providerMessageId, normalizedCustomerMessageId);
+        }
         resolve(replay.providerMessageId);
         console.error(JSON.stringify({
           marker: 'LOCAL_WA_SAFE_OBSERVABILITY',
           stage: 'confirmation-correlation',
           outcome: 'replayed-early',
-          reason: 'recent-official-message-create-match',
+          reason: normalizedCustomerMessageId !== null
+            ? 'customer-message-id-and-official-event'
+            : 'recent-official-message-create-match',
           trustedProviderIdPresent: true,
         }));
         return;
@@ -489,33 +557,66 @@ function isSafeProviderValue(value) {
   if (typeof value !== 'string') return false;
   const normalized = value.trim();
   if (!normalized || normalized.length > 200) return false;
-  if (normalized.startsWith('undefined') || normalized.startsWith('null')) return false;
   const lower = normalized.toLowerCase();
   const blocked = [
-    'undefined', 'null', 'placeholder', 'fake', 'mock', 'example', 'invalid',
+    'undefined', 'null', 'placeholder', 'fake', 'mock', 'test', 'example', 'invalid',
     'n/a', 'na', 'temp', 'unknown', 'fallback-id', 'sample-id', 'placeholder-id',
   ];
-  if (blocked.includes(lower) || lower.startsWith('fallback-id') || lower.startsWith('placeholder')) return false;
+  if (blocked.includes(lower)) return false;
+  if (/^(?:undefined|null|placeholder|fake|mock|test|invalid|unknown)[-_.:\s]/.test(lower)) return false;
+  if (lower.startsWith('fallback-id') || lower.startsWith('placeholder')) return false;
   if (lower.startsWith('tok_')) return false;
   return true;
+}
+
+function reconstructSerializedMessageId(idObject) {
+  if (!idObject || typeof idObject !== 'object') return null;
+  if (idObject.fromMe !== true || typeof idObject.id !== 'string') return null;
+
+  const remoteValue = idObject.remote?._serialized
+    ?? idObject.remote?._id
+    ?? (typeof idObject.remote === 'string' ? idObject.remote : null);
+  if (typeof remoteValue !== 'string') return null;
+
+  const remote = normalizeChatRecipient(remoteValue);
+  if (!remote) return null;
+  const localId = idObject.id.trim();
+  if (!isSafeProviderValue(localId)) return null;
+  const reconstructed = `true_${remote}_${localId}`;
+  return isSafeProviderValue(reconstructed) ? reconstructed : null;
 }
 
 function extractProviderMessageId(message) {
   if (!message || typeof message !== 'object') return null;
 
   const officialCandidates = [
+    typeof message._serialized === 'string' ? message._serialized : null,
+    typeof message.id === 'string' ? message.id : null,
     message.id?._serialized,
     message.message?.id?._serialized,
+    message.message?._serialized,
     message.data?.message?.id?._serialized,
     message.data?.id?._serialized,
+    message.data?.id,
     message._data?.id?._serialized,
+    message._data?.id,
   ];
 
   for (const value of officialCandidates) {
     if (typeof value !== 'string') continue;
-    if (isSafeProviderValue(value)) {
-      return value;
-    }
+    if (isSafeProviderValue(value)) return value;
+  }
+
+  const idContainers = [
+    message.id,
+    message.message?.id,
+    message.data?.message?.id,
+    message.data?.id,
+    message._data?.id,
+  ];
+  for (const idContainer of idContainers) {
+    const reconstructed = reconstructSerializedMessageId(idContainer);
+    if (reconstructed) return reconstructed;
   }
 
   return null;

@@ -73,6 +73,25 @@ public sealed class LocalWhatsAppTransportTests
     }
 
     [Fact]
+    public async Task TransportPostsCustomerMessageIdToGateway()
+    {
+        using var fixture = new GatewayFixture(HttpStatusCode.OK, "{\"outcome\":\"Sent\",\"providerMessageId\":\"wamid.customer-id\"}");
+        var transport = new LocalWhatsAppTransport(fixture.Client);
+
+        var result = await transport.SendAsync(new MessageTransportRequest
+        {
+            Destination = "967777123456",
+            RenderedContent = "fixture only",
+            CorrelationId = "customer-correlation-fixture",
+            CustomerMessageId = "customer-piece-batch-11111111-1111-1111-1111-111111111111-customer_piece_batch_recorded"
+        });
+
+        Assert.True(result.IsSuccess);
+        Assert.Contains("\"customerMessageId\":", fixture.LastSendJson);
+        Assert.Contains("customer-piece-batch-11111111-1111-1111-1111-111111111111-customer_piece_batch_recorded", fixture.LastSendJson);
+    }
+
+    [Fact]
     public async Task SendUnconfirmedDoesNotBlockConnectedReadiness()
     {
         using var fixture = new GatewayFixture(HttpStatusCode.OK, "{\"outcome\":\"Sent\",\"providerMessageId\":\"wamid.ready\"}");
@@ -187,6 +206,7 @@ public sealed class LocalWhatsAppTransportTests
 
         public LocalWhatsAppGatewayClient Client { get; }
         public int SendCallCount => _handler.SendCallCount;
+        public string? LastSendJson => _handler.LastSendJson;
         public int StatusCallCount => _handler.StatusCallCount;
         private readonly StubHandler _handler;
 
@@ -241,6 +261,7 @@ public sealed class LocalWhatsAppTransportTests
             private readonly bool _readyToSend;
 
             public string? StatusPayload { get; set; }
+            public string? LastSendJson { get; private set; }
             public int SendCallCount { get; private set; }
             public int StatusCallCount { get; private set; }
 
@@ -252,22 +273,26 @@ public sealed class LocalWhatsAppTransportTests
                 _readyToSend = readyToSend;
             }
 
-            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             {
                 if (request.RequestUri?.AbsolutePath == "/session/status")
                 {
                     StatusCallCount += 1;
                     var statusJson = StatusPayload
                         ?? $"{{\"state\":\"Connected\",\"linked\":true,\"readyToSend\":{(_readyToSend ? "true" : "false")},\"gatewayAvailable\":true,\"ownerActionRequired\":false}}";
-                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                    return new HttpResponseMessage(HttpStatusCode.OK)
                     {
                         Content = new StringContent(statusJson, Encoding.UTF8, "application/json")
-                    });
+                    };
                 }
 
                 if (request.RequestUri?.AbsolutePath == "/messages/send")
                 {
                     SendCallCount += 1;
+                    if (request.Content is not null)
+                    {
+                        LastSendJson = await request.Content.ReadAsStringAsync(cancellationToken);
+                    }
                 }
 
                 if (_throwRequestException)
@@ -275,10 +300,10 @@ public sealed class LocalWhatsAppTransportTests
                     throw new HttpRequestException("fixture transport exception");
                 }
 
-                return Task.FromResult(new HttpResponseMessage(_statusCode)
+                return new HttpResponseMessage(_statusCode)
                 {
                     Content = new StringContent(_json, Encoding.UTF8, "application/json")
-                });
+                };
             }
         }
 

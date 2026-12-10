@@ -119,6 +119,7 @@ public sealed record MessageTransportRequest
     public string MessageType { get; init; } = "Notification";
     public string RenderedContent { get; init; } = string.Empty;
     public string? CorrelationId { get; init; }
+    public string? CustomerMessageId { get; init; }
     public string? AttachmentReference { get; init; }
     public string? AttachmentFileName { get; init; }
     public string? AttachmentMimeType { get; init; }
@@ -781,6 +782,7 @@ public sealed class MessageOperationalService
                     MessageType = entry.MessageType,
                     RenderedContent = entry.RenderedContent,
                     CorrelationId = entry.MessageKey,
+                    CustomerMessageId = entry.MessageKey,
                     AttachmentReference = ReadAttachmentMetadata(entry.MessagePayload).AttachmentReference,
                     AttachmentFileName = ReadAttachmentMetadata(entry.MessagePayload).AttachmentFileName,
                     AttachmentMimeType = ReadAttachmentMetadata(entry.MessagePayload).AttachmentMimeType

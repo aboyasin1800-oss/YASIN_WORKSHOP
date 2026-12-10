@@ -54,7 +54,7 @@ test('health is independent of WhatsApp and responses cannot be cached', async c
   assert.equal((await (await call('/session/link-material')).json()).value, null);
 });
 
-test('HTTP send accepts the LUMAR-shaped payload without customerMessageId', async context => {
+test('HTTP send accepts the customerMessageId payload and preserves replay semantics', async context => {
   const { call, manager } = await host(context);
   manager.state = 'Connected';
   let providerCalls = 0;
@@ -67,8 +67,10 @@ test('HTTP send accepts the LUMAR-shaped payload without customerMessageId', asy
   assert.deepEqual(await response.json(), { outcome: 'Sent', providerMessageId: 'wamid.http', retryable: false });
   assert.equal(providerCalls, 1);
 
-  const rejected = await call('/messages/send', { ...message, customerMessageId: 501 });
-  assert.equal(rejected.status, 400);
+  const accepted = await call('/messages/send', { ...message, customerMessageId: 501 });
+  assert.equal(accepted.status, 200);
+  assert.deepEqual(await accepted.json(), { outcome: 'Sent', providerMessageId: 'wamid.http', retryable: false });
+  assert.equal(providerCalls, 2);
 });
 
 test('URL-backed message media is accepted by the HTTP send contract', async context => {

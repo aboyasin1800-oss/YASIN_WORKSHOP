@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using YasinWorkshop.Api.Data;
 using YasinWorkshop.Api.Security;
 
@@ -6,6 +7,8 @@ namespace YasinWorkshop.Tests;
 
 public sealed class EmployeeOperationalFoundationTests
 {
+    private const string SqlServerTestConnection = "Server=YASIN-YASIN\\SQLEXPRESS;Database=YASIN_WORKSHOP_ES_VALIDATION;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=True;";
+
     [Fact]
     public async Task CreateEmployee_StoresEmployeeAndRejectsDuplicateCode()
     {
@@ -544,6 +547,226 @@ public sealed class EmployeeOperationalFoundationTests
         Assert.Equal(30m, february.ExpenseEntries.Single().Amount);
     }
 
+    [Fact]
+    public async Task SqlServerRetryingStrategy_SavesProductionExpenseDebtAndReplayAtomically()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseSqlServer(SqlServerTestConnection, sql => sql.EnableRetryOnFailure())
+            .Options;
+
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        if (!await dbContext.Database.CanConnectAsync())
+        {
+            return;
+        }
+
+        Assert.Contains("Retrying", dbContext.Database.CreateExecutionStrategy().GetType().Name, StringComparison.OrdinalIgnoreCase);
+
+        var strategy = dbContext.Database.CreateExecutionStrategy();
+        await strategy.ExecuteAsync(async () =>
+        {
+            await using var transaction = await dbContext.Database.BeginTransactionAsync();
+            try
+            {
+                var suffix = Guid.NewGuid().ToString("N");
+                var now = new DateTime(2026, 12, 10, 8, 0, 0, DateTimeKind.Utc);
+                var employee = new Employee
+                {
+                    Id = Guid.NewGuid(),
+                    EmployeeCode = $"EMP-SQL-{suffix[..8]}",
+                    Name = "SQL Retry Worker",
+                    WhatsApp = "967777123456",
+                    EmployeeType = "Piece",
+                    Status = "Active",
+                    IsArchived = false,
+                    CreatedAt = now
+                };
+                dbContext.Employees.Add(employee);
+                await dbContext.SaveChangesAsync();
+
+                dbContext.EmployeeMonthlyCompensations.Add(new EmployeeMonthlyCompensation
+                {
+                    Id = Guid.NewGuid(),
+                    EmployeeId = employee.Id,
+                    Year = 2026,
+                    Month = 12,
+                    CompensationType = "Piece",
+                    Amount = 50m,
+                    Currency = "SAR",
+                    IsCurrent = true,
+                    CreatedAt = now
+                });
+
+                var debt = new EmployeeDebt
+                {
+                    Id = Guid.NewGuid(),
+                    EmployeeId = employee.Id,
+                    Amount = 100m,
+                    OutstandingAmount = 100m,
+                    DebtType = "Shortfall",
+                    Status = "Open",
+                    Reason = "SQL retry fixture",
+                    CreatedAt = now,
+                    CreatedBy = "fixture"
+                };
+                dbContext.EmployeeDebts.Add(debt);
+                await dbContext.SaveChangesAsync();
+
+                var service = new EmployeeFinancialService(dbContext, new FixedClock(now));
+                var productionKey = $"sql-prod-{suffix}";
+                var production = await service.CreateProductionAsync(new CreateEmployeeProductionRequest
+                {
+                    EmployeeId = employee.Id,
+                    OperationDate = new DateTime(2026, 12, 10),
+                    Quantity = 4,
+                    ResolvedUnitRate = 1m,
+                    CreatedBy = "fixture",
+                    IdempotencyKey = productionKey
+                });
+
+                Assert.True(production.IsSuccess);
+                Assert.NotNull(production.Production);
+                Assert.Equal(200m, production.Production!.CalculatedAmount);
+
+                var replay = await service.CreateProductionAsync(new CreateEmployeeProductionRequest
+                {
+                    EmployeeId = employee.Id,
+                    OperationDate = new DateTime(2026, 12, 10),
+                    Quantity = 4,
+                    ResolvedUnitRate = 1m,
+                    CreatedBy = "fixture",
+                    IdempotencyKey = productionKey
+                });
+
+                Assert.True(replay.IsSuccess);
+                Assert.Equal("replay", replay.Message, ignoreCase: true);
+                Assert.Equal(production.Production.Id, replay.Production!.Id);
+                Assert.Equal(1, await dbContext.EmployeeProductionEntries.CountAsync(x => x.Id == production.Production.Id));
+                Assert.Equal(1, await dbContext.IdempotencyKeys.CountAsync(x => x.OperationScope == "employee-production" && x.IdempotencyKeyValue == productionKey));
+                Assert.Equal(1, await dbContext.EmployeeDebtRecoveries.CountAsync(x => x.SourceType == "production" && x.SourceReference == production.Production.Id.ToString()));
+
+                var expenseKey = $"sql-expense-{suffix}";
+                var expense = await service.CreateExpenseAsync(new CreateEmployeeExpenseRequest
+                {
+                    EmployeeId = employee.Id,
+                    OperationDate = new DateTime(2026, 12, 10),
+                    Amount = 35m,
+                    CreatedBy = "fixture",
+                    IdempotencyKey = expenseKey
+                });
+
+                Assert.True(expense.IsSuccess);
+                Assert.NotNull(expense.Expense);
+
+                var expenseReplay = await service.CreateExpenseAsync(new CreateEmployeeExpenseRequest
+                {
+                    EmployeeId = employee.Id,
+                    OperationDate = new DateTime(2026, 12, 10),
+                    Amount = 35m,
+                    CreatedBy = "fixture",
+                    IdempotencyKey = expenseKey
+                });
+
+                Assert.True(expenseReplay.IsSuccess);
+                Assert.Equal("replay", expenseReplay.Message, ignoreCase: true);
+                Assert.Equal(expense.Expense.Id, expenseReplay.Expense!.Id);
+                Assert.Equal(1, await dbContext.EmployeeExpenses.CountAsync(x => x.Id == expense.Expense.Id));
+                Assert.Equal(1, await dbContext.IdempotencyKeys.CountAsync(x => x.OperationScope == "employee-expense" && x.IdempotencyKeyValue == expenseKey));
+            }
+            finally
+            {
+                await transaction.RollbackAsync();
+            }
+        });
+    }
+
+    [Fact]
+    public async Task SqlServerRetryingStrategy_RollsBackProductionAndDebtRecoveryOnSaveFailure()
+    {
+        var saveFailureInterceptor = new ThrowOnceSaveChangesInterceptor();
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseSqlServer(SqlServerTestConnection, sql => sql.EnableRetryOnFailure())
+            .AddInterceptors(saveFailureInterceptor)
+            .Options;
+
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        if (!await dbContext.Database.CanConnectAsync())
+        {
+            return;
+        }
+
+        var strategy = dbContext.Database.CreateExecutionStrategy();
+        await strategy.ExecuteAsync(async () =>
+        {
+            await using var transaction = await dbContext.Database.BeginTransactionAsync();
+            try
+            {
+                var suffix = Guid.NewGuid().ToString("N");
+                var now = new DateTime(2026, 12, 10, 9, 0, 0, DateTimeKind.Utc);
+                var employee = new Employee
+                {
+                    Id = Guid.NewGuid(),
+                    EmployeeCode = $"EMP-SQL-RB-{suffix[..8]}",
+                    Name = "SQL Rollback Worker",
+                    EmployeeType = "Piece",
+                    Status = "Active",
+                    IsArchived = false,
+                    CreatedAt = now
+                };
+                dbContext.Employees.Add(employee);
+
+                dbContext.EmployeeMonthlyCompensations.Add(new EmployeeMonthlyCompensation
+                {
+                    Id = Guid.NewGuid(),
+                    EmployeeId = employee.Id,
+                    Year = 2026,
+                    Month = 12,
+                    CompensationType = "Piece",
+                    Amount = 40m,
+                    Currency = "SAR",
+                    IsCurrent = true,
+                    CreatedAt = now
+                });
+
+                var debt = new EmployeeDebt
+                {
+                    Id = Guid.NewGuid(),
+                    EmployeeId = employee.Id,
+                    Amount = 80m,
+                    OutstandingAmount = 80m,
+                    DebtType = "Shortfall",
+                    Status = "Open",
+                    CreatedAt = now,
+                    CreatedBy = "fixture"
+                };
+                dbContext.EmployeeDebts.Add(debt);
+                await dbContext.SaveChangesAsync();
+
+                var service = new EmployeeFinancialService(dbContext, new FixedClock(now));
+                var productionKey = $"sql-rb-prod-{suffix}";
+                saveFailureInterceptor.Enabled = true;
+
+                await Assert.ThrowsAsync<InvalidOperationException>(() => service.CreateProductionAsync(new CreateEmployeeProductionRequest
+                {
+                    EmployeeId = employee.Id,
+                    OperationDate = new DateTime(2026, 12, 10),
+                    Quantity = 2,
+                    ResolvedUnitRate = 1m,
+                    CreatedBy = "fixture",
+                    IdempotencyKey = productionKey
+                }));
+
+                Assert.Equal(0, await dbContext.EmployeeProductionEntries.CountAsync(x => x.EmployeeId == employee.Id));
+                Assert.Equal(0, await dbContext.EmployeeDebtRecoveries.CountAsync(x => x.EmployeeId == employee.Id));
+                Assert.Equal(0, await dbContext.IdempotencyKeys.CountAsync(x => x.OperationScope == "employee-production" && x.IdempotencyKeyValue == productionKey));
+            }
+            finally
+            {
+                await transaction.RollbackAsync();
+            }
+        });
+    }
+
     public static async Task<Employee> CreateEmployeeAsync(YasinWorkshopDbContext dbContext, string employeeCode, string name)
     {
         var service = new EmployeeOperationalService(dbContext);
@@ -557,6 +780,25 @@ public sealed class EmployeeOperationalFoundationTests
 
         Assert.True(result.IsSuccess, result.Message);
         return result.Employee!;
+    }
+
+    private sealed class ThrowOnceSaveChangesInterceptor : SaveChangesInterceptor
+    {
+        public bool Enabled { get; set; }
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Enabled)
+            {
+                Enabled = false;
+                throw new InvalidOperationException("fixture save failure");
+            }
+
+            return ValueTask.FromResult(result);
+        }
     }
 
     private sealed class FixedClock : IEmployeeClock
