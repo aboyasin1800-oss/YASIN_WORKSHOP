@@ -356,7 +356,9 @@ export class WebDriver extends EventEmitter {
 
     try {
       const content = media ? mediaPayload : text;
+      console.error(JSON.stringify({ marker: 'LOCAL_WA_SAFE_OBSERVABILITY', stage: 'whatsapp-send-call', outcome: 'started', customerMessageIdPresent: normalizedCustomerMessageId !== null }));
       const message = await this.client.sendMessage(chatId, content, sendOptions);
+      console.error(JSON.stringify({ marker: 'LOCAL_WA_SAFE_OBSERVABILITY', stage: 'whatsapp-send-call', outcome: 'returned', returnType: message === null ? 'null' : message === undefined ? 'undefined' : typeof message, hasMessageId: Boolean(message && typeof message === 'object' && 'id' in message) }));
       this.lastSendDiagnostics.SEND_MESSAGE_RETURNED = message === undefined ? 'NO' : 'YES';
       this.lastSendDiagnostics.RETURN_OBJECT_TYPE = message === null ? 'null' : message === undefined ? 'undefined' : Array.isArray(message) ? 'array' : typeof message;
 

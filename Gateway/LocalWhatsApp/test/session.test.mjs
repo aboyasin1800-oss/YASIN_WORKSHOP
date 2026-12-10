@@ -142,7 +142,7 @@ test('idempotency replays the saved provider result and rejects changed payloads
   const message = { customerMessageId: 401, recipient: 'fixture-recipient', text: 'fixture message' };
   const sent = await manager.send(message);
   assert.deepEqual(sent, { outcome: 'Sent', providerMessageId: 'wamid.first', retryable: false });
-  assert.deepEqual(await manager.send({ ...message, customerMessageId: '401' }), sent);
+  assert.deepEqual(await manager.send({ ...message, customerMessageId: 401 }), sent);
   await assert.rejects(manager.send({ ...message, text: 'different message' }), { code: 'IDEMPOTENCY_CONFLICT', status: 409 });
   assert.equal(providerCalls, 1);
   assert.equal(manager.providerIdStatus(401).providerMessageId, sent.providerMessageId);

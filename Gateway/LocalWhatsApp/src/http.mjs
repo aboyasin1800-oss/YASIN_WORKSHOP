@@ -145,7 +145,12 @@ export function gatewayServer(manager, { token, testRecipient = '', mediaOrigin 
         }
         let normalizedCustomerMessageId = null;
         if (body.customerMessageId != null) {
+          if (typeof body.customerMessageId !== 'number') {
+            safeStageLog('customer-message-id-validation', { status: 'rejected', valueType: typeof body.customerMessageId });
+            throw new GatewayError('INVALID_MESSAGE', 400);
+          }
           normalizedCustomerMessageId = normalizeCustomerMessageId(body.customerMessageId);
+          safeStageLog('customer-message-id-validation', { status: 'accepted', valueType: 'number', digitLength: String(normalizedCustomerMessageId).length });
         }
 
         const normalizedRecipient = normalizeSupportedMobileNumber(body.recipient);
@@ -183,7 +188,7 @@ export function gatewayServer(manager, { token, testRecipient = '', mediaOrigin 
           pid: process.pid,
         });
         const result = await manager.send({
-          recipient: body.recipient,
+          recipient: normalizedRecipient,
           text: body.text,
           media,
           ...(normalizedCustomerMessageId !== null ? { customerMessageId: normalizedCustomerMessageId } : {}),

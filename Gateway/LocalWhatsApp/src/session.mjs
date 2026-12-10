@@ -10,15 +10,14 @@ export class GatewayError extends Error {
 
 export function normalizeCustomerMessageId(value) {
   if (value == null) return null;
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (/^[1-9][0-9]{0,15}$/.test(trimmed)) {
-      const numeric = Number(trimmed);
-      if (Number.isSafeInteger(numeric) && numeric > 0) return String(numeric);
-    }
-    if (/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(trimmed)) return trimmed;
+  if (typeof value === 'string' && /^[1-9][0-9]{0,15}$/.test(value)) {
+    const numeric = Number(value);
+    if (Number.isSafeInteger(numeric) && numeric > 0) return String(numeric);
   }
-  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value);
+  if (typeof value === 'number'
+    && Number.isSafeInteger(value)
+    && value > 0
+    && value <= 999999999999999) return String(value);
   throw new GatewayError('INVALID_MESSAGE', 400);
 }
 
@@ -103,10 +102,17 @@ export class SessionManager {
   }
 
   async exclusive(action) {
-    if (this.busy) throw new GatewayError('BUSY');
+    if (this.busy) {
+      console.error(JSON.stringify({ marker: 'LOCAL_WA_SAFE_OBSERVABILITY', stage: 'session-exclusive', outcome: 'busy', activeSendCount: this.activeSend.size }));
+      throw new GatewayError('BUSY');
+    }
     this.busy = true;
+    console.error(JSON.stringify({ marker: 'LOCAL_WA_SAFE_OBSERVABILITY', stage: 'session-exclusive', outcome: 'acquired', activeSendCount: this.activeSend.size }));
     try { return await action(); }
-    finally { this.busy = false; }
+    finally {
+      this.busy = false;
+      console.error(JSON.stringify({ marker: 'LOCAL_WA_SAFE_OBSERVABILITY', stage: 'session-exclusive', outcome: 'released', activeSendCount: this.activeSend.size }));
+    }
   }
 
   async restore() {
@@ -189,6 +195,7 @@ export class SessionManager {
       if (existing && existing !== providerMessageId) return;
       this.providerIdsByCustomerMessageId.set(key, providerMessageId);
       this.persist({ providerIdsByCustomerMessageId: Object.fromEntries(this.providerIdsByCustomerMessageId) });
+      console.error(JSON.stringify({ marker: 'LOCAL_WA_SAFE_OBSERVABILITY', stage: 'session-provider-id-mapping', outcome: 'saved', providerIdPresent: true, customerMessageIdPresent: true }));
     }));
     driver.on('ack', safely((providerMessageId, ack) => {
       if (!providerMessageId || !ack) return;
@@ -237,6 +244,7 @@ export class SessionManager {
   }
 
   async send(message, { imageUrl = null, loadMedia } = {}) {
+    console.error(JSON.stringify({ marker: 'LOCAL_WA_SAFE_OBSERVABILITY', stage: 'session-send-entry', outcome: 'received', customerMessageIdPresent: message?.customerMessageId != null, customerMessageIdType: message?.customerMessageId == null ? null : typeof message.customerMessageId, busy: this.busy, activeSendCount: this.activeSend.size }));
     if (loadMedia) message = { ...message, media: await loadMedia() };
 
     const customerMessageId = message?.customerMessageId == null
@@ -299,16 +307,19 @@ export class SessionManager {
     });
 
     this.activeSend.set(customerMessageId, { fingerprint, promise });
+    console.error(JSON.stringify({ marker: 'LOCAL_WA_SAFE_OBSERVABILITY', stage: 'session-active-send', outcome: 'set', activeSendCount: this.activeSend.size }));
     try {
       return await promise;
     } finally {
       if (this.activeSend.get(customerMessageId)?.promise === promise) {
         this.activeSend.delete(customerMessageId);
+        console.error(JSON.stringify({ marker: 'LOCAL_WA_SAFE_OBSERVABILITY', stage: 'session-active-send', outcome: 'released', activeSendCount: this.activeSend.size }));
       }
     }
   }
 
   async sendOnce(message, imageUrl) {
+    console.error(JSON.stringify({ marker: 'LOCAL_WA_SAFE_OBSERVABILITY', stage: 'session-web-driver-entry', outcome: 'calling-send', customerMessageIdPresent: message?.customerMessageId != null }));
     if (this.state !== 'Connected' || !this.driver) throw new GatewayError('NOT_CONNECTED', 503);
     try {
       const providerMessageId = await this.driver.send(message);

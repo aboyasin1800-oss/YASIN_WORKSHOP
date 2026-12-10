@@ -1,6 +1,9 @@
+using System.Buffers.Binary;
 using System.Globalization;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace YasinWorkshop.Api.Security;
@@ -247,7 +250,7 @@ public sealed class LocalWhatsAppGatewayClient
         {
             recipient = request.Destination,
             text = request.RenderedContent,
-            customerMessageId = request.CustomerMessageId,
+            customerMessageId = ResolveGatewayCustomerMessageId(request),
             media
         };
 
@@ -519,6 +522,33 @@ public sealed class LocalWhatsAppGatewayClient
         {
             return (false, null, null, null);
         }
+    }
+
+    private static long ResolveGatewayCustomerMessageId(MessageTransportRequest request)
+    {
+        var explicitValue = request.CustomerMessageId?.Trim();
+        if (!string.IsNullOrWhiteSpace(explicitValue)
+            && long.TryParse(explicitValue, NumberStyles.None, CultureInfo.InvariantCulture, out var numericId)
+            && numericId is >= 100000000000000 and <= 999999999999999)
+        {
+            return numericId;
+        }
+
+        var source = explicitValue;
+        if (string.IsNullOrWhiteSpace(source))
+        {
+            source = request.CorrelationId?.Trim();
+        }
+        if (string.IsNullOrWhiteSpace(source))
+        {
+            source = $"{request.TemplateCode}|{request.RecipientReference}|{request.RenderedContent}";
+        }
+
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(source));
+        var value = BinaryPrimitives.ReadUInt64BigEndian(hash);
+        const ulong minimum = 100000000000000UL;
+        const ulong range = 900000000000000UL;
+        return (long)(minimum + (value % range));
     }
 
     private static string ReadGatewayToken()

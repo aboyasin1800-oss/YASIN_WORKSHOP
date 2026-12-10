@@ -88,7 +88,9 @@ public sealed class LocalWhatsAppTransportTests
 
         Assert.True(result.IsSuccess);
         Assert.Contains("\"customerMessageId\":", fixture.LastSendJson);
-        Assert.Contains("customer-piece-batch-11111111-1111-1111-1111-111111111111-customer_piece_batch_recorded", fixture.LastSendJson);
+        using var body = System.Text.Json.JsonDocument.Parse(fixture.LastSendJson!);
+        Assert.Equal(System.Text.Json.JsonValueKind.Number, body.RootElement.GetProperty("customerMessageId").ValueKind);
+        Assert.DoesNotContain("customer-piece-batch-11111111-1111-1111-1111-111111111111-customer_piece_batch_recorded", fixture.LastSendJson);
     }
 
     [Fact]

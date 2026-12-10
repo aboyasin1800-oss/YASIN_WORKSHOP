@@ -71,6 +71,28 @@ test('HTTP send accepts the customerMessageId payload and preserves replay seman
   assert.equal(accepted.status, 200);
   assert.deepEqual(await accepted.json(), { outcome: 'Sent', providerMessageId: 'wamid.http', retryable: false });
   assert.equal(providerCalls, 2);
+
+  const textIdRejected = await call('/messages/send', { ...message, customerMessageId: 'text-id-is-not-allowed' });
+  assert.equal(textIdRejected.status, 400);
+});
+
+test('Yemen local recipient is normalized before entering WebDriver', async context => {
+  const { call, manager } = await host(context);
+  manager.state = 'Connected';
+  let seenRecipient = null;
+  manager.driver = { send: async ({ recipient }) => {
+    seenRecipient = recipient;
+    return 'wamid.normalized-recipient';
+  } };
+
+  const response = await call('/messages/send', {
+    recipient: '775106545',
+    text: 'normalized recipient fixture',
+    customerMessageId: 501,
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(seenRecipient, '967775106545');
 });
 
 test('URL-backed message media is accepted by the HTTP send contract', async context => {
