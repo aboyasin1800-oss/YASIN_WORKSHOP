@@ -5,6 +5,7 @@ auth/
 web-cache/
 state.json
 gateway-token
+.backup-*/
 *.log
 *.tmp
 artifacts/
