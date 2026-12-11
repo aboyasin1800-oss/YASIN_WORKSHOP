@@ -130,7 +130,8 @@ public enum MessageTransportOutcome
     Sent,
     RetryableFailure,
     PermanentFailure,
-    Unconfirmed
+    Unconfirmed,
+    WaitingForConnectivity
 }
 
 public sealed record MessageTransportResult
@@ -141,10 +142,35 @@ public sealed record MessageTransportResult
     public MessageTransportOutcome Outcome { get; init; } = MessageTransportOutcome.PermanentFailure;
     public bool IsRetryable { get; init; }
     public bool IsUnconfirmed { get; init; }
+    public bool IsWaitingForConnectivity { get; init; }
+}
+
+public enum MessageTransportPreflightOutcome
+{
+    Ready,
+    Waiting,
+    PermanentFailure
+}
+
+public sealed record MessageTransportPreflightResult
+{
+    public MessageTransportPreflightOutcome Outcome { get; init; } = MessageTransportPreflightOutcome.Ready;
+    public string? ErrorMessage { get; init; }
+    public bool IsReady => Outcome == MessageTransportPreflightOutcome.Ready;
+    public bool IsWaiting => Outcome == MessageTransportPreflightOutcome.Waiting;
+    public bool IsPermanentFailure => Outcome == MessageTransportPreflightOutcome.PermanentFailure;
 }
 
 public interface IMessageTransport
 {
+    Task<MessageTransportPreflightResult> PreflightAsync(MessageTransportRequest request, CancellationToken cancellationToken = default)
+    {
+        return Task.FromResult(new MessageTransportPreflightResult
+        {
+            Outcome = MessageTransportPreflightOutcome.Ready
+        });
+    }
+
     Task<MessageTransportResult> SendAsync(MessageTransportRequest request, CancellationToken cancellationToken = default);
 }
 
@@ -750,11 +776,102 @@ public sealed class MessageOperationalService
         foreach (var entry in claimed)
         {
             var now = DateTime.UtcNow;
+            var attachment = ReadAttachmentMetadata(entry.MessagePayload);
+            var destination = await ResolveDestinationAsync(entry, cancellationToken);
+            var transportRequest = new MessageTransportRequest
+            {
+                TemplateCode = entry.TemplateCode,
+                Provider = entry.Provider,
+                Channel = entry.Channel,
+                RecipientType = entry.RecipientType,
+                RecipientReference = entry.RecipientReference,
+                Destination = destination.Destination,
+                MessageType = entry.MessageType,
+                RenderedContent = entry.RenderedContent,
+                CorrelationId = entry.MessageKey,
+                CustomerMessageId = entry.MessageKey,
+                AttachmentReference = attachment.AttachmentReference,
+                AttachmentFileName = attachment.AttachmentFileName,
+                AttachmentMimeType = attachment.AttachmentMimeType
+            };
+
+            MessageTransportPreflightResult preflight;
+            if (!destination.IsSuccess)
+            {
+                preflight = new MessageTransportPreflightResult
+                {
+                    Outcome = MessageTransportPreflightOutcome.PermanentFailure,
+                    ErrorMessage = destination.Message
+                };
+            }
+            else
+            {
+                preflight = await _messageTransport.PreflightAsync(transportRequest, cancellationToken);
+            }
+
+            if (preflight.IsWaiting)
+            {
+                var waitingUntil = now.AddSeconds(_baseRetryDelaySeconds);
+                entry.Status = "Queued";
+                entry.AvailableAt = waitingUntil;
+                entry.NextAttemptAt = null;
+                entry.CompletedAt = null;
+                entry.FailureMessage = null;
+                entry.ClaimToken = null;
+                entry.ClaimedAt = null;
+                entry.UpdatedAt = now;
+                await _dbContext.SaveChangesAsync(cancellationToken);
+                processed.Add(entry);
+                _logger?.LogInformation(
+                    "OUTBOX_MESSAGE_WAITING_FOR_CONNECTIVITY MessageId={MessageId} TemplateCode={TemplateCode} AvailableAt={AvailableAt}",
+                    entry.Id,
+                    entry.TemplateCode,
+                    entry.AvailableAt);
+                continue;
+            }
+
+            var previousAttemptCount = entry.AttemptCount;
+            var previousLastAttemptAt = entry.LastAttemptAt;
             entry.AttemptCount += 1;
             entry.LastAttemptAt = now;
             entry.UpdatedAt = now;
 
             var attemptNumber = entry.AttemptCount;
+            var transportResult = preflight.IsPermanentFailure
+                ? new MessageTransportResult
+                {
+                    IsSuccess = false,
+                    ErrorMessage = preflight.ErrorMessage,
+                    Outcome = MessageTransportOutcome.PermanentFailure,
+                    IsRetryable = false
+                }
+                : destination.IsSuccess
+                    ? await _messageTransport.SendAsync(transportRequest, cancellationToken)
+                    : new MessageTransportResult
+                    {
+                        IsSuccess = false,
+                        ErrorMessage = destination.Message,
+                        Outcome = MessageTransportOutcome.PermanentFailure,
+                        IsRetryable = false
+                    };
+
+            if (transportResult.IsWaitingForConnectivity)
+            {
+                entry.AttemptCount = previousAttemptCount;
+                entry.LastAttemptAt = previousLastAttemptAt;
+                entry.Status = "Queued";
+                entry.AvailableAt = now.AddSeconds(_baseRetryDelaySeconds);
+                entry.NextAttemptAt = null;
+                entry.CompletedAt = null;
+                entry.FailureMessage = null;
+                entry.ClaimToken = null;
+                entry.ClaimedAt = null;
+                entry.UpdatedAt = now;
+                await _dbContext.SaveChangesAsync(cancellationToken);
+                processed.Add(entry);
+                continue;
+            }
+
             var attempt = new MessageAttempt
             {
                 Id = Guid.NewGuid(),
@@ -766,34 +883,6 @@ public sealed class MessageOperationalService
                 CreatedAt = now
             };
 
-            _dbContext.MessageAttempts.Add(attempt);
-            await _dbContext.SaveChangesAsync(cancellationToken);
-
-            var destination = await ResolveDestinationAsync(entry, cancellationToken);
-            var transportResult = destination.IsSuccess
-                ? await _messageTransport.SendAsync(new MessageTransportRequest
-                {
-                    TemplateCode = entry.TemplateCode,
-                    Provider = entry.Provider,
-                    Channel = entry.Channel,
-                    RecipientType = entry.RecipientType,
-                    RecipientReference = entry.RecipientReference,
-                    Destination = destination.Destination,
-                    MessageType = entry.MessageType,
-                    RenderedContent = entry.RenderedContent,
-                    CorrelationId = entry.MessageKey,
-                    CustomerMessageId = entry.MessageKey,
-                    AttachmentReference = ReadAttachmentMetadata(entry.MessagePayload).AttachmentReference,
-                    AttachmentFileName = ReadAttachmentMetadata(entry.MessagePayload).AttachmentFileName,
-                    AttachmentMimeType = ReadAttachmentMetadata(entry.MessagePayload).AttachmentMimeType
-                }, cancellationToken)
-                : new MessageTransportResult
-                {
-                    IsSuccess = false,
-                    ErrorMessage = destination.Message,
-                    Outcome = MessageTransportOutcome.PermanentFailure,
-                    IsRetryable = false
-                };
 
             var completedAt = DateTime.UtcNow;
             attempt.CompletedAt = completedAt;
@@ -856,6 +945,7 @@ public sealed class MessageOperationalService
                 }
             }
 
+            _dbContext.MessageAttempts.Add(attempt);
             await _dbContext.SaveChangesAsync(cancellationToken);
 
             if (entry.Status == "Sent")

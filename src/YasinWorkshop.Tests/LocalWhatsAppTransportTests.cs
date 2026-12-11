@@ -144,11 +144,40 @@ public sealed class LocalWhatsAppTransportTests
         Assert.Equal(0, fixture.SendCallCount);
     }
 
+    [Theory]
+    [InlineData("Disconnected")]
+    [InlineData("Reconnecting")]
+    public async Task DisconnectedOrReconnectingSessionPreflightWaitsBeforePost(string state)
+    {
+        using var fixture = new GatewayFixture(HttpStatusCode.OK, "{\"outcome\":\"Sent\",\"providerMessageId\":\"wamid.test\"}", readyToSend: false);
+        fixture.SetStatusPayload($"{{\"state\":\"{state}\",\"linked\":true,\"readyToSend\":false,\"gatewayAvailable\":true,\"ownerActionRequired\":false}}");
+        var transport = new LocalWhatsAppTransport(fixture.Client);
+
+        var result = await transport.PreflightAsync(new MessageTransportRequest
+        {
+            Destination = "967777123456",
+            RenderedContent = "fixture only",
+            CorrelationId = "session-offline-fixture"
+        });
+
+        Assert.Equal(MessageTransportPreflightOutcome.Waiting, result.Outcome);
+        Assert.False(result.IsReady);
+        Assert.Equal("LOCAL_GATEWAY_NOT_READY", result.ErrorMessage);
+        Assert.Equal(0, fixture.SendCallCount);
+    }
+
     [Fact]
     public async Task NotReadySessionBlocksPostBeforeGatewaySend()
     {
         using var fixture = new GatewayFixture(HttpStatusCode.OK, "{\"outcome\":\"Sent\",\"providerMessageId\":\"wamid.test\"}", readyToSend: false);
         var transport = new LocalWhatsAppTransport(fixture.Client);
+
+        var preflight = await transport.PreflightAsync(new MessageTransportRequest
+        {
+            Destination = "967777123456",
+            RenderedContent = "fixture only",
+            CorrelationId = "not-ready-fixture"
+        });
 
         var result = await transport.SendAsync(new MessageTransportRequest
         {
@@ -157,8 +186,10 @@ public sealed class LocalWhatsAppTransportTests
             CorrelationId = "not-ready-fixture"
         });
 
+        Assert.Equal(MessageTransportPreflightOutcome.Waiting, preflight.Outcome);
+        Assert.True(result.IsWaitingForConnectivity);
         Assert.False(result.IsSuccess);
-        Assert.True(result.IsRetryable);
+        Assert.False(result.IsRetryable);
         Assert.Equal("LOCAL_GATEWAY_NOT_READY", result.ErrorMessage);
         Assert.Equal(0, fixture.SendCallCount);
     }

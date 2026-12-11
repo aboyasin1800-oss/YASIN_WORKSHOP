@@ -134,6 +134,21 @@ public sealed class LocalWhatsAppGatewayClient
         }
     }
 
+    public async Task<LocalWhatsAppGatewayStatus> RefreshStatusAsync(CancellationToken cancellationToken = default)
+    {
+        await _statusSnapshotLock.WaitAsync(cancellationToken);
+        try
+        {
+            _statusSnapshot = await ReadStatusAsync("session/status", cancellationToken);
+            _statusSnapshotExpiresAt = DateTimeOffset.UtcNow.Add(SnapshotLifetime);
+            return _statusSnapshot;
+        }
+        finally
+        {
+            _statusSnapshotLock.Release();
+        }
+    }
+
     public async Task<LocalWhatsAppLinkMaterial> LinkMaterialAsync(CancellationToken cancellationToken = default)
     {
         using var response = await SendAsync(HttpMethod.Get, "session/link-material", null, cancellationToken);
@@ -186,6 +201,59 @@ public sealed class LocalWhatsAppGatewayClient
         return ParseStatus(payload);
     }
 
+    public async Task<MessageTransportPreflightResult> PreflightAsync(MessageTransportRequest request, CancellationToken cancellationToken = default)
+    {
+        if (!_enabled)
+        {
+            return new MessageTransportPreflightResult
+            {
+                Outcome = MessageTransportPreflightOutcome.PermanentFailure,
+                ErrorMessage = "LOCAL_WHATSAPP_DISABLED"
+            };
+        }
+
+        if (!string.Equals(_activeProvider, "Local", StringComparison.OrdinalIgnoreCase))
+        {
+            return new MessageTransportPreflightResult
+            {
+                Outcome = MessageTransportPreflightOutcome.PermanentFailure,
+                ErrorMessage = "LOCAL_WHATSAPP_NOT_ACTIVE"
+            };
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.AttachmentReference)
+            || !string.IsNullOrWhiteSpace(request.AttachmentFileName)
+            || !string.IsNullOrWhiteSpace(request.AttachmentMimeType))
+        {
+            if (!ValidatePdfAttachment(request.AttachmentReference, request.AttachmentFileName, request.AttachmentMimeType))
+            {
+                return new MessageTransportPreflightResult
+                {
+                    Outcome = MessageTransportPreflightOutcome.PermanentFailure,
+                    ErrorMessage = "Local Gateway PDF attachment is invalid."
+                };
+            }
+        }
+
+        var session = await RefreshStatusAsync(cancellationToken);
+        if (!session.ReadyToSend
+            || session.State != "Connected"
+            || !session.Linked
+            || !session.GatewayAvailable)
+        {
+            return new MessageTransportPreflightResult
+            {
+                Outcome = MessageTransportPreflightOutcome.Waiting,
+                ErrorMessage = "LOCAL_GATEWAY_NOT_READY"
+            };
+        }
+
+        return new MessageTransportPreflightResult
+        {
+            Outcome = MessageTransportPreflightOutcome.Ready
+        };
+    }
+
     public async Task<MessageTransportResult> SendAsync(MessageTransportRequest request, CancellationToken cancellationToken = default)
     {
         if (!_enabled)
@@ -216,8 +284,9 @@ public sealed class LocalWhatsAppGatewayClient
         {
             return new MessageTransportResult
             {
-                Outcome = MessageTransportOutcome.RetryableFailure,
-                IsRetryable = true,
+                Outcome = MessageTransportOutcome.WaitingForConnectivity,
+                IsWaitingForConnectivity = true,
+                IsRetryable = false,
                 ErrorMessage = "LOCAL_GATEWAY_NOT_READY"
             };
         }
@@ -476,6 +545,11 @@ public sealed class LocalWhatsAppGatewayClient
         return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
     }
 
+    private static bool ValidatePdfAttachment(string? attachmentReference, string? attachmentFileName, string? attachmentMimeType)
+    {
+        return ReadPdfAttachment(attachmentReference, attachmentFileName, attachmentMimeType).IsValid;
+    }
+
     private static (bool IsValid, string? MimeType, string? Base64, string? FileName) ReadPdfAttachment(
         string? attachmentReference,
         string? attachmentFileName,
@@ -594,6 +668,11 @@ public sealed class LocalWhatsAppTransport : IMessageTransport
     public LocalWhatsAppTransport(LocalWhatsAppGatewayClient gatewayClient)
     {
         _gatewayClient = gatewayClient;
+    }
+
+    public Task<MessageTransportPreflightResult> PreflightAsync(MessageTransportRequest request, CancellationToken cancellationToken = default)
+    {
+        return _gatewayClient.PreflightAsync(request, cancellationToken);
     }
 
     public Task<MessageTransportResult> SendAsync(MessageTransportRequest request, CancellationToken cancellationToken = default)

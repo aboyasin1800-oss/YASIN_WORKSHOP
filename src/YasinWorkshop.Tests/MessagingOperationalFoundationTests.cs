@@ -176,6 +176,89 @@ public sealed class MessagingOperationalFoundationTests
     }
 
     [Fact]
+    public async Task OfflineGatewayWaitsWithoutAttemptAndSendsOnceWhenReady()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        var customerId = Guid.NewGuid();
+        dbContext.Customers.Add(new Customer
+        {
+            Id = customerId,
+            Name = "Offline Customer",
+            WhatsApp = "0501111111",
+            Status = "Active",
+            IsArchived = false,
+            CreatedAt = DateTime.UtcNow
+        });
+        dbContext.MessageTemplates.Add(new MessageTemplate
+        {
+            Id = Guid.NewGuid(),
+            TemplateCode = "offline_wait_test",
+            TemplateName = "Offline Wait Test",
+            Channel = "WhatsApp",
+            BodyTemplate = "Offline wait {{customerName}}",
+            IsActive = true,
+            CreatedAt = DateTime.UtcNow
+        });
+        await dbContext.SaveChangesAsync();
+
+        var transport = new FakeMessageTransport { ShouldWait = true };
+        var service = new MessageOperationalService(dbContext, transport);
+        var queued = await service.QueueMessageAsync(new EnqueueMessageRequest
+        {
+            IdempotencyKey = "offline-wait-1",
+            TemplateCode = "offline_wait_test",
+            RecipientType = "Customer",
+            RecipientReference = customerId.ToString("D"),
+            Payload = "{\"customerName\":\"Offline Customer\"}"
+        });
+
+        Assert.True(queued.IsSuccess);
+        var entry = await dbContext.MessageOutbox.FirstAsync(x => x.Id == queued.OutboxEntry!.Id);
+        var waitingBefore = DateTime.UtcNow;
+
+        var waiting = await service.ProcessPendingMessagesAsync();
+
+        Assert.Single(waiting);
+        Assert.Equal("Queued", entry.Status);
+        Assert.True(entry.AvailableAt > waitingBefore);
+        Assert.Equal(0, entry.AttemptCount);
+        Assert.Null(entry.ClaimToken);
+        Assert.Null(entry.ClaimedAt);
+        Assert.Null(entry.LastAttemptAt);
+        Assert.Equal(0, await dbContext.MessageAttempts.CountAsync(x => x.MessageOutboxId == entry.Id));
+        Assert.Equal(0, transport.SendCallCount);
+
+        transport.ShouldWait = false;
+        entry.AvailableAt = DateTime.UtcNow.AddSeconds(-1);
+        await dbContext.SaveChangesAsync();
+
+        var sentBatch = await service.ProcessPendingMessagesAsync();
+
+        Assert.Single(sentBatch);
+        Assert.Equal("Sent", entry.Status);
+        Assert.Equal(1, entry.AttemptCount);
+        Assert.NotNull(entry.SentAt);
+        Assert.Null(entry.ClaimToken);
+        Assert.Null(entry.ClaimedAt);
+        Assert.Equal(1, transport.SendCallCount);
+        var attempt = await dbContext.MessageAttempts.SingleAsync(x => x.MessageOutboxId == entry.Id);
+        Assert.Equal("Succeeded", attempt.Status);
+        Assert.Equal("wamid.official.serialized", attempt.ProviderReference);
+
+        var replayed = await service.ProcessPendingMessagesAsync();
+
+        Assert.Empty(replayed);
+        Assert.Equal("Sent", entry.Status);
+        Assert.Equal(1, entry.AttemptCount);
+        Assert.Equal(1, transport.SendCallCount);
+        Assert.Equal(1, await dbContext.MessageAttempts.CountAsync(x => x.MessageOutboxId == entry.Id));
+    }
+
+    [Fact]
     public async Task UnconfirmedDeliveryCannotBeRequeued()
     {
         var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
@@ -695,9 +778,23 @@ public sealed class MessagingOperationalFoundationTests
         public bool ShouldFail { get; set; }
         public string? Destination { get; set; }
         public bool ShouldUnconfirmed { get; set; }
+        public bool ShouldWait { get; set; }
+        public int SendCallCount { get; private set; }
+
+        public Task<MessageTransportPreflightResult> PreflightAsync(MessageTransportRequest request, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult(new MessageTransportPreflightResult
+            {
+                Outcome = ShouldWait
+                    ? MessageTransportPreflightOutcome.Waiting
+                    : MessageTransportPreflightOutcome.Ready,
+                ErrorMessage = ShouldWait ? "LOCAL_GATEWAY_NOT_READY" : null
+            });
+        }
 
         public Task<MessageTransportResult> SendAsync(MessageTransportRequest request, CancellationToken cancellationToken = default)
         {
+            SendCallCount += 1;
             Destination = request.Destination;
             if (ShouldUnconfirmed)
             {
