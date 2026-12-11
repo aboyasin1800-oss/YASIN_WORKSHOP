@@ -157,6 +157,11 @@ class _RevenueSummaryScreenState extends State<RevenueSummaryScreen> {
                         ],
                       ),
                       const SizedBox(height: 16),
+                      RevenuePieceCountSummary(
+                        narrow: narrow,
+                        summary: _summary!,
+                      ),
+                      const SizedBox(height: 16),
                       Expanded(
                         child: Builder(
                           builder: (context) {
@@ -217,6 +222,42 @@ class _RevenueSummaryScreenState extends State<RevenueSummaryScreen> {
                     ],
                   ),
                 ),
+    );
+  }
+}
+
+int revenuePieceCount(Map<String, dynamic> map, List<String> names) {
+  for (final name in names) {
+    final value = map[name];
+    if (value is num) return value.toInt();
+  }
+  return 0;
+}
+
+class RevenuePieceCountSummary extends StatelessWidget {
+  const RevenuePieceCountSummary({
+    super.key,
+    required this.narrow,
+    required this.summary,
+  });
+
+  final bool narrow;
+  final Map<String, dynamic> summary;
+
+  @override
+  Widget build(BuildContext context) {
+    final deliveredPieces = revenuePieceCount(summary, const ['deliveredPieces', 'DeliveredPieces']);
+    final remainingPieces = revenuePieceCount(summary, const ['remainingUndeliveredPieces', 'RemainingUndeliveredPieces']);
+    final totalPieces = deliveredPieces + remainingPieces;
+
+    return Wrap(
+      spacing: 12,
+      runSpacing: 12,
+      children: [
+        _SummaryCard(narrow: narrow, title: 'إجمالي القطع', value: totalPieces.toString()),
+        _SummaryCard(narrow: narrow, title: 'إجمالي القطع المسلّمة', value: deliveredPieces.toString()),
+        _SummaryCard(narrow: narrow, title: 'القطع المتبقية غير المسلّمة', value: remainingPieces.toString()),
+      ],
     );
   }
 }

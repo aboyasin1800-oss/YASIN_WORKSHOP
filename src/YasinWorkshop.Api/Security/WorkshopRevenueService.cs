@@ -18,6 +18,8 @@ public sealed record WorkshopRevenueMonthSummary
 public sealed record WorkshopRevenueSummary
 {
     public int TotalPieces { get; init; }
+    public int DeliveredPieces { get; init; }
+    public int RemainingUndeliveredPieces { get; init; }
     public decimal TotalPieceValue { get; init; }
     public decimal TotalPaid { get; init; }
     public decimal TotalRemaining { get; init; }
@@ -46,6 +48,8 @@ public sealed class WorkshopRevenueService
             .ToListAsync(cancellationToken);
 
         var totalPieces = pieces.Count;
+        var deliveredPieces = pieces.Count(x => x.IsDelivered);
+        var remainingUndeliveredPieces = pieces.Count(x => !x.IsDelivered);
         var totalPieceValue = Round(pieces.Sum(x => x.AppliedUnitPrice));
         var totalPaid = Round(payments.Sum(x => x.Amount));
 
@@ -101,6 +105,8 @@ public sealed class WorkshopRevenueService
         return new WorkshopRevenueSummary
         {
             TotalPieces = totalPieces,
+            DeliveredPieces = deliveredPieces,
+            RemainingUndeliveredPieces = remainingUndeliveredPieces,
             TotalPieceValue = totalPieceValue,
             TotalPaid = totalPaid,
             TotalRemaining = Round(totalPieceValue - totalPaid),

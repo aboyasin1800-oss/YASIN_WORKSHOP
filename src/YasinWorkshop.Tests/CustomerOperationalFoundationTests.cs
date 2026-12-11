@@ -688,6 +688,18 @@ public sealed class CustomerOperationalFoundationTests
         Assert.True(firstBatch.IsSuccess);
         Assert.True(secondBatch.IsSuccess);
 
+        var deliveredPieces = await dbContext.CustomerPieces
+            .Where(x => x.Status == "Posted")
+            .OrderBy(x => x.PageNumber)
+            .Take(4)
+            .ToListAsync();
+        foreach (var piece in deliveredPieces)
+        {
+            piece.IsDelivered = true;
+            piece.DeliveredAt = DateTime.UtcNow;
+        }
+        await dbContext.SaveChangesAsync();
+
         dbContext.FinancialPostings.AddRange(
             new FinancialPosting
             {
@@ -722,6 +734,9 @@ public sealed class CustomerOperationalFoundationTests
         var revenue = await new WorkshopRevenueService(dbContext).GetSummaryAsync();
 
         Assert.Equal(15, revenue.TotalPieces);
+        Assert.Equal(4, revenue.DeliveredPieces);
+        Assert.Equal(11, revenue.RemainingUndeliveredPieces);
+        Assert.Equal(revenue.DeliveredPieces + revenue.RemainingUndeliveredPieces, revenue.TotalPieces);
         Assert.Equal(70000m, revenue.TotalPieceValue);
         Assert.Equal(25000m, revenue.TotalPaid);
         Assert.Equal(45000m, revenue.TotalRemaining);

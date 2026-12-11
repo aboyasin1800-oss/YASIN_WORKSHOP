@@ -520,6 +520,8 @@ public static class CustomerOperationalEndpoints
             return Results.Ok(new
             {
                 totalPieces = summary.TotalPieces,
+                deliveredPieces = summary.DeliveredPieces,
+                remainingUndeliveredPieces = summary.RemainingUndeliveredPieces,
                 totalPieceValue = summary.TotalPieceValue,
                 totalPaid = summary.TotalPaid,
                 totalRemaining = summary.TotalRemaining,

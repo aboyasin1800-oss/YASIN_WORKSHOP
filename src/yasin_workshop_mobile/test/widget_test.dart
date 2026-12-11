@@ -26,6 +26,7 @@ import 'package:yasin_workshop_mobile/features/employees/services/employee_finan
 import 'package:yasin_workshop_mobile/features/employees/employee_financial_dialogs.dart';
 import 'package:yasin_workshop_mobile/features/messaging/messaging_api_service.dart';
 import 'package:yasin_workshop_mobile/features/messaging/messaging_module.dart';
+import 'package:yasin_workshop_mobile/features/revenue/revenue_summary_screen.dart';
 import 'package:yasin_workshop_mobile/features/settings/settings_api_service.dart';
 import 'package:yasin_workshop_mobile/features/settings/settings_module.dart';
 import 'package:yasin_workshop_mobile/features/statements/statements_api_service.dart';
@@ -798,6 +799,73 @@ void main() {
     expect(payments, hasLength(1));
     expect(payments.first.syncState, SyncState.synced);
     await service.close();
+  });
+
+  test('Revenue piece counts keep delivered and remaining independent', () {
+    const summary = <String, dynamic>{
+      'totalPieces': 15,
+      'deliveredPieces': 4,
+      'remainingUndeliveredPieces': 11,
+    };
+
+    final delivered = summary['deliveredPieces'] as int;
+    final remaining = summary['remainingUndeliveredPieces'] as int;
+
+    expect(delivered, 4);
+    expect(remaining, 11);
+    expect(delivered + remaining, summary['totalPieces']);
+  });
+
+  test('Revenue cached summary preserves piece counts', () async {
+    final path = await LocalSqliteStore.createTestDatabasePath();
+    final firstStore = LocalSqliteStore(databasePath: path);
+    await firstStore.saveAppSetting(
+      'workshop_piece_revenue_summary',
+      jsonEncode(const <String, dynamic>{
+        'totalPieces': 15,
+        'deliveredPieces': 4,
+        'remainingUndeliveredPieces': 11,
+      }),
+    );
+    await firstStore.close();
+
+    final reopenedStore = LocalSqliteStore(databasePath: path);
+    final cached = await reopenedStore.readAppSetting('workshop_piece_revenue_summary');
+    await reopenedStore.close();
+
+    final cachedSummary = jsonDecode(cached!) as Map<String, dynamic>;
+    final delivered = cachedSummary['deliveredPieces'] as int;
+    final remaining = cachedSummary['remainingUndeliveredPieces'] as int;
+
+    expect(delivered, 4);
+    expect(remaining, 11);
+    expect(delivered + remaining, cachedSummary['totalPieces']);
+  });
+
+  testWidgets('Revenue summary shows piece counts', (
+    tester,
+  ) async {
+    const onlineSummary = <String, dynamic>{
+      'totalPieces': 15,
+      'deliveredPieces': 4,
+      'remainingUndeliveredPieces': 11,
+    };
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: RevenuePieceCountSummary(narrow: false, summary: onlineSummary),
+        ),
+      ),
+    );
+
+    expect(find.text('إجمالي القطع'), findsOneWidget);
+    expect(find.text('إجمالي القطع المسلّمة'), findsOneWidget);
+    expect(find.text('القطع المتبقية غير المسلّمة'), findsOneWidget);
+    expect(find.text('15'), findsOneWidget);
+    expect(find.text('4'), findsOneWidget);
+    expect(find.text('11'), findsOneWidget);
+
   });
 
   test('Customer pieces search and counters match 5 pieces example', () {
