@@ -31,6 +31,10 @@ function sentResult(providerMessageId) {
   return { outcome: 'Sent', providerMessageId, retryable: false };
 }
 
+function utcNow() {
+  return new Date().toISOString();
+}
+
 function logSendReplay() {
   console.error(JSON.stringify({
     marker: 'LOCAL_WA_SAFE_OBSERVABILITY', stage: 'session-send-replay', outcome: 'no-provider-call',
@@ -194,7 +198,12 @@ export class SessionManager {
       const existing = this.providerIdsByCustomerMessageId.get(key);
       if (existing && existing !== providerMessageId) return;
       this.providerIdsByCustomerMessageId.set(key, providerMessageId);
-      this.persist({ providerIdsByCustomerMessageId: Object.fromEntries(this.providerIdsByCustomerMessageId) });
+      const confirmations = { ...(this.saved.providerIdConfirmedAtUtcByCustomerMessageId ?? {}) };
+      confirmations[key] = utcNow();
+      this.persist({
+        providerIdsByCustomerMessageId: Object.fromEntries(this.providerIdsByCustomerMessageId),
+        providerIdConfirmedAtUtcByCustomerMessageId: confirmations,
+      });
       console.error(JSON.stringify({ marker: 'LOCAL_WA_SAFE_OBSERVABILITY', stage: 'session-provider-id-mapping', outcome: 'saved', providerIdPresent: true, customerMessageIdPresent: true }));
     }));
     driver.on('ack', safely((providerMessageId, ack) => {
@@ -290,7 +299,12 @@ export class SessionManager {
     }
 
     fingerprints[customerMessageId] = fingerprint;
-    this.persist({ sendFingerprintsByCustomerMessageId: fingerprints });
+    const fingerprintCreatedAt = { ...(this.saved.sendFingerprintCreatedAtUtcByCustomerMessageId ?? {}) };
+    fingerprintCreatedAt[customerMessageId] = utcNow();
+    this.persist({
+      sendFingerprintsByCustomerMessageId: fingerprints,
+      sendFingerprintCreatedAtUtcByCustomerMessageId: fingerprintCreatedAt,
+    });
 
     const promise = this.exclusive(async () => {
       const result = await this.sendOnce(message, imageUrl);
@@ -302,7 +316,12 @@ export class SessionManager {
       const updatedProviderIds = { ...(this.saved.providerIdsByCustomerMessageId ?? {}) };
       updatedProviderIds[customerMessageId] = providerMessageId;
       this.providerIdsByCustomerMessageId.set(customerMessageId, providerMessageId);
-      this.persist({ providerIdsByCustomerMessageId: updatedProviderIds });
+      const confirmations = { ...(this.saved.providerIdConfirmedAtUtcByCustomerMessageId ?? {}) };
+      confirmations[customerMessageId] = utcNow();
+      this.persist({
+        providerIdsByCustomerMessageId: updatedProviderIds,
+        providerIdConfirmedAtUtcByCustomerMessageId: confirmations,
+      });
       return result;
     });
 

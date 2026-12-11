@@ -169,3 +169,134 @@ test('Linux storage rejects unsafe permissions, ownership, and symbolic links', 
   symlinkSync(join(directory, 'missing-state-target'), state);
   assert.throws(() => new SessionStore(directory).write({ linked: true, connect: true, loggedOut: false }), /UNSAFE_SESSION_STORAGE_PATH/);
 });
+
+function confirmedState(overrides = {}) {
+  return {
+    linked: true,
+    connect: true,
+    loggedOut: false,
+    sendFingerprintsByCustomerMessageId: { '501': 'a'.repeat(64) },
+    sendFingerprintCreatedAtUtcByCustomerMessageId: { '501': '2026-12-01T11:59:00.000Z' },
+    providerIdsByCustomerMessageId: { '501': 'wamid.retention.501' },
+    providerIdConfirmedAtUtcByCustomerMessageId: { '501': '2026-12-01T11:59:59.999Z' },
+    ackByProviderId: {
+      'wamid.retention.501': { providerMessageId: 'wamid.retention.501', ackLevel: 3, status: 'Delivered', occurredAtUtc: '2026-12-01T11:59:59.999Z' },
+    },
+    ...overrides,
+  };
+}
+
+function retentionFixture(context) {
+  const directory = mkdtempSync(join(tmpdir(), 'yasin-workshop-wa-retention-test-'));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  return { directory, store: new SessionStore(directory), now: Date.parse('2026-12-11T12:00:00.000Z') };
+}
+
+test('startup cleanup removes confirmed messages older than 10 complete days', context => {
+  const { directory, store, now } = retentionFixture(context);
+  store.write(confirmedState());
+
+  assert.deepEqual(store.read(now), { linked: true, connect: true, loggedOut: false });
+  assert.deepEqual(JSON.parse(readFileSync(join(directory, 'state.json'), 'utf8')), {
+    linked: true,
+    connect: true,
+    loggedOut: false,
+  });
+});
+
+test('startup cleanup preserves confirmed messages at or below 10 days', context => {
+  const { store, now } = retentionFixture(context);
+  store.write(confirmedState({
+    providerIdConfirmedAtUtcByCustomerMessageId: { '501': '2026-12-01T12:00:00.000Z' },
+  }));
+
+  const read = store.read(now);
+  assert.equal(read.providerIdsByCustomerMessageId['501'], 'wamid.retention.501');
+  assert.equal(read.ackByProviderId['wamid.retention.501'].status, 'Delivered');
+  assert.equal(read.providerIdConfirmedAtUtcByCustomerMessageId['501'], '2026-12-01T12:00:00.000Z');
+});
+
+test('startup cleanup preserves unconfirmed messages regardless of timestamp', context => {
+  const { store, now } = retentionFixture(context);
+  store.write(confirmedState({
+    ackByProviderId: {
+      'wamid.retention.501': { providerMessageId: 'wamid.retention.501', ackLevel: 0, status: 'Sent', occurredAtUtc: '2026-01-01T00:00:00.000Z' },
+    },
+  }));
+
+  const read = store.read(now);
+  assert.equal(read.providerIdsByCustomerMessageId['501'], 'wamid.retention.501');
+  assert.equal(read.sendFingerprintsByCustomerMessageId['501'], 'a'.repeat(64));
+});
+
+test('startup cleanup preserves legacy records without provider confirmation time', context => {
+  const { store, now } = retentionFixture(context);
+  store.write(confirmedState({ providerIdConfirmedAtUtcByCustomerMessageId: undefined }));
+
+  const read = store.read(now);
+  assert.equal(read.providerIdsByCustomerMessageId['501'], 'wamid.retention.501');
+  assert.equal(read.ackByProviderId['wamid.retention.501'].status, 'Delivered');
+});
+
+test('cleanup deletes fingerprint, provider link, ACK, and technical timestamps together', context => {
+  const { store, now } = retentionFixture(context);
+  store.write(confirmedState());
+
+  store.read(now);
+  const persisted = JSON.parse(readFileSync(store.path, 'utf8'));
+  assert.equal(Object.hasOwn(persisted, 'sendFingerprintsByCustomerMessageId'), false);
+  assert.equal(Object.hasOwn(persisted, 'sendFingerprintCreatedAtUtcByCustomerMessageId'), false);
+  assert.equal(Object.hasOwn(persisted, 'providerIdsByCustomerMessageId'), false);
+  assert.equal(Object.hasOwn(persisted, 'providerIdConfirmedAtUtcByCustomerMessageId'), false);
+  assert.equal(Object.hasOwn(persisted, 'ackByProviderId'), false);
+});
+
+test('startup cleanup does not rewrite state when no record is eligible', context => {
+  const { store, now } = retentionFixture(context);
+  store.write(confirmedState({
+    providerIdConfirmedAtUtcByCustomerMessageId: { '501': '2026-12-01T12:00:00.000Z' },
+  }));
+  let writeCount = 0;
+  const originalWrite = store.write.bind(store);
+  store.write = value => {
+    writeCount += 1;
+    originalWrite(value);
+  };
+
+  store.read(now);
+  assert.equal(writeCount, 0);
+});
+
+test('startup cleanup preserves WhatsApp session and provider link state after re-read', context => {
+  const { store, now } = retentionFixture(context);
+  store.write(confirmedState({
+    sendFingerprintsByCustomerMessageId: {
+      '501': 'a'.repeat(64),
+      '502': 'b'.repeat(64),
+    },
+    sendFingerprintCreatedAtUtcByCustomerMessageId: {
+      '501': '2026-12-01T11:59:00.000Z',
+      '502': '2026-12-10T12:00:00.000Z',
+    },
+    providerIdsByCustomerMessageId: {
+      '501': 'wamid.retention.501',
+      '502': 'wamid.recent.502',
+    },
+    providerIdConfirmedAtUtcByCustomerMessageId: {
+      '501': '2026-12-01T11:59:59.999Z',
+      '502': '2026-12-10T12:00:00.000Z',
+    },
+    ackByProviderId: {
+      'wamid.retention.501': { providerMessageId: 'wamid.retention.501', ackLevel: 3, status: 'Delivered', occurredAtUtc: '2026-12-01T11:59:59.999Z' },
+      'wamid.recent.502': { providerMessageId: 'wamid.recent.502', ackLevel: 2, status: 'Delivered', occurredAtUtc: '2026-12-10T12:00:00.000Z' },
+    },
+  }));
+
+  const read = store.read(now);
+  assert.equal(read.linked, true);
+  assert.equal(read.connect, true);
+  assert.equal(read.loggedOut, false);
+  assert.equal(read.providerIdsByCustomerMessageId['502'], 'wamid.recent.502');
+  assert.equal(read.ackByProviderId['wamid.recent.502'].status, 'Delivered');
+  assert.equal(Object.hasOwn(read.providerIdsByCustomerMessageId, '501'), false);
+});

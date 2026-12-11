@@ -112,13 +112,99 @@ export function protectDirectory(directory) {
   if (!result.includes('ACL_VERIFIED')) throw new Error('ACL_NOT_VERIFIED');
 }
 
+const confirmedRetentionMs = 10 * 24 * 60 * 60 * 1000;
+
+function utcTimestampMs(value) {
+  if (typeof value !== 'string') return null;
+  const parsed = Date.parse(value);
+  if (!Number.isFinite(parsed)) return null;
+  return parsed;
+}
+
+function isConfirmedAck(ack) {
+  if (!ack || typeof ack !== 'object' || Array.isArray(ack)) return false;
+  if (typeof ack.status === 'string' && ['Delivered', 'Read'].includes(ack.status)) return true;
+  if (typeof ack.status === 'string' && ack.status === 'Sent') {
+    return ack.ackLevel == null || (Number.isFinite(ack.ackLevel) && ack.ackLevel >= 1);
+  }
+  return Number.isFinite(ack.ackLevel) && ack.ackLevel >= 1;
+}
+
+export function cleanupConfirmedMessages(state, now = Date.now()) {
+  const fingerprints = state.sendFingerprintsByCustomerMessageId;
+  const providerIds = state.providerIdsByCustomerMessageId;
+  const confirmations = state.providerIdConfirmedAtUtcByCustomerMessageId;
+  const ackByProviderId = state.ackByProviderId;
+  if (!fingerprints || typeof fingerprints !== 'object' || Array.isArray(fingerprints)
+    || !providerIds || typeof providerIds !== 'object' || Array.isArray(providerIds)
+    || !confirmations || typeof confirmations !== 'object' || Array.isArray(confirmations)
+    || !ackByProviderId || typeof ackByProviderId !== 'object' || Array.isArray(ackByProviderId)) {
+    return { state, deleted: false };
+  }
+
+  const nowMs = typeof now === 'number' ? now : Date.parse(now);
+  if (!Number.isFinite(nowMs)) return { state, deleted: false };
+
+  const cleaned = { ...state };
+  cleaned.sendFingerprintsByCustomerMessageId = { ...fingerprints };
+  cleaned.providerIdsByCustomerMessageId = { ...providerIds };
+  cleaned.providerIdConfirmedAtUtcByCustomerMessageId = { ...confirmations };
+  cleaned.ackByProviderId = { ...ackByProviderId };
+
+  const fingerprintCreatedAt = state.sendFingerprintCreatedAtUtcByCustomerMessageId;
+  if (fingerprintCreatedAt && typeof fingerprintCreatedAt === 'object' && !Array.isArray(fingerprintCreatedAt)) {
+    cleaned.sendFingerprintCreatedAtUtcByCustomerMessageId = { ...fingerprintCreatedAt };
+  }
+
+  let deleted = false;
+  const deletedProviderIds = new Set();
+  for (const customerMessageId of Object.keys(cleaned.sendFingerprintsByCustomerMessageId)) {
+    const providerMessageId = cleaned.providerIdsByCustomerMessageId[customerMessageId];
+    if (typeof providerMessageId !== 'string' || !providerMessageId) continue;
+
+    const confirmedAtMs = utcTimestampMs(cleaned.providerIdConfirmedAtUtcByCustomerMessageId[customerMessageId]);
+    if (confirmedAtMs === null) continue;
+    if (nowMs - confirmedAtMs <= confirmedRetentionMs) continue;
+    if (!isConfirmedAck(cleaned.ackByProviderId[providerMessageId])) continue;
+
+    delete cleaned.sendFingerprintsByCustomerMessageId[customerMessageId];
+    delete cleaned.providerIdsByCustomerMessageId[customerMessageId];
+    delete cleaned.providerIdConfirmedAtUtcByCustomerMessageId[customerMessageId];
+    deletedProviderIds.add(providerMessageId);
+    if (cleaned.sendFingerprintCreatedAtUtcByCustomerMessageId
+      && typeof cleaned.sendFingerprintCreatedAtUtcByCustomerMessageId === 'object') {
+      delete cleaned.sendFingerprintCreatedAtUtcByCustomerMessageId[customerMessageId];
+    }
+    deleted = true;
+  }
+
+  for (const providerMessageId of deletedProviderIds) {
+    if (!Object.values(cleaned.providerIdsByCustomerMessageId).includes(providerMessageId)) {
+      delete cleaned.ackByProviderId[providerMessageId];
+    }
+  }
+
+  if (!deleted) return { state, deleted: false };
+
+  for (const [key, value] of Object.entries(cleaned)) {
+    if (['sendFingerprintsByCustomerMessageId', 'providerIdsByCustomerMessageId',
+      'providerIdConfirmedAtUtcByCustomerMessageId', 'sendFingerprintCreatedAtUtcByCustomerMessageId',
+      'ackByProviderId'].includes(key)
+      && value && typeof value === 'object' && !Array.isArray(value)
+      && Object.keys(value).length === 0) {
+      delete cleaned[key];
+    }
+  }
+  return { state: cleaned, deleted: true };
+}
+
 export class SessionStore {
   constructor(directory) {
     this.directory = directory;
     this.path = join(directory, 'state.json');
   }
 
-  read() {
+  read(now = Date.now()) {
     let stateExists = existsSync(this.path);
     if (process.platform === 'linux') {
       validateLinuxSensitiveFile(this.path);
@@ -127,24 +213,38 @@ export class SessionStore {
     if (!stateExists) return { linked: false, connect: false, loggedOut: false };
     const state = JSON.parse(readFileSync(this.path, 'utf8'));
     if (['linked', 'connect', 'loggedOut'].some(key => typeof state[key] !== 'boolean')) throw new Error('INVALID_SESSION_STATE');
-    const providerIdsByCustomerMessageId = state.providerIdsByCustomerMessageId && typeof state.providerIdsByCustomerMessageId === 'object'
-      ? state.providerIdsByCustomerMessageId
+    const cleanup = cleanupConfirmedMessages(state, now);
+    const cleaned = cleanup.state;
+    if (cleanup.deleted) this.write(cleaned);
+
+    const providerIdsByCustomerMessageId = cleaned.providerIdsByCustomerMessageId && typeof cleaned.providerIdsByCustomerMessageId === 'object'
+      ? cleaned.providerIdsByCustomerMessageId
       : {};
-    const ackByProviderId = state.ackByProviderId && typeof state.ackByProviderId === 'object'
-      ? state.ackByProviderId
+    const ackByProviderId = cleaned.ackByProviderId && typeof cleaned.ackByProviderId === 'object'
+      ? cleaned.ackByProviderId
       : {};
-    const result = { linked: state.linked, connect: state.connect, loggedOut: state.loggedOut };
+    const result = { linked: cleaned.linked, connect: cleaned.connect, loggedOut: cleaned.loggedOut };
     if (Object.keys(providerIdsByCustomerMessageId).length > 0)
       result.providerIdsByCustomerMessageId = providerIdsByCustomerMessageId;
     if (Object.keys(ackByProviderId).length > 0)
       result.ackByProviderId = ackByProviderId;
-    const fingerprints = state.sendFingerprintsByCustomerMessageId;
+    const fingerprints = cleaned.sendFingerprintsByCustomerMessageId;
     if (fingerprints !== undefined) {
       if (!fingerprints || typeof fingerprints !== 'object' || Array.isArray(fingerprints)
         || Object.values(fingerprints).some(value => typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value))) {
         throw new Error('INVALID_SESSION_STATE');
       }
       result.sendFingerprintsByCustomerMessageId = fingerprints;
+    }
+    for (const key of [
+      'sendFingerprintCreatedAtUtcByCustomerMessageId',
+      'providerIdConfirmedAtUtcByCustomerMessageId',
+    ]) {
+      const values = cleaned[key];
+      if (values !== undefined) {
+        if (!values || typeof values !== 'object' || Array.isArray(values)) throw new Error('INVALID_SESSION_STATE');
+        result[key] = values;
+      }
     }
     return result;
   }

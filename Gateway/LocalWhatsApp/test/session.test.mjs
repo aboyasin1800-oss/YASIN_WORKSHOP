@@ -205,6 +205,26 @@ test('idempotency survives reconstruction and preserves the confirmed id and its
   assert.equal(providerCalls, 1);
 });
 
+test('new send fingerprints and trusted provider ids persist UTC timestamps', async context => {
+  const directory = mkdtempSync(join(tmpdir(), 'yasin-workshop-wa-timestamp-test-'));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const store = new SessionStore(directory);
+  const { manager, drivers } = fixture(undefined, store);
+  await manager.command('link');
+  const [driver] = drivers;
+  driver.emit('ready', '967777123456');
+  driver.send = async () => {
+    driver.emit('provider-id', 'wamid.timestamp.407', 407);
+    return 'wamid.timestamp.407';
+  };
+
+  await manager.send({ customerMessageId: 407, recipient: '967777123456', text: 'timestamp fixture' });
+  const persisted = store.read();
+  assert.match(persisted.sendFingerprintCreatedAtUtcByCustomerMessageId['407'], /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  assert.match(persisted.providerIdConfirmedAtUtcByCustomerMessageId['407'], /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  assert.equal(persisted.providerIdsByCustomerMessageId['407'], 'wamid.timestamp.407');
+});
+
 test('idempotency never reissues a reserved request whose provider result is unknown after reconstruction', async context => {
   const directory = mkdtempSync(join(tmpdir(), 'yasin-workshop-wa-idempotency-test-'));
   context.after(() => rmSync(directory, { recursive: true, force: true }));
