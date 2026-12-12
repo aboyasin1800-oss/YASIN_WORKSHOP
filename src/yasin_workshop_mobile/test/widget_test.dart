@@ -151,6 +151,10 @@ void main() {
     expect(restored?.userName, equals('admin'));
     expect(restored?.displayName, equals('مدير المعمل'));
 
+    final storedRaw = await store.store.readAppSetting('current_user');
+    expect(storedRaw, isNot(contains('test-password-not-persisted')));
+    expect(storedRaw, isNot(contains('Password')));
+
     await store.clear();
     expect(await store.restoreUser(), isNull);
     await store.close();
@@ -198,6 +202,22 @@ void main() {
     await controller.restoreSession();
     expect(controller.currentUser?.userName, 'admin');
 
+    final networkController = AuthController(
+      loginService: AuthApiService(
+        config: const AppConfig(baseUrl: 'https://localhost:7262'),
+        client: _StatusFakeClient(<String, http.Response>{
+          'https://localhost:7262/api/auth/login': http.Response('{}', 503),
+        }),
+      ),
+      sessionStore: store,
+    );
+    await networkController.restoreSession();
+    await networkController.login(userName: 'admin', password: 'network-only-password');
+    expect(networkController.currentUser?.userName, 'admin');
+    final persistedAfterNetworkFailure = await store.restoreUser();
+    expect(persistedAfterNetworkFailure?.userName, 'admin');
+
+    networkController.dispose();
     controller.dispose();
     await store.close();
   });

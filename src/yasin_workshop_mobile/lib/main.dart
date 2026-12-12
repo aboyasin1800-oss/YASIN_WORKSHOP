@@ -60,6 +60,9 @@ class _YasinWorkshopAppState extends State<YasinWorkshopApp> {
     super.initState();
     if (widget.authController != null) {
       _authController = widget.authController!;
+      if (_authController.currentUser == null) {
+        _authController.restoreSession();
+      }
     } else {
       final sessionStore = LocalSessionStore();
       _authController = AuthController(
