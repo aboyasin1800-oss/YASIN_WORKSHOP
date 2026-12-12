@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 
 import '../app_config.dart';
 import '../offline/local_sync_store.dart';
+import '../operational_api_error.dart';
 
 class AuthUser {
   const AuthUser({
@@ -171,14 +172,23 @@ class LocalSessionStore {
       return null;
     }
 
-    final decoded = jsonDecode(raw);
-    if (decoded is! Map<String, dynamic>) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) {
+        await clear();
+        return null;
+      }
+
+      final user = AuthUser.fromJson(decoded);
+      if (user.userName.isEmpty || !user.isActive) {
+        await clear();
+        return null;
+      }
+      return user;
+    } catch (_) {
       await clear();
       return null;
     }
-
-    final user = AuthUser.fromJson(decoded);
-    return user.userName.isEmpty || !user.isActive ? null : user;
   }
 
   Future<void> clear() async {
@@ -194,7 +204,9 @@ class AuthController extends ChangeNotifier {
   AuthController({
     required this.loginService,
     required this.sessionStore,
-  });
+  }) {
+    OperationalApiException.registerUnauthorizedHandler(handleUnauthorized);
+  }
 
   final AuthApiService loginService;
   final LocalSessionStore sessionStore;
@@ -203,6 +215,12 @@ class AuthController extends ChangeNotifier {
   bool isRestoring = true;
   bool isLoggingIn = false;
   String? errorMessage;
+
+  @override
+  void dispose() {
+    OperationalApiException.clearUnauthorizedHandler();
+    super.dispose();
+  }
 
   Future<void> restoreSession() async {
     isRestoring = true;
@@ -242,6 +260,10 @@ class AuthController extends ChangeNotifier {
       notifyListeners();
       return true;
     } on AuthApiException catch (error) {
+      if (error.statusCode == 401) {
+        await sessionStore.clear();
+        currentUser = null;
+      }
       errorMessage = error.message;
       return false;
     } catch (_) {
@@ -251,6 +273,14 @@ class AuthController extends ChangeNotifier {
       isLoggingIn = false;
       notifyListeners();
     }
+  }
+
+  Future<void> handleUnauthorized() async {
+    await sessionStore.clear();
+    currentUser = null;
+    isLoggingIn = false;
+    errorMessage = 'انتهت الجلسة أو لم يتم تسجيل الدخول.';
+    notifyListeners();
   }
 
   Future<void> logout() async {

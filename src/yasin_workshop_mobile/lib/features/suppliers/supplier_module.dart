@@ -331,6 +331,7 @@ class SupplierModuleViewState extends State<SupplierModuleView> {
             Align(
               alignment: AlignmentDirectional.centerEnd,
               child: FloatingActionButton.extended(
+                heroTag: 'supplier-create-fab',
                 onPressed: _showCreateDialog,
                 icon: const Icon(Icons.add_business_rounded),
                 label: const Text('مورد جديد'),

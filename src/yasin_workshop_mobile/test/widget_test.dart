@@ -156,6 +156,68 @@ void main() {
     await store.close();
   });
 
+  test('401 and network failures protect persisted session correctly', () async {
+    final dbPath = await LocalSqliteStore.createTestDatabasePath();
+    final store = LocalSessionStore(databasePath: dbPath);
+    await store.saveUser(const AuthUser(
+      id: '11111111-1111-1111-1111-111111111111',
+      userName: 'admin',
+      isActive: true,
+    ));
+
+    final controller = AuthController(
+      loginService: AuthApiService(
+        config: const AppConfig(baseUrl: 'https://localhost:7262'),
+        client: _StatusFakeClient(<String, http.Response>{
+          'https://localhost:7262/api/auth/login': http.Response('{}', 401),
+        }),
+      ),
+      sessionStore: store,
+    );
+    await controller.restoreSession();
+    expect(controller.currentUser?.userName, 'admin');
+
+    await controller.login(userName: 'admin', password: 'wrong-password');
+    expect(controller.currentUser, isNull);
+    expect(await store.restoreUser(), isNull);
+
+    await store.saveUser(const AuthUser(
+      id: '11111111-1111-1111-1111-111111111111',
+      userName: 'admin',
+      isActive: true,
+    ));
+    await controller.handleUnauthorized();
+    expect(controller.currentUser, isNull);
+    expect(await store.restoreUser(), isNull);
+
+    await store.saveUser(const AuthUser(
+      id: '11111111-1111-1111-1111-111111111111',
+      userName: 'admin',
+      isActive: true,
+    ));
+    await controller.restoreSession();
+    expect(controller.currentUser?.userName, 'admin');
+
+    controller.dispose();
+    await store.close();
+  });
+
+  test('Customer pieces fixed-length online list sorts without FlutterError', () {
+    final fixedLengthPieces = List<Map<String, dynamic>>.unmodifiable(<Map<String, dynamic>>[
+      <String, dynamic>{
+        'PieceName': 'قطعة اختبار',
+        'PageNumber': '001',
+        'OperationDate': '2026-12-12T00:00:00Z',
+        'IsDelivered': false,
+      },
+    ]);
+
+    final filtered = customerPiecesFiltered(fixedLengthPieces, '');
+
+    expect(filtered, hasLength(1));
+    expect(filtered.first['PieceName'], 'قطعة اختبار');
+  });
+
   test('Api client parses status payload from the backend status contract', () async {
     final client = _FakeClient({
       'https://localhost:7262/api/status': jsonEncode({

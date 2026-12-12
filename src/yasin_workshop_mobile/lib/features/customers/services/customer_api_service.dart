@@ -421,6 +421,9 @@ class CustomerApiService {
   }
 
   String _errorMessage(http.Response response) {
+    if (response.statusCode == 401) {
+      OperationalApiException.notifyUnauthorized();
+    }
     try {
       final decoded = jsonDecode(response.body);
       if (decoded is Map<String, dynamic>) {

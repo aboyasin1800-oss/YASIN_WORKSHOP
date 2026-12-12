@@ -739,6 +739,7 @@ class CustomerModuleViewState extends State<CustomerModuleView> {
               ),
             const SizedBox(height: 8),
             FloatingActionButton.extended(
+              heroTag: 'customer-create-fab',
               onPressed: _showCreateCustomerDialog,
               icon: const Icon(Icons.person_add_alt_1_rounded),
               label: const Text('عميل جديد'),
@@ -1265,6 +1266,7 @@ class EmployeeModuleViewState extends State<EmployeeModuleView> {
               ),
             const SizedBox(height: 8),
             FloatingActionButton.extended(
+              heroTag: 'employee-create-fab',
               onPressed: _showCreateEmployeeDialog,
               icon: const Icon(Icons.person_add_alt_1_rounded),
               label: const Text('موظف جديد'),

@@ -6,6 +6,23 @@ import 'package:http/http.dart' as http;
 class OperationalApiException implements Exception {
   const OperationalApiException(this.statusCode, this.message);
 
+  static Future<void> Function()? _unauthorizedHandler;
+
+  static void registerUnauthorizedHandler(Future<void> Function() handler) {
+    _unauthorizedHandler = handler;
+  }
+
+  static void clearUnauthorizedHandler() {
+    _unauthorizedHandler = null;
+  }
+
+  static void notifyUnauthorized() {
+    final handler = _unauthorizedHandler;
+    if (handler != null) {
+      unawaited(handler());
+    }
+  }
+
   final int statusCode;
   final String message;
 
@@ -32,6 +49,7 @@ OperationalApiException operationalApiError(http.Response response) {
 
   switch (response.statusCode) {
     case 401:
+      OperationalApiException.notifyUnauthorized();
       return const OperationalApiException(401, 'انتهت الجلسة أو لم يتم تسجيل الدخول.');
     case 403:
       return const OperationalApiException(403, 'لا تملك صلاحية تنفيذ هذه العملية.');

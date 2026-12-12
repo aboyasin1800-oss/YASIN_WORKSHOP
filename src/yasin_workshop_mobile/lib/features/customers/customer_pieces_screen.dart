@@ -24,6 +24,25 @@ int customerPiecesDeliveredCount(List<Map<String, dynamic>> pieces) {
   return pieces.where(customerPieceIsDelivered).length;
 }
 
+List<Map<String, dynamic>> customerPiecesFiltered(List<Map<String, dynamic>> pieces, String query) {
+  final normalizedQuery = query.trim().toLowerCase();
+  final filtered = normalizedQuery.isEmpty
+      ? pieces.toList(growable: true)
+      : pieces
+          .where((piece) => customerPieceMatchesSearch(piece, normalizedQuery))
+          .toList(growable: true);
+
+  filtered.sort((left, right) {
+    final leftDelivered = customerPieceIsDelivered(left);
+    final rightDelivered = customerPieceIsDelivered(right);
+    if (leftDelivered != rightDelivered) return leftDelivered ? 1 : -1;
+    final leftDate = DateTime.tryParse(left['OperationDate']?.toString() ?? left['operationDate']?.toString() ?? '') ?? DateTime.fromMillisecondsSinceEpoch(0);
+    final rightDate = DateTime.tryParse(right['OperationDate']?.toString() ?? right['operationDate']?.toString() ?? '') ?? DateTime.fromMillisecondsSinceEpoch(0);
+    return rightDate.compareTo(leftDate);
+  });
+  return filtered;
+}
+
 String customerPieceDeliveryOperationKey(String customerId, Iterable<String> pieceIds) {
   final sortedIds = pieceIds.toList(growable: false)..sort();
   var hash = 0x811c9dc5;
@@ -112,22 +131,7 @@ class _CustomerPiecesScreenState extends State<CustomerPiecesScreen> {
   }
 
   List<Map<String, dynamic>> get _filteredPieces {
-    final query = _searchController.text.trim().toLowerCase();
-    final filtered = query.isEmpty
-        ? _pieces
-        : _pieces
-            .where((piece) => customerPieceMatchesSearch(piece, query))
-            .toList(growable: false);
-
-    filtered.sort((left, right) {
-      final leftDelivered = left['IsDelivered'] == true || left['isDelivered'] == true;
-      final rightDelivered = right['IsDelivered'] == true || right['isDelivered'] == true;
-      if (leftDelivered != rightDelivered) return leftDelivered ? 1 : -1;
-      final leftDate = DateTime.tryParse(left['OperationDate']?.toString() ?? left['operationDate']?.toString() ?? '') ?? DateTime.fromMillisecondsSinceEpoch(0);
-      final rightDate = DateTime.tryParse(right['OperationDate']?.toString() ?? right['operationDate']?.toString() ?? '') ?? DateTime.fromMillisecondsSinceEpoch(0);
-      return rightDate.compareTo(leftDate);
-    });
-    return filtered;
+    return customerPiecesFiltered(_pieces, _searchController.text);
   }
 
   int get _deliveredCount {
