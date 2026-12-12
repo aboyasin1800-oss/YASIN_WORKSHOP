@@ -1,3 +1,7 @@
+using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using YasinWorkshop.Api.Data;
@@ -86,8 +90,31 @@ public sealed record AssignPermissionToRoleResult
     public RolePermission? RolePermission { get; init; }
 }
 
+public sealed record SetUserScreenPermissionsResult
+{
+    public bool IsSuccess { get; init; }
+    public string Message { get; init; } = string.Empty;
+    public IReadOnlyList<string> ScreenKeys { get; init; } = Array.Empty<string>();
+}
+
+public sealed record CreateAuthSessionResult
+{
+    public required string Token { get; init; }
+    public required AuthSession Session { get; init; }
+}
+
 public sealed class UserSecurityService
 {
+    public static readonly IReadOnlyList<string> AllScreenKeys = Array.AsReadOnly(new[]
+    {
+        "customers",
+        "employees",
+        "suppliers",
+        "statements_messages",
+        "revenue",
+        "settings"
+    });
+
     private readonly YasinWorkshopDbContext _dbContext;
     private readonly PasswordHasher<string> _passwordHasher = new();
 
@@ -268,6 +295,16 @@ public sealed class UserSecurityService
 
         var beforeJson = $"{{\"displayName\":\"{user.DisplayName}\",\"email\":\"{user.Email ?? string.Empty}\",\"isActive\":{user.IsActive.ToString().ToLowerInvariant()}}}";
 
+        if (IsOwnerUser(user) && request.IsActive.HasValue && !request.IsActive.Value)
+        {
+            return new UpdateUserResult { IsSuccess = false, Message = "The primary owner account cannot be disabled." };
+        }
+
+        if (IsOwnerUser(user) && !string.IsNullOrWhiteSpace(request.UserName) && !string.Equals(user.UserName, request.UserName.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            return new UpdateUserResult { IsSuccess = false, Message = "The primary owner username cannot be changed." };
+        }
+
         if (!string.IsNullOrWhiteSpace(request.UserName) && !string.Equals(user.UserName, request.UserName.Trim(), StringComparison.OrdinalIgnoreCase))
         {
             var duplicateUserName = await _dbContext.Users.AnyAsync(x => x.UserName == request.UserName.Trim() && x.Id != userId);
@@ -296,7 +333,14 @@ public sealed class UserSecurityService
 
         if (!string.IsNullOrWhiteSpace(request.Password))
         {
+            if (request.Password.Length < 8)
+            {
+                return new UpdateUserResult { IsSuccess = false, Message = "Password must be at least 8 characters." };
+            }
+
             user.PasswordHash = HashPassword(request.Password);
+            user.SecurityStamp = Guid.NewGuid().ToString("N");
+            await RevokeAllAuthSessionsAsync(user.Id);
         }
 
         user.UpdatedAt = DateTime.UtcNow;
@@ -329,10 +373,21 @@ public sealed class UserSecurityService
             return new ToggleUserStatusResult { IsSuccess = false, Message = "User was not found." };
         }
 
+        if (IsOwnerUser(user) && !isActive)
+        {
+            return new ToggleUserStatusResult { IsSuccess = false, Message = "The primary owner account cannot be disabled." };
+        }
+
         var beforeJson = $"{{\"isActive\":{user.IsActive.ToString().ToLowerInvariant()}}}";
         user.IsActive = isActive;
         user.UpdatedAt = DateTime.UtcNow;
+        user.SecurityStamp = Guid.NewGuid().ToString("N");
         await _dbContext.SaveChangesAsync();
+
+        if (!isActive)
+        {
+            await RevokeAllAuthSessionsAsync(user.Id);
+        }
 
         await WriteAuditAsync(new WriteAuditRequest
         {
@@ -395,6 +450,265 @@ public sealed class UserSecurityService
             Message = "Permission assigned successfully.",
             RolePermission = rolePermission
         };
+    }
+
+    public bool IsOwnerUser(User user)
+    {
+        return string.Equals(user.UserName, "yasin", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public async Task<bool> IsOwnerAsync(Guid userId)
+    {
+        var user = await _dbContext.Users.FirstOrDefaultAsync(x => x.Id == userId);
+        return user is not null && user.IsActive && IsOwnerUser(user);
+    }
+
+    public async Task<IReadOnlyList<string>> GetAllowedScreenKeysAsync(Guid userId)
+    {
+        var user = await _dbContext.Users.FirstOrDefaultAsync(x => x.Id == userId);
+        if (user is null || !user.IsActive)
+        {
+            return Array.Empty<string>();
+        }
+
+        if (IsOwnerUser(user))
+        {
+            return AllScreenKeys;
+        }
+
+        var keys = await _dbContext.UserScreenPermissions
+            .AsNoTracking()
+            .Where(x => x.UserId == userId)
+            .Select(x => x.ScreenKey)
+            .ToListAsync();
+
+        return keys
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(IsValidScreenKey)
+            .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    public async Task<bool> HasScreenAccessAsync(Guid userId, string screenKey)
+    {
+        if (!IsValidScreenKey(screenKey))
+        {
+            return false;
+        }
+
+        var user = await _dbContext.Users.FirstOrDefaultAsync(x => x.Id == userId);
+        if (user is null || !user.IsActive)
+        {
+            return false;
+        }
+
+        if (IsOwnerUser(user))
+        {
+            return true;
+        }
+
+        return await _dbContext.UserScreenPermissions
+            .AsNoTracking()
+            .AnyAsync(x => x.UserId == userId && x.ScreenKey == screenKey);
+    }
+
+    public async Task<SetUserScreenPermissionsResult> SetAllowedScreenKeysAsync(
+        Guid userId,
+        IEnumerable<string> screenKeys,
+        string? actorUserName = null)
+    {
+        var user = await _dbContext.Users.FirstOrDefaultAsync(x => x.Id == userId);
+        if (user is null)
+        {
+            return new SetUserScreenPermissionsResult { IsSuccess = false, Message = "User was not found." };
+        }
+
+        if (IsOwnerUser(user))
+        {
+            return new SetUserScreenPermissionsResult
+            {
+                IsSuccess = true,
+                Message = "The primary owner has all screens.",
+                ScreenKeys = AllScreenKeys
+            };
+        }
+
+        var normalizedKeys = screenKeys
+            .Where(IsValidScreenKey)
+            .Select(x => x.Trim().ToLowerInvariant())
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(x => x, StringComparer.Ordinal)
+            .ToArray();
+
+        var existing = await _dbContext.UserScreenPermissions
+            .Where(x => x.UserId == userId)
+            .ToListAsync();
+
+        foreach (var row in existing.Where(x => !normalizedKeys.Contains(x.ScreenKey, StringComparer.OrdinalIgnoreCase)).ToArray())
+        {
+            _dbContext.UserScreenPermissions.Remove(row);
+        }
+
+        foreach (var screenKey in normalizedKeys.Where(key => !existing.Any(x => string.Equals(x.ScreenKey, key, StringComparison.OrdinalIgnoreCase))))
+        {
+            _dbContext.UserScreenPermissions.Add(new UserScreenPermission
+            {
+                Id = Guid.NewGuid(),
+                UserId = userId,
+                ScreenKey = screenKey,
+                CreatedAt = DateTime.UtcNow
+            });
+        }
+
+        await _dbContext.SaveChangesAsync();
+
+        await WriteAuditAsync(new WriteAuditRequest
+        {
+            EntityName = "user_screen_permissions",
+            EntityId = user.Id.ToString(),
+            Action = "replace",
+            ActorUserName = actorUserName,
+            Reason = "Replaced the user's allowed screen list.",
+            AfterJson = $"{{\"screenKeys\":[{string.Join(",", normalizedKeys.Select(key => $"\"{key}\""))}]}}"
+        });
+
+        return new SetUserScreenPermissionsResult
+        {
+            IsSuccess = true,
+            Message = "Screen permissions updated successfully.",
+            ScreenKeys = normalizedKeys
+        };
+    }
+
+    public async Task<CreateAuthSessionResult> CreateAuthSessionAsync(Guid userId, CancellationToken cancellationToken = default)
+    {
+        var user = await _dbContext.Users.FirstOrDefaultAsync(x => x.Id == userId && x.IsActive, cancellationToken)
+            ?? throw new InvalidOperationException("The user is not active.");
+
+        var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+        var session = new AuthSession
+        {
+            Id = Guid.NewGuid(),
+            UserId = user.Id,
+            TokenHash = HashSessionToken(token),
+            CreatedAt = DateTime.UtcNow,
+            ExpiresAt = DateTime.UtcNow.AddDays(30)
+        };
+
+        _dbContext.AuthSessions.Add(session);
+        await _dbContext.SaveChangesAsync(cancellationToken);
+        session.User = user;
+
+        return new CreateAuthSessionResult
+        {
+            Token = token,
+            Session = session
+        };
+    }
+
+    public async Task<AuthSession?> GetValidAuthSessionAsync(string token, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            return null;
+        }
+
+        var tokenHash = HashSessionToken(token.Trim());
+        var now = DateTime.UtcNow;
+        var session = await _dbContext.AuthSessions
+            .Include(x => x.User)
+            .FirstOrDefaultAsync(x => x.TokenHash == tokenHash, cancellationToken);
+
+        if (session is null || session.RevokedAt.HasValue || session.ExpiresAt <= now || !session.User.IsActive)
+        {
+            return null;
+        }
+
+        return session;
+    }
+
+    public async Task RevokeAuthSessionAsync(Guid sessionId)
+    {
+        var session = await _dbContext.AuthSessions.FirstOrDefaultAsync(x => x.Id == sessionId);
+        if (session is null || session.RevokedAt.HasValue)
+        {
+            return;
+        }
+
+        session.RevokedAt = DateTime.UtcNow;
+        await _dbContext.SaveChangesAsync();
+    }
+
+    public async Task RevokeAllAuthSessionsAsync(Guid userId)
+    {
+        var now = DateTime.UtcNow;
+        var sessions = await _dbContext.AuthSessions
+            .Where(x => x.UserId == userId && x.RevokedAt == null)
+            .ToListAsync();
+
+        foreach (var session in sessions)
+        {
+            session.RevokedAt = now;
+        }
+
+        if (sessions.Count > 0)
+        {
+            await _dbContext.SaveChangesAsync();
+        }
+    }
+
+    public async Task<(bool IsAuthorized, string UserName)> AuthorizeAsync(
+        HttpContext httpContext,
+        string? screenKey,
+        bool ownerOnly,
+        CancellationToken cancellationToken = default)
+    {
+        var identity = httpContext.User.Identity;
+        if (identity is null || !identity.IsAuthenticated)
+        {
+            return (false, string.Empty);
+        }
+
+        var nameIdentifier = httpContext.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+        if (!Guid.TryParse(nameIdentifier, out var userId))
+        {
+            return (false, string.Empty);
+        }
+
+        var user = await _dbContext.Users.FirstOrDefaultAsync(x => x.Id == userId, cancellationToken);
+        if (user is null || !user.IsActive)
+        {
+            return (false, string.Empty);
+        }
+
+        if (ownerOnly)
+        {
+            return IsOwnerUser(user) ? (true, user.UserName) : (false, string.Empty);
+        }
+
+        if (IsOwnerUser(user))
+        {
+            return (true, user.UserName);
+        }
+
+        if (string.IsNullOrWhiteSpace(screenKey))
+        {
+            return (false, string.Empty);
+        }
+
+        var hasScreen = await HasScreenAccessAsync(user.Id, screenKey);
+        return hasScreen ? (true, user.UserName) : (false, string.Empty);
+    }
+
+    public static bool IsValidScreenKey(string? screenKey)
+    {
+        return !string.IsNullOrWhiteSpace(screenKey)
+            && AllScreenKeys.Contains(screenKey.Trim(), StringComparer.OrdinalIgnoreCase);
+    }
+
+    public static string HashSessionToken(string token)
+    {
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token))).ToLowerInvariant();
     }
 
     public async Task<bool> HasPermissionAsync(Guid userId, string permissionCode)

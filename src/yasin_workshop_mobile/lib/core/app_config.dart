@@ -7,10 +7,21 @@ class AppConfig {
   const AppConfig({
     this.baseUrl = defaultBackendUrl,
     this.defaultUserName = 'customer-sync-proof-user',
+    this.authToken = '',
+    this.isOwner = false,
+    this.allowedScreenKeys = const [],
   });
 
   final String baseUrl;
   final String defaultUserName;
+  final String authToken;
+  final bool isOwner;
+  final List<String> allowedScreenKeys;
+
+  Map<String, String> get authHeaders => {
+        'Content-Type': 'application/json',
+        if (authToken.isNotEmpty) 'Authorization': 'Bearer $authToken',
+      };
 
   String get healthUrl => '$baseUrl/health';
   String get statusUrl => '$baseUrl/api/status';

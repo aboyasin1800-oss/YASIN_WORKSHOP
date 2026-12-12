@@ -189,6 +189,7 @@ class CustomerOfflineService {
 
   Future<int> pushPendingCustomers({
     required String baseUrl,
+    String authToken = '',
     String userName = 'customer-sync-proof-user',
     http.Client? client,
   }) async {
@@ -215,7 +216,10 @@ class CustomerOfflineService {
             Uri.parse('$baseUrl/api/customer-sync/push'),
             headers: {
               'Content-Type': 'application/json',
-              'X-User-Name': userName,
+              if (authToken.isNotEmpty)
+                'Authorization': 'Bearer $authToken'
+              else
+                'X-User-Name': userName,
             },
             body: jsonEncode(requestBody),
           )

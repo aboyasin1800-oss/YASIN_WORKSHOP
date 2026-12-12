@@ -10,6 +10,8 @@ public sealed class YasinWorkshopDbContext : DbContext
     public DbSet<Permission> Permissions => Set<Permission>();
     public DbSet<UserRole> UserRoles => Set<UserRole>();
     public DbSet<RolePermission> RolePermissions => Set<RolePermission>();
+    public DbSet<UserScreenPermission> UserScreenPermissions => Set<UserScreenPermission>();
+    public DbSet<AuthSession> AuthSessions => Set<AuthSession>();
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
     public DbSet<IdempotencyKey> IdempotencyKeys => Set<IdempotencyKey>();
     public DbSet<FinancialPosting> FinancialPostings => Set<FinancialPosting>();
@@ -125,6 +127,35 @@ public sealed class YasinWorkshopDbContext : DbContext
             entity.HasOne(x => x.Permission)
                 .WithMany(x => x.RolePermissions)
                 .HasForeignKey(x => x.PermissionId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<UserScreenPermission>(entity =>
+        {
+            entity.ToTable("user_screen_permissions");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.ScreenKey).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.CreatedAt).HasColumnType("datetime2").IsRequired();
+            entity.HasIndex(x => new { x.UserId, x.ScreenKey }).IsUnique();
+            entity.HasOne(x => x.User)
+                .WithMany(x => x.ScreenPermissions)
+                .HasForeignKey(x => x.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<AuthSession>(entity =>
+        {
+            entity.ToTable("auth_sessions");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.TokenHash).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.CreatedAt).HasColumnType("datetime2").IsRequired();
+            entity.Property(x => x.ExpiresAt).HasColumnType("datetime2").IsRequired();
+            entity.Property(x => x.RevokedAt).HasColumnType("datetime2");
+            entity.HasIndex(x => x.TokenHash).IsUnique();
+            entity.HasIndex(x => new { x.UserId, x.ExpiresAt });
+            entity.HasOne(x => x.User)
+                .WithMany(x => x.AuthSessions)
+                .HasForeignKey(x => x.UserId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
 
@@ -644,6 +675,8 @@ public sealed class User
     public DateTime? UpdatedAt { get; set; }
     public DateTime? LastLoginAt { get; set; }
     public ICollection<UserRole> UserRoles { get; set; } = new List<UserRole>();
+    public ICollection<UserScreenPermission> ScreenPermissions { get; set; } = new List<UserScreenPermission>();
+    public ICollection<AuthSession> AuthSessions { get; set; } = new List<AuthSession>();
 }
 
 public sealed class Role
@@ -687,6 +720,26 @@ public sealed class RolePermission
     public DateTime CreatedAt { get; set; }
     public Role Role { get; set; } = null!;
     public Permission Permission { get; set; } = null!;
+}
+
+public sealed class UserScreenPermission
+{
+    public Guid Id { get; set; }
+    public Guid UserId { get; set; }
+    public string ScreenKey { get; set; } = string.Empty;
+    public DateTime CreatedAt { get; set; }
+    public User User { get; set; } = null!;
+}
+
+public sealed class AuthSession
+{
+    public Guid Id { get; set; }
+    public Guid UserId { get; set; }
+    public string TokenHash { get; set; } = string.Empty;
+    public DateTime CreatedAt { get; set; }
+    public DateTime ExpiresAt { get; set; }
+    public DateTime? RevokedAt { get; set; }
+    public User User { get; set; } = null!;
 }
 
 public sealed class AuditLog

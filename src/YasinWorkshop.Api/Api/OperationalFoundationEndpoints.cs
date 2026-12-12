@@ -27,6 +27,9 @@ public static class OperationalFoundationEndpoints
             user.UpdatedAt = DateTime.UtcNow;
             await dbContext.SaveChangesAsync(cancellationToken);
 
+            var session = await userSecurityService.CreateAuthSessionAsync(user.Id, cancellationToken);
+            var allowedScreenKeys = await userSecurityService.GetAllowedScreenKeysAsync(user.Id);
+
             return Results.Ok(new
             {
                 user.Id,
@@ -34,8 +37,61 @@ public static class OperationalFoundationEndpoints
                 user.DisplayName,
                 user.Email,
                 user.IsActive,
-                user.LastLoginAt
+                user.LastLoginAt,
+                SessionToken = session.Token,
+                IsOwner = userSecurityService.IsOwnerUser(user),
+                AllowedScreenKeys = allowedScreenKeys
             });
+        });
+
+        app.MapGet("/api/auth/session", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, CancellationToken cancellationToken) =>
+        {
+            var identity = httpContext.User.Identity;
+            if (identity is null || !identity.IsAuthenticated)
+            {
+                return Results.Unauthorized();
+            }
+
+            var nameIdentifier = httpContext.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+            if (!Guid.TryParse(nameIdentifier, out var userId))
+            {
+                return Results.Unauthorized();
+            }
+
+            var user = await dbContext.Users.FirstOrDefaultAsync(x => x.Id == userId, cancellationToken);
+            if (user is null || !user.IsActive)
+            {
+                return Results.Unauthorized();
+            }
+
+            var allowedScreenKeys = await userSecurityService.GetAllowedScreenKeysAsync(user.Id);
+            return Results.Ok(new
+            {
+                user.Id,
+                user.UserName,
+                user.DisplayName,
+                user.Email,
+                user.IsActive,
+                user.LastLoginAt,
+                IsOwner = userSecurityService.IsOwnerUser(user),
+                AllowedScreenKeys = allowedScreenKeys
+            });
+        });
+
+        app.MapPost("/api/auth/logout", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, CancellationToken cancellationToken) =>
+        {
+            if (httpContext.User.Identity?.IsAuthenticated != true)
+            {
+                return Results.Unauthorized();
+            }
+
+            var sessionId = httpContext.User.FindFirst("session_id")?.Value;
+            if (Guid.TryParse(sessionId, out var parsedSessionId))
+            {
+                await userSecurityService.RevokeAuthSessionAsync(parsedSessionId);
+            }
+
+            return Results.Ok(new { Message = "Session revoked." });
         });
 
         app.MapGet("/api/users", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, CancellationToken cancellationToken) =>
@@ -167,6 +223,44 @@ public static class OperationalFoundationEndpoints
             }
 
             return Results.Ok(result);
+        });
+
+        app.MapGet("/api/users/{userId:guid}/screens", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid userId, CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "users.read", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            var screenKeys = await userSecurityService.GetAllowedScreenKeysAsync(userId);
+            return Results.Ok(new
+            {
+                userId,
+                ScreenKeys = screenKeys
+            });
+        });
+
+        app.MapPut("/api/users/{userId:guid}/screens", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid userId, SetUserScreensRequest request, CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "users.write", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            var result = await userSecurityService.SetAllowedScreenKeysAsync(userId, request.ScreenKeys ?? new List<string>(), auth.UserName);
+            if (!result.IsSuccess)
+            {
+                return Results.BadRequest(new { result.Message });
+            }
+
+            return Results.Ok(new
+            {
+                result.IsSuccess,
+                result.Message,
+                result.ScreenKeys
+            });
         });
 
         app.MapGet("/api/roles", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, CancellationToken cancellationToken) =>
@@ -533,20 +627,26 @@ public static class OperationalFoundationEndpoints
         string requiredPermission,
         CancellationToken cancellationToken)
     {
-        var actorUserName = httpContext.Request.Headers["X-User-Name"].FirstOrDefault();
-        if (string.IsNullOrWhiteSpace(actorUserName))
-        {
-            return (false, string.Empty);
-        }
+        var ownerOnly = requiredPermission is "users.read"
+            or "users.write"
+            or "roles.read"
+            or "roles.write"
+            or "permissions.read"
+            or "permissions.write"
+            or "audit.read"
+            or "development.operational_reset";
 
-        var user = await dbContext.Users.FirstOrDefaultAsync(x => x.UserName == actorUserName.Trim(), cancellationToken);
-        if (user is null || !user.IsActive)
+        var screenKey = requiredPermission switch
         {
-            return (false, string.Empty);
-        }
+            "settings.read" or "settings.write" => "settings",
+            "customers.read" or "customers.write" => "customers",
+            "employees.read" or "employees.write" => "employees",
+            "suppliers.read" or "suppliers.write" or "supplier_invoices.read" or "supplier_invoices.create" or "supplier_payments.read" or "supplier_payments.create" => "suppliers",
+            "statements.read" or "messages.read" or "messages.queue" or "messages.retry" or "templates.read" or "templates.update" => "statements_messages",
+            _ => null
+        };
 
-        var isAuthorized = await userSecurityService.HasPermissionAsync(user.Id, requiredPermission);
-        return isAuthorized ? (true, user.UserName) : (false, string.Empty);
+        return await userSecurityService.AuthorizeAsync(httpContext, screenKey, ownerOnly, cancellationToken);
     }
 
     private sealed record LoginRequest
@@ -561,7 +661,10 @@ public static class OperationalFoundationEndpoints
         public string? Value { get; init; }
         public string ValueType { get; init; } = "string";
     }
-
+    public sealed record SetUserScreensRequest
+    {
+        public List<string>? ScreenKeys { get; init; }
+    }
     private sealed record ToggleUserStatusRequest
     {
         public bool IsActive { get; init; }

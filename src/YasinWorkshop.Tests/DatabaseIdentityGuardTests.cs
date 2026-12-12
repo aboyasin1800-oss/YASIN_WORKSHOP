@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
@@ -44,6 +45,7 @@ public sealed class DatabaseIdentityGuardTests
 
         Assert.Contains("20261104000000_InitialCoreFoundation", migrations);
         Assert.Contains("20261206000000_AddCustomerPieceBatches", migrations);
+        Assert.Contains("20261212000000_AddUserScreenPermissionsAndAuthSessions", migrations);
     }
 
     [Fact]
@@ -169,6 +171,126 @@ public sealed class DatabaseIdentityGuardTests
         await dbContext.SaveChangesAsync();
 
         Assert.False(await service.IsValidLoginAsync("ops-user", "StrongPass!123"));
+    }
+
+    [Fact]
+    public async Task ScreenPermissions_AreUniqueAndOwnerGetsAllScreens()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        using var dbContext = new YasinWorkshopDbContext(options);
+        var service = new UserSecurityService(dbContext);
+
+        var normal = await service.CreateUserAsync(new CreateUserRequest
+        {
+            UserName = "screen-user",
+            DisplayName = "Screen User",
+            Password = "StrongPass!123",
+            IsActive = true
+        });
+
+        var first = await service.SetAllowedScreenKeysAsync(
+            normal.User!.Id,
+            new[] { "customers", "revenue", "customers" });
+        var second = await service.SetAllowedScreenKeysAsync(
+            normal.User.Id,
+            new[] { "customers", "revenue" });
+
+        Assert.True(first.IsSuccess);
+        Assert.True(second.IsSuccess);
+        Assert.Equal(2, await dbContext.UserScreenPermissions.CountAsync(x => x.UserId == normal.User.Id));
+        Assert.Equal(new[] { "customers", "revenue" }, await service.GetAllowedScreenKeysAsync(normal.User.Id));
+
+        var owner = await service.CreateUserAsync(new CreateUserRequest
+        {
+            UserName = "yasin",
+            DisplayName = "Yasin Owner",
+            Password = "StrongPass!123",
+            IsActive = true
+        });
+
+        Assert.Equal(UserSecurityService.AllScreenKeys, await service.GetAllowedScreenKeysAsync(owner.User!.Id));
+        Assert.True(await service.HasScreenAccessAsync(owner.User.Id, "settings"));
+        Assert.Equal(0, await dbContext.UserScreenPermissions.CountAsync(x => x.UserId == owner.User.Id));
+    }
+
+    [Fact]
+    public async Task Session_IsValidAndDisabledUserRevokesIt()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        using var dbContext = new YasinWorkshopDbContext(options);
+        var service = new UserSecurityService(dbContext);
+
+        var created = await service.CreateUserAsync(new CreateUserRequest
+        {
+            UserName = "session-user",
+            DisplayName = "Session User",
+            Password = "StrongPass!123",
+            IsActive = true
+        });
+
+        var session = await service.CreateAuthSessionAsync(created.User!.Id);
+        Assert.NotNull(await service.GetValidAuthSessionAsync(session.Token));
+
+        await service.ToggleUserStatusAsync(created.User.Id, false, actorUserName: "yasin");
+        Assert.Null(await service.GetValidAuthSessionAsync(session.Token));
+
+        var owner = await service.CreateUserAsync(new CreateUserRequest
+        {
+            UserName = "yasin",
+            DisplayName = "Yasin Owner",
+            Password = "StrongPass!123",
+            IsActive = true
+        });
+
+        var ownerToggle = await service.ToggleUserStatusAsync(owner.User!.Id, false, actorUserName: "yasin");
+        Assert.False(ownerToggle.IsSuccess);
+        Assert.True(owner.User.IsActive);
+    }
+
+    [Fact]
+    public async Task ScreenAuthorization_BlocksUnassignedScreenAndDisabledUser()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        using var dbContext = new YasinWorkshopDbContext(options);
+        var service = new UserSecurityService(dbContext);
+
+        var created = await service.CreateUserAsync(new CreateUserRequest
+        {
+            UserName = "limited-user",
+            DisplayName = "Limited User",
+            Password = "StrongPass!123",
+            IsActive = true
+        });
+
+        await service.SetAllowedScreenKeysAsync(created.User!.Id, new[] { "customers", "revenue" });
+
+        var httpContext = new DefaultHttpContext();
+        httpContext.User = new ClaimsPrincipal(new ClaimsIdentity(new[]
+        {
+            new Claim(ClaimTypes.Name, created.User.UserName),
+            new Claim(ClaimTypes.NameIdentifier, created.User.Id.ToString())
+        }, "Test"));
+
+        var customers = await service.AuthorizeAsync(httpContext, "customers", false);
+        var revenue = await service.AuthorizeAsync(httpContext, "revenue", false);
+        var employees = await service.AuthorizeAsync(httpContext, "employees", false);
+
+        Assert.True(customers.IsAuthorized);
+        Assert.True(revenue.IsAuthorized);
+        Assert.False(employees.IsAuthorized);
+
+        await service.ToggleUserStatusAsync(created.User.Id, false, actorUserName: "yasin");
+        var disabled = await service.AuthorizeAsync(httpContext, "customers", false);
+        Assert.False(disabled.IsAuthorized);
     }
 
     [Fact]
@@ -325,7 +447,7 @@ public sealed class DatabaseIdentityGuardTests
     }
 
     [Fact]
-    public async Task CustomHeaderAuthentication_AuthenticatesKnownUser()
+    public async Task BearerSessionAuthentication_AuthenticatesKnownUser()
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -338,19 +460,20 @@ public sealed class DatabaseIdentityGuardTests
         var dbContext = provider.GetRequiredService<YasinWorkshopDbContext>();
         var securityService = new UserSecurityService(dbContext);
 
-        await securityService.CreateUserAsync(new CreateUserRequest
+        var created = await securityService.CreateUserAsync(new CreateUserRequest
         {
             UserName = "header-user",
             DisplayName = "Header User",
             Password = "StrongPass!123",
             IsActive = true
         });
+        var session = await securityService.CreateAuthSessionAsync(created.User!.Id);
 
         var httpContext = new DefaultHttpContext
         {
             RequestServices = provider
         };
-        httpContext.Request.Headers["X-User-Name"] = "header-user";
+        httpContext.Request.Headers.Authorization = $"Bearer {session.Token}";
 
         var authService = provider.GetRequiredService<IAuthenticationService>();
         var result = await authService.AuthenticateAsync(httpContext, "XUserName");

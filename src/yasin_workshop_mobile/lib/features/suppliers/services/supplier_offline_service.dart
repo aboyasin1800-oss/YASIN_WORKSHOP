@@ -227,6 +227,7 @@ class SupplierOfflineService {
 
   Future<int> pushPendingSupplierOperations({
     required String baseUrl,
+    String authToken = '',
     required String userName,
     http.Client? client,
   }) async {
@@ -244,7 +245,10 @@ class SupplierOfflineService {
             Uri.parse('$baseUrl/api/supplier-sync/push'),
             headers: {
               'Content-Type': 'application/json',
-              'X-User-Name': userName,
+              if (authToken.isNotEmpty)
+                'Authorization': 'Bearer $authToken'
+              else
+                'X-User-Name': userName,
             },
             body: jsonEncode(<String, dynamic>{
               'operationId': operation.operationId,
@@ -281,6 +285,7 @@ class SupplierOfflineService {
 
   Future<int> pushPendingFinancialOperations({
     required String baseUrl,
+    String authToken = '',
     required String userName,
     http.Client? client,
   }) async {
@@ -305,7 +310,10 @@ class SupplierOfflineService {
               Uri.parse('$baseUrl/api/suppliers/${operation.entityId}/invoices'),
               headers: {
                 'Content-Type': 'application/json',
-                'X-User-Name': userName,
+                if (authToken.isNotEmpty)
+                  'Authorization': 'Bearer $authToken'
+                else
+                  'X-User-Name': userName,
                 'Idempotency-Key': operation.idempotencyKey,
               },
               body: jsonEncode(<String, dynamic>{
@@ -325,7 +333,10 @@ class SupplierOfflineService {
               Uri.parse('$baseUrl/api/suppliers/${operation.entityId}/payments'),
               headers: {
                 'Content-Type': 'application/json',
-                'X-User-Name': userName,
+                if (authToken.isNotEmpty)
+                  'Authorization': 'Bearer $authToken'
+                else
+                  'X-User-Name': userName,
                 'Idempotency-Key': operation.idempotencyKey,
               },
               body: jsonEncode(<String, dynamic>{

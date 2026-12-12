@@ -353,6 +353,7 @@ class CustomerPieceBatchOfflineService {
 
   Future<int> pushPendingPieceDeliveries({
     required String baseUrl,
+    String authToken = '',
     required String userName,
     http.Client? client,
   }) async {
@@ -376,7 +377,10 @@ class CustomerPieceBatchOfflineService {
               Uri.parse('$baseUrl/api/customers/${operation.entityId}/pieces/deliver'),
               headers: {
                 'Content-Type': 'application/json',
-                'X-User-Name': userName,
+                if (authToken.isNotEmpty)
+                  'Authorization': 'Bearer $authToken'
+                else
+                  'X-User-Name': userName,
                 'Idempotency-Key': operation.idempotencyKey,
               },
               body: jsonEncode(<String, dynamic>{
@@ -416,7 +420,10 @@ class CustomerPieceBatchOfflineService {
             Uri.parse('$baseUrl/api/customers/${operation.entityId}/pieces/$pieceId/deliver'),
             headers: {
               'Content-Type': 'application/json',
-              'X-User-Name': userName,
+              if (authToken.isNotEmpty)
+                'Authorization': 'Bearer $authToken'
+              else
+                'X-User-Name': userName,
               'Idempotency-Key': operation.idempotencyKey,
             },
             body: jsonEncode(<String, dynamic>{
@@ -460,6 +467,7 @@ class CustomerPieceBatchOfflineService {
 
   Future<int> pushPendingPieceBatches({
     required String baseUrl,
+    String authToken = '',
     required String userName,
     http.Client? client,
   }) async {
@@ -477,7 +485,10 @@ class CustomerPieceBatchOfflineService {
         Uri.parse('$baseUrl/api/customer-sync/push'),
         headers: {
           'Content-Type': 'application/json',
-          'X-User-Name': userName,
+          if (authToken.isNotEmpty)
+            'Authorization': 'Bearer $authToken'
+          else
+            'X-User-Name': userName,
         },
         body: jsonEncode(<String, dynamic>{
           'operationId': batch.batchId,
@@ -521,6 +532,7 @@ class CustomerPieceBatchOfflineService {
 
   Future<int> pullPieceBatches({
     required String baseUrl,
+    String authToken = '',
     required String userName,
     http.Client? client,
   }) async {
@@ -529,7 +541,12 @@ class CustomerPieceBatchOfflineService {
     final uri = Uri.parse('$baseUrl/api/customer-sync/pull').replace(
       queryParameters: fromVersion.isEmpty ? null : <String, String>{'fromVersion': fromVersion},
     );
-    final response = await clientToUse.get(uri, headers: {'X-User-Name': userName});
+    final response = await clientToUse.get(
+      uri,
+      headers: authToken.isNotEmpty
+          ? {'Authorization': 'Bearer $authToken'}
+          : {'X-User-Name': userName},
+    );
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw Exception(response.body);
     }

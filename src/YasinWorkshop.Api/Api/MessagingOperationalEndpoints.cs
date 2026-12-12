@@ -686,19 +686,6 @@ public static class MessagingOperationalEndpoints
         string requiredPermission,
         CancellationToken cancellationToken)
     {
-        var actorUserName = httpContext.Request.Headers["X-User-Name"].FirstOrDefault();
-        if (string.IsNullOrWhiteSpace(actorUserName))
-        {
-            return (false, string.Empty);
-        }
-
-        var user = await dbContext.Users.FirstOrDefaultAsync(x => x.UserName == actorUserName.Trim(), cancellationToken);
-        if (user is null || !user.IsActive)
-        {
-            return (false, string.Empty);
-        }
-
-        var isAuthorized = await userSecurityService.HasPermissionAsync(user.Id, requiredPermission);
-        return isAuthorized ? (true, user.UserName) : (false, string.Empty);
+        return await userSecurityService.AuthorizeAsync(httpContext, "statements_messages", false, cancellationToken);
     }
 }

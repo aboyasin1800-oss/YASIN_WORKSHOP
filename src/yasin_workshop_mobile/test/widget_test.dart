@@ -1561,9 +1561,19 @@ AuthController _authenticatedController() {
   );
   controller.currentUser = const AuthUser(
     id: '11111111-1111-1111-1111-111111111111',
-    userName: 'admin',
+    userName: 'yasin',
     displayName: 'مدير المعمل',
     isActive: true,
+    sessionToken: 'test-session-token',
+    isOwner: true,
+    allowedScreenKeys: [
+      'customers',
+      'employees',
+      'suppliers',
+      'statements_messages',
+      'revenue',
+      'settings',
+    ],
   );
   controller.isRestoring = false;
   return controller;

@@ -17,10 +17,7 @@ class SettingsApiService {
   final http.Client client;
   final String userName;
 
-  Map<String, String> get _headers => {
-        'Content-Type': 'application/json',
-        'X-User-Name': userName,
-      };
+  Map<String, String> get _headers => config.authHeaders;
 
   Future<Map<String, dynamic>> fetchStatus() async {
     final response = await client
@@ -46,6 +43,95 @@ class SettingsApiService {
     return decoded.whereType<Map<String, dynamic>>().toList(growable: false);
   }
 
+  Future<List<Map<String, dynamic>>> fetchUsers() async {
+    final response = await client
+        .get(Uri.parse('${config.baseUrl}/api/users'), headers: _headers)
+        .timeout(const Duration(seconds: 8));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw operationalApiError(response);
+    }
+
+    final decoded = jsonDecode(response.body);
+    if (decoded is! List) {
+      throw const OperationalApiException(500, 'استجابة المستخدمين غير صالحة.');
+    }
+    return decoded.whereType<Map<String, dynamic>>().toList(growable: false);
+  }
+
+  Future<Map<String, dynamic>> createUser({
+    required String userName,
+    required String displayName,
+    required String password,
+  }) async {
+    final response = await client
+        .post(
+          Uri.parse('${config.baseUrl}/api/users'),
+          headers: _headers,
+          body: jsonEncode({
+            'UserName': userName,
+            'DisplayName': displayName,
+            'Password': password,
+            'IsActive': true,
+          }),
+        )
+        .timeout(const Duration(seconds: 8));
+    return _decodedMap(response, 'استجابة إنشاء المستخدم غير صالحة.');
+  }
+
+  Future<Map<String, dynamic>> toggleUserStatus({
+    required String userId,
+    required bool isActive,
+  }) async {
+    final response = await client
+        .post(
+          Uri.parse('${config.baseUrl}/api/users/$userId/status'),
+          headers: _headers,
+          body: jsonEncode({'IsActive': isActive}),
+        )
+        .timeout(const Duration(seconds: 8));
+    return _decodedMap(response, 'استجابة حالة المستخدم غير صالحة.');
+  }
+
+  Future<List<String>> fetchUserScreens({required String userId}) async {
+    final response = await client
+        .get(
+          Uri.parse('${config.baseUrl}/api/users/$userId/screens'),
+          headers: _headers,
+        )
+        .timeout(const Duration(seconds: 8));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw operationalApiError(response);
+    }
+
+    final decoded = jsonDecode(response.body);
+    if (decoded is! Map<String, dynamic>) {
+      throw const OperationalApiException(500, 'استجابة صلاحيات الشاشات غير صالحة.');
+    }
+    final raw = decoded['ScreenKeys'] ?? decoded['screenKeys'];
+    if (raw is! List) {
+      return const <String>[];
+    }
+    return raw
+        .map((key) => key.toString().trim().toLowerCase())
+        .where((key) => key.isNotEmpty)
+        .toSet()
+        .toList(growable: false);
+  }
+
+  Future<Map<String, dynamic>> saveUserScreens({
+    required String userId,
+    required List<String> screenKeys,
+  }) async {
+    final response = await client
+        .put(
+          Uri.parse('${config.baseUrl}/api/users/$userId/screens'),
+          headers: _headers,
+          body: jsonEncode({'ScreenKeys': screenKeys}),
+        )
+        .timeout(const Duration(seconds: 8));
+    return _decodedMap(response, 'استجابة حفظ صلاحيات الشاشات غير صالحة.');
+  }
+
   Future<Map<String, dynamic>> saveSetting({
     required String key,
     required String value,
@@ -63,6 +149,78 @@ class SettingsApiService {
         )
         .timeout(const Duration(seconds: 8));
     return _decodedMap(response, 'استجابة حفظ الإعداد غير صالحة.');
+  }
+
+  Future<Map<String, dynamic>> fetchGeminiStatus() async {
+    final response = await client
+        .get(
+          Uri.parse('${config.baseUrl}/api/settings/gemini/status'),
+          headers: _headers,
+        )
+        .timeout(const Duration(seconds: 8));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw operationalApiError(response);
+    }
+    return _decodedMap(response, 'استجابة حالة Gemini غير صالحة.');
+  }
+
+  Future<Map<String, dynamic>> saveGeminiKey({required String apiKey}) async {
+    final response = await client
+        .post(
+          Uri.parse('${config.baseUrl}/api/settings/gemini/key'),
+          headers: _headers,
+          body: jsonEncode({'ApiKey': apiKey}),
+        )
+        .timeout(const Duration(seconds: 8));
+    return _decodedMap(response, 'تعذر حفظ مفتاح Gemini.');
+  }
+
+  Future<Map<String, dynamic>> deleteGeminiKey() async {
+    final response = await client
+        .delete(
+          Uri.parse('${config.baseUrl}/api/settings/gemini/key'),
+          headers: _headers,
+        )
+        .timeout(const Duration(seconds: 8));
+    return _decodedMap(response, 'تعذر حذف مفتاح Gemini.');
+  }
+
+  Future<Map<String, dynamic>> testGeminiConnection() async {
+    final response = await client
+        .post(
+          Uri.parse('${config.baseUrl}/api/settings/gemini/test'),
+          headers: _headers,
+          body: '{}',
+        )
+        .timeout(const Duration(seconds: 20));
+
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      try {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) {
+          final code = (decoded['Code'] ?? decoded['code'])?.toString().trim() ?? '';
+          var message = (decoded['Message'] ?? decoded['message'])?.toString().trim() ?? '';
+          if (code == 'GEMINI_API_KEY_REQUIRED') {
+            message = 'مفتاح Gemini غير مهيأ. أدخل المفتاح من الإعدادات.';
+          } else if (code == 'provider-invalid-key') {
+            message = 'مفتاح Gemini غير صالح أو غير مخول.';
+          } else if (code == 'provider-timeout') {
+            message = 'استغرق تحليل الصورة وقتًا أطول من المتوقع. حاول مرة أخرى.';
+          } else if (code == 'provider-error' ||
+              code == 'provider-model-unavailable' ||
+              code == 'provider-rate-limited' ||
+              code == 'invalid-provider-json') {
+            message = 'تعذر الاتصال بخدمة Gemini. تحقق من الإنترنت وإعداد Gemini.';
+          }
+          throw OperationalApiException(response.statusCode, message.isEmpty ? 'تعذر اختبار اتصال Gemini.' : message);
+        }
+      } catch (error) {
+        if (error is OperationalApiException) rethrow;
+      }
+      throw operationalApiError(response);
+    }
+
+    return _decodedMap(response, 'استجابة اختبار اتصال Gemini غير صالحة.');
   }
 
   Future<Map<String, dynamic>> resetPreview() async {

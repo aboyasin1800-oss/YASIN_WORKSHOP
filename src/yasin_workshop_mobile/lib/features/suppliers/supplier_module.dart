@@ -49,10 +49,12 @@ class SupplierModuleViewState extends State<SupplierModuleView> {
     try {
       await _offlineService.pushPendingSupplierOperations(
         baseUrl: widget.apiService.config.baseUrl,
+        authToken: widget.apiService.config.authToken,
         userName: widget.apiService.userName,
       );
       await _offlineService.pushPendingFinancialOperations(
         baseUrl: widget.apiService.config.baseUrl,
+        authToken: widget.apiService.config.authToken,
         userName: widget.apiService.userName,
       );
       final suppliers = await widget.apiService.fetchSuppliers(search: search);

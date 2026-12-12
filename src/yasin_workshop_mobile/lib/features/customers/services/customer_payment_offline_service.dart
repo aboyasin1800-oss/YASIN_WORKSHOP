@@ -192,6 +192,7 @@ class CustomerPaymentOfflineService {
 
   Future<int> pushPendingPayments({
     required String baseUrl,
+    String authToken = '',
     required String userName,
     http.Client? client,
   }) async {
@@ -213,7 +214,10 @@ class CustomerPaymentOfflineService {
         Uri.parse('$baseUrl/api/customers/${operation.entityId}/payments'),
         headers: {
           'Content-Type': 'application/json',
-          'X-User-Name': userName,
+          if (authToken.isNotEmpty)
+            'Authorization': 'Bearer $authToken'
+          else
+            'X-User-Name': userName,
           'Idempotency-Key': operation.idempotencyKey,
         },
         body: jsonEncode(<String, dynamic>{

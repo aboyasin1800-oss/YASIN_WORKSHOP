@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using YasinWorkshop.Api.Api;
 using YasinWorkshop.Api.Data;
@@ -8,8 +9,16 @@ using YasinWorkshop.Api.Security;
 var builder = WebApplication.CreateBuilder(args);
 const string xUserNameAuthenticationScheme = "XUserName";
 
+var geminiModel = Environment.GetEnvironmentVariable("GEMINI_MODEL");
+if (!string.IsNullOrWhiteSpace(geminiModel))
+{
+    builder.Configuration["Gemini:Model"] = geminiModel.Trim();
+}
+
 builder.Services.Configure<DatabaseIdentityOptions>(
     builder.Configuration.GetSection(DatabaseIdentityOptions.SectionName));
+builder.Services.Configure<GeminiPieceAnalysisOptions>(
+    builder.Configuration.GetSection(GeminiPieceAnalysisOptions.SectionName));
 
 builder.Services.AddSingleton<DatabaseIdentityGuard>();
 builder.Services.AddDbContext<YasinWorkshopDbContext>((serviceProvider, options) =>
@@ -43,6 +52,22 @@ builder.Services.AddScoped<MessageOperationalService>();
 builder.Services.AddScoped<StatementOperationalService>();
 builder.Services.AddScoped<StatementPdfService>();
 builder.Services.AddScoped<MessagingAutomationService>();
+var geminiSecretDirectory = Path.Combine(
+    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+    "YasinWorkshop",
+    "Gemini");
+Directory.CreateDirectory(geminiSecretDirectory);
+
+builder.Services.AddDataProtection()
+    .SetApplicationName("YasinWorkshop")
+    .PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(geminiSecretDirectory, "DataProtection-Keys")));
+builder.Services.AddSingleton<IGeminiApiKeyStore>(serviceProvider =>
+    new GeminiApiKeyStore(
+        serviceProvider.GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>(),
+        geminiSecretDirectory));
+
+builder.Services.AddScoped<CustomerPiecePageAnalysisService>();
+builder.Services.AddSingleton<IPiecePageImageProvider, GeminiPiecePageImageProvider>();
 builder.Services.AddHostedService<MessagingBackgroundScheduler>();
 builder.Services.AddHostedService<MessagingOutboxWorker>();
 builder.Services.AddHttpClient("YasinWorkshop.LocalWhatsApp", (serviceProvider, client) =>
@@ -50,6 +75,12 @@ builder.Services.AddHttpClient("YasinWorkshop.LocalWhatsApp", (serviceProvider, 
     var configuration = serviceProvider.GetRequiredService<IConfiguration>();
     var timeoutSeconds = configuration.GetValue<int>("Messaging:LocalWhatsApp:TimeoutSeconds");
     client.Timeout = TimeSpan.FromSeconds(timeoutSeconds is > 0 and <= 120 ? timeoutSeconds : 30);
+});
+builder.Services.AddHttpClient("YasinWorkshop.Gemini", (serviceProvider, client) =>
+{
+    var configuration = serviceProvider.GetRequiredService<IConfiguration>();
+    var timeoutSeconds = configuration.GetValue<int>("Gemini:TimeoutSeconds");
+    client.Timeout = TimeSpan.FromSeconds(timeoutSeconds is > 0 and <= 120 ? timeoutSeconds : 60);
 });
 builder.Services.AddSingleton<LocalWhatsAppGatewayProcessHost>();
 builder.Services.AddSingleton<IHostedService>(serviceProvider =>
@@ -139,5 +170,7 @@ app.MapCustomerOperationalEndpoints();
 app.MapEmployeeOperationalEndpoints();
 app.MapSupplierOperationalEndpoints();
 app.MapMessagingOperationalEndpoints();
+app.MapCustomerPiecePageAnalysisEndpoints();
+app.MapGeminiOwnerSettingsEndpoints();
 
 await app.RunAsync();

@@ -18,10 +18,7 @@ class SupplierApiService {
   final http.Client client;
   final String userName;
 
-  Map<String, String> get _headers => {
-        'Content-Type': 'application/json',
-        'X-User-Name': userName,
-      };
+  Map<String, String> get _headers => config.authHeaders;
 
   Future<List<Supplier>> fetchSuppliers({
     String? search,

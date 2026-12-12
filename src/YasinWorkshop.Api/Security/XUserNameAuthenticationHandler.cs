@@ -15,33 +15,49 @@ public sealed class XUserNameAuthenticationHandler : AuthenticationHandler<Authe
         IOptionsMonitor<AuthenticationSchemeOptions> options,
         ILoggerFactory logger,
         UrlEncoder encoder,
-        ISystemClock clock,
         YasinWorkshopDbContext dbContext)
-        : base(options, logger, encoder, clock)
+        : base(options, logger, encoder)
     {
         _dbContext = dbContext;
     }
 
     protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
     {
-        var userName = Request.Headers["X-User-Name"].FirstOrDefault();
-        if (string.IsNullOrWhiteSpace(userName))
+        var authorization = Request.Headers.Authorization.FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(authorization)
+            || !authorization.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
         {
             return AuthenticateResult.NoResult();
         }
 
-        var normalizedUserName = userName.Trim();
-        var user = await _dbContext.Users.FirstOrDefaultAsync(x => x.UserName == normalizedUserName);
-        if (user is null || !user.IsActive)
+        var token = authorization["Bearer ".Length..].Trim();
+        if (string.IsNullOrWhiteSpace(token))
         {
-            return AuthenticateResult.Fail("Unknown or inactive user.");
+            return AuthenticateResult.Fail("The bearer session token is missing.");
         }
 
+        var tokenHash = UserSecurityService.HashSessionToken(token);
+        var now = DateTime.UtcNow;
+        var session = await _dbContext.AuthSessions
+            .Include(x => x.User)
+            .FirstOrDefaultAsync(x => x.TokenHash == tokenHash);
+
+        if (session is null
+            || session.RevokedAt.HasValue
+            || session.ExpiresAt <= now
+            || !session.User.IsActive)
+        {
+            return AuthenticateResult.Fail("Unknown, inactive, disabled, or expired session.");
+        }
+
+        var isOwner = string.Equals(session.User.UserName, "yasin", StringComparison.OrdinalIgnoreCase);
         var claims = new[]
         {
-            new Claim(ClaimTypes.Name, user.UserName),
-            new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
-            new Claim("user_name", user.UserName)
+            new Claim(ClaimTypes.Name, session.User.UserName),
+            new Claim(ClaimTypes.NameIdentifier, session.User.Id.ToString()),
+            new Claim("user_name", session.User.UserName),
+            new Claim("session_id", session.Id.ToString()),
+            new Claim("is_owner", isOwner ? "true" : "false")
         };
 
         var identity = new ClaimsIdentity(claims, Scheme.Name);

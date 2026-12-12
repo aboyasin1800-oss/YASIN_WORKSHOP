@@ -232,6 +232,7 @@ class EmployeeOfflineService {
 
   Future<int> pushPendingEmployees({
     required String baseUrl,
+    String authToken = '',
     required String userName,
     http.Client? client,
   }) async {
@@ -257,7 +258,10 @@ class EmployeeOfflineService {
             Uri.parse('$baseUrl/api/employee-sync/push'),
             headers: {
               'Content-Type': 'application/json',
-              'X-User-Name': userName,
+              if (authToken.isNotEmpty)
+                'Authorization': 'Bearer $authToken'
+              else
+                'X-User-Name': userName,
             },
             body: jsonEncode(requestBody),
           )
@@ -288,6 +292,7 @@ class EmployeeOfflineService {
 
   Future<int> pullEmployees({
     required String baseUrl,
+    String authToken = '',
     required String userName,
     String fromVersion = '',
     http.Client? client,
@@ -297,7 +302,12 @@ class EmployeeOfflineService {
       queryParameters: fromVersion.isEmpty ? null : {'fromVersion': fromVersion},
     );
     final response = await clientToUse
-        .get(uri, headers: {'X-User-Name': userName})
+        .get(
+          uri,
+          headers: authToken.isNotEmpty
+              ? {'Authorization': 'Bearer $authToken'}
+              : {'X-User-Name': userName},
+        )
         .timeout(const Duration(seconds: 8));
     if (response.statusCode < 200 || response.statusCode >= 300) {
       return 0;

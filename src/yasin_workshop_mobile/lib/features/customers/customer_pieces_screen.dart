@@ -256,6 +256,7 @@ class _CustomerPiecesScreenState extends State<CustomerPiecesScreen> {
     try {
       await widget.offlineService.pushPendingPieceDeliveries(
         baseUrl: widget.apiService.config.baseUrl,
+        authToken: widget.apiService.config.authToken,
         userName: widget.apiService.userName,
       );
       await _load();

@@ -1,6 +1,8 @@
+import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:speech_to_text/speech_recognition_error.dart';
 import 'package:speech_to_text/speech_recognition_result.dart';
@@ -10,11 +12,14 @@ import '../../core/operational_api_error.dart';
 import 'models/customer.dart';
 import 'services/customer_api_service.dart';
 import 'services/customer_piece_batch_offline_service.dart';
+import 'services/customer_piece_page_analysis_service.dart';
 import 'services/customer_piece_voice_service.dart';
 
 enum _PieceVoiceField { name, page }
 
 enum _PieceVoiceUiState { idle, listening, converting, error, unavailable }
+
+enum _CameraPreviewAction { use, retake, cancel }
 
 class CustomerPieceBatchesDialog extends StatefulWidget {
   const CustomerPieceBatchesDialog({
@@ -162,10 +167,12 @@ class _CustomerPieceBatchesDialogState
     try {
       await widget.offlineService.pushPendingPieceBatches(
         baseUrl: widget.apiService.config.baseUrl,
+        authToken: widget.apiService.config.authToken,
         userName: widget.apiService.userName,
       );
       await widget.offlineService.pullPieceBatches(
         baseUrl: widget.apiService.config.baseUrl,
+        authToken: widget.apiService.config.authToken,
         userName: widget.apiService.userName,
       );
       await _load();
@@ -539,6 +546,7 @@ class _PieceDraft {
   final TextEditingController nameController;
   final TextEditingController pageController;
   final FocusNode nameFocus;
+  PiecePageReviewStatus? aiStatus;
   final FocusNode pageFocus;
 
   void dispose() {
@@ -556,12 +564,16 @@ class CustomerAddPieceBatchScreen extends StatefulWidget {
     required this.apiService,
     required this.offlineService,
     required this.onSetMonthlyPrice,
+    this.piecePageAnalysisService,
+    this.cameraPicker,
   });
 
   final Customer customer;
   final CustomerApiService apiService;
   final CustomerPieceBatchOfflineService offlineService;
   final VoidCallback onSetMonthlyPrice;
+  final CustomerPiecePageAnalysisService? piecePageAnalysisService;
+  final Future<XFile?> Function()? cameraPicker;
 
   @override
   State<CustomerAddPieceBatchScreen> createState() =>
@@ -589,11 +601,19 @@ class _CustomerAddPieceBatchScreenState
   _PieceVoiceField? _voiceReviewField;
   _PieceVoiceUiState _voiceUiState = _PieceVoiceUiState.idle;
   String? _voiceMessage;
+  late final CustomerPiecePageAnalysisService _piecePageAnalysisService;
+  bool _isAnalyzingPage = false;
+  String? _cameraMessage;
 
   @override
   void initState() {
     super.initState();
     _voiceService = CustomerPieceVoiceService();
+    _piecePageAnalysisService = widget.piecePageAnalysisService ??
+        CustomerPiecePageAnalysisService(
+          config: widget.apiService.config,
+          client: widget.apiService.client,
+        );
     _pieces.add(_PieceDraft());
     _loadPrice();
   }
@@ -887,6 +907,182 @@ class _CustomerAddPieceBatchScreenState
     });
   }
 
+  Future<_CameraPreviewAction?> _showCameraPreview(XFile image) async {
+    if (!mounted) return null;
+
+    return showDialog<_CameraPreviewAction>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: const Text('معاينة صورة الدفتر'),
+          content: SizedBox(
+            width: 720,
+            height: 520,
+            child: FutureBuilder<Uint8List>(
+              future: image.readAsBytes(),
+              builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return const Center(child: Text('تعذر عرض الصورة مؤقتًا.'));
+                }
+                if (!snapshot.hasData) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                return InteractiveViewer(
+                  minScale: 0.8,
+                  maxScale: 4,
+                  child: Image.memory(
+                    snapshot.data!,
+                    fit: BoxFit.contain,
+                  ),
+                );
+              },
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(
+                _CameraPreviewAction.cancel,
+              ),
+              child: const Text('إلغاء'),
+            ),
+            OutlinedButton.icon(
+              onPressed: () => Navigator.of(dialogContext).pop(
+                _CameraPreviewAction.retake,
+              ),
+              icon: const Icon(Icons.camera_alt_outlined),
+              label: const Text('إعادة التصوير'),
+            ),
+            FilledButton.icon(
+              onPressed: () => Navigator.of(dialogContext).pop(
+                _CameraPreviewAction.use,
+              ),
+              icon: const Icon(Icons.check_rounded),
+              label: const Text('استخدام الصورة'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Future<void> _deleteTemporaryImage(XFile image) async {
+    try {
+      if (image.path.isNotEmpty) {
+        await File(image.path).delete();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _captureAndAnalyzePage() async {
+    if (_isSaving || _isAnalyzingPage) return;
+
+    setState(() {
+      _cameraMessage = null;
+    });
+
+    while (mounted) {
+      XFile? image;
+      try {
+        image = await (widget.cameraPicker?.call() ??
+            ImagePicker().pickImage(
+              source: ImageSource.camera,
+              maxWidth: 3000,
+              maxHeight: 3000,
+              imageQuality: 85,
+            ));
+      } catch (_) {
+        if (!mounted) return;
+        setState(() {
+          _cameraMessage = 'تعذر فتح الكاميرا. يمكنك الإدخال يدويًا.';
+        });
+        return;
+      }
+
+      if (image == null) return;
+
+      final action = await _showCameraPreview(image);
+      if (action == null || action == _CameraPreviewAction.cancel) {
+        await _deleteTemporaryImage(image);
+        return;
+      }
+
+      if (action == _CameraPreviewAction.retake) {
+        await _deleteTemporaryImage(image);
+        continue;
+      }
+
+      await _analyzeCapturedPage(image);
+      return;
+    }
+  }
+
+  Future<void> _analyzeCapturedPage(XFile image) async {
+    setState(() {
+      _isAnalyzingPage = true;
+      _cameraMessage = 'جارٍ تحليل صورة الدفتر واستخراج الاسم ورقم الصفحة فقط…';
+    });
+
+    try {
+      final result = await _piecePageAnalysisService.analyzeImage(
+        customerId: widget.customer.id,
+        image: image,
+      );
+
+      if (!mounted) return;
+      setState(() {
+        if (_pieces.length == 1 &&
+            _pieces.first.nameController.text.trim().isEmpty &&
+            _pieces.first.pageController.text.trim().isEmpty) {
+          final blank = _pieces.removeAt(0);
+          blank.dispose();
+        }
+
+        for (final row in result.rows) {
+          final piece = _PieceDraft()
+            ..nameController.text = row.name
+            ..pageController.text = row.pageNumber
+            ..aiStatus = row.status;
+          _pieces.add(piece);
+        }
+
+        _dirty = true;
+        _cameraMessage = result.rows.isEmpty
+            ? 'لم يتم العثور على صفوف واضحة في الصورة. راجع الصورة وأضف صفحة أخرى أو أدخل القطع يدويًا.'
+            : 'تمت إضافة ${result.rows.length} صفًا إلى المسودة للمراجعة فقط.';
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        if (error is PiecePageAnalysisException) {
+          _cameraMessage = error.message;
+        } else {
+          _cameraMessage = 'تعذر تحليل الصورة حاليًا. لم تتغير مسودة القطع.';
+        }
+      });
+    } finally {
+      await _deleteTemporaryImage(image);
+      if (mounted) {
+        setState(() {
+          _isAnalyzingPage = false;
+        });
+      }
+    }
+  }
+
+  void _onPieceFieldChanged(int index) {
+    _markDirty();
+    final piece = _pieces[index];
+    if (piece.aiStatus != null &&
+        piece.aiStatus != PiecePageReviewStatus.clear &&
+        piece.nameController.text.trim().isNotEmpty &&
+        piece.pageController.text.trim().isNotEmpty) {
+      setState(() {
+        piece.aiStatus = null;
+      });
+    }
+  }
+
   void _removePiece(int index) {
     if (_pieces.length == 1) {
       _pieces[index].nameController.clear();
@@ -1123,6 +1319,7 @@ class _CustomerAddPieceBatchScreenState
         )
         .length;
     final total = _appliedUnitPrice == null ? null : _appliedUnitPrice! * count;
+    final canUseCamera = Platform.isAndroid || widget.cameraPicker != null;
 
     return Scaffold(
         appBar: AppBar(
@@ -1234,6 +1431,45 @@ class _CustomerAddPieceBatchScreenState
                   ],
                 ),
               const SizedBox(height: 12),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: OutlinedButton.icon(
+                  onPressed: !canUseCamera || _isSaving || _isAnalyzingPage
+                      ? null
+                      : _captureAndAnalyzePage,
+                  icon: _isAnalyzingPage
+                      ? const SizedBox.square(
+                          dimension: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.camera_alt_rounded),
+                  label: Text(
+                    _isAnalyzingPage
+                        ? 'جارٍ التحليل…'
+                        : 'قراءة الدفتر بالكاميرا',
+                  ),
+                ),
+              ),
+              if (!canUseCamera)
+                const Padding(
+                  padding: EdgeInsets.only(top: 6),
+                  child: Text('قراءة الدفتر بالكاميرا متاحة حاليًا من أجهزة Android.'),
+                ),
+              if (_cameraMessage != null)
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(top: 8),
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    border: Border.all(
+                      color: _cameraMessage == 'GEMINI_API_KEY_REQUIRED'
+                          ? theme.colorScheme.error
+                          : theme.colorScheme.outline,
+                    ),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(_cameraMessage!),
+                ),
               if (_errorMessage != null)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
@@ -1294,7 +1530,8 @@ class _CustomerAddPieceBatchScreenState
                           controller: piece.nameController,
                           focusNode: piece.nameFocus,
                           textInputAction: TextInputAction.next,
-                          onChanged: (_) => _markDirty(),
+                          maxLength: 512,
+                          onChanged: (_) => _onPieceFieldChanged(index),
                           onSubmitted: (_) => piece.pageFocus.requestFocus(),
                           decoration: InputDecoration(
                             labelText: 'اسم القطعة',
@@ -1309,13 +1546,8 @@ class _CustomerAddPieceBatchScreenState
                           controller: piece.pageController,
                           focusNode: piece.pageFocus,
                           textInputAction: TextInputAction.next,
-                          keyboardType: TextInputType.number,
-                          maxLength: 3,
-                          inputFormatters: [
-                            FilteringTextInputFormatter.digitsOnly,
-                            LengthLimitingTextInputFormatter(3),
-                          ],
-                          onChanged: (_) => _markDirty(),
+                          maxLength: 128,
+                          onChanged: (_) => _onPieceFieldChanged(index),
                           onSubmitted: (_) {
                             if (index == _pieces.length - 1) {
                               _addPiece();
@@ -1350,10 +1582,61 @@ class _CustomerAddPieceBatchScreenState
                                 ],
                               );
 
+                        final status = piece.aiStatus;
+                        Widget reviewFields = fields;
+                        if (status == PiecePageReviewStatus.review ||
+                            status == PiecePageReviewStatus.uncertain) {
+                          final uncertain = status == PiecePageReviewStatus.uncertain;
+                          final statusColor = uncertain
+                              ? theme.colorScheme.error
+                              : Colors.amber.shade700;
+                          reviewFields = Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(8),
+                            decoration: BoxDecoration(
+                              color: uncertain
+                                  ? theme.colorScheme.errorContainer
+                                  : Colors.amber.shade50,
+                              border: Border.all(color: statusColor, width: 1.5),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Row(
+                                  children: [
+                                    Icon(
+                                      uncertain
+                                          ? Icons.warning_amber_rounded
+                                          : Icons.help_outline_rounded,
+                                      color: statusColor,
+                                      size: 20,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: Text(
+                                        uncertain
+                                            ? 'قراءة شديدة الشك تحتاج مراجعة'
+                                            : 'قراءة تحتاج مراجعة',
+                                        style: TextStyle(
+                                          color: statusColor,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                                fields,
+                              ],
+                            ),
+                          );
+                        }
+
                         return Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Expanded(child: fields),
+                            Expanded(child: reviewFields),
                             IconButton(
                               tooltip: 'حذف الصف',
                               onPressed: () => _removePiece(index),

@@ -15,6 +15,9 @@ class AuthUser {
     this.displayName,
     this.email,
     this.isActive = true,
+    this.sessionToken = '',
+    this.isOwner = false,
+    this.allowedScreenKeys = const [],
   });
 
   final String id;
@@ -22,14 +25,48 @@ class AuthUser {
   final String? displayName;
   final String? email;
   final bool isActive;
+  final String sessionToken;
+  final bool isOwner;
+  final List<String> allowedScreenKeys;
 
   factory AuthUser.fromJson(Map<String, dynamic> json) {
+    final rawScreenKeys =
+        json['AllowedScreenKeys'] ?? json['allowedScreenKeys'];
+    final allowedScreenKeys = rawScreenKeys is List
+        ? rawScreenKeys
+            .map((key) => key.toString().trim().toLowerCase())
+            .where((key) => key.isNotEmpty)
+            .toSet()
+            .toList(growable: false)
+        : const <String>[];
+
     return AuthUser(
       id: (json['Id'] ?? json['id'] ?? '').toString(),
       userName: (json['UserName'] ?? json['userName'] ?? '').toString(),
       displayName: _stringValue(json['DisplayName'] ?? json['displayName']),
       email: _stringValue(json['Email'] ?? json['email']),
       isActive: json['IsActive'] == true || json['isActive'] == true,
+      sessionToken: (json['SessionToken'] ?? json['sessionToken'] ?? '')
+          .toString(),
+      isOwner: json['IsOwner'] == true || json['isOwner'] == true,
+      allowedScreenKeys: allowedScreenKeys,
+    );
+  }
+
+  AuthUser copyWith({
+    String? sessionToken,
+    bool? isOwner,
+    List<String>? allowedScreenKeys,
+  }) {
+    return AuthUser(
+      id: id,
+      userName: userName,
+      displayName: displayName,
+      email: email,
+      isActive: isActive,
+      sessionToken: sessionToken ?? this.sessionToken,
+      isOwner: isOwner ?? this.isOwner,
+      allowedScreenKeys: allowedScreenKeys ?? this.allowedScreenKeys,
     );
   }
 
@@ -39,6 +76,9 @@ class AuthUser {
         'DisplayName': displayName,
         'Email': email,
         'IsActive': isActive,
+        'SessionToken': sessionToken,
+        'IsOwner': isOwner,
+        'AllowedScreenKeys': allowedScreenKeys,
       };
 
   static String? _stringValue(Object? value) {
@@ -138,6 +178,76 @@ class AuthApiService {
     }
   }
 
+  Future<AuthUser> refreshSession({
+    required String sessionToken,
+  }) async {
+    try {
+      final response = await client
+          .get(
+            Uri.parse('${config.baseUrl}/api/auth/session'),
+            headers: {
+              'Authorization': 'Bearer $sessionToken',
+            },
+          )
+          .timeout(const Duration(seconds: 8));
+
+      if (response.statusCode == 401) {
+        throw const AuthApiException(401, 'انتهت الجلسة أو تم تعطيل الحساب.');
+      }
+      if (response.statusCode == 403) {
+        throw const AuthApiException(403, 'لا تملك صلاحية الدخول إلى النظام.');
+      }
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw AuthApiException(
+          response.statusCode,
+          _serverMessage(response.body) ?? 'تعذر تحديث الجلسة والصلاحيات.',
+        );
+      }
+
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map<String, dynamic>) {
+        throw const AuthApiException(
+          500,
+          'استجابة الخادم لتحديث الجلسة غير صالحة.',
+        );
+      }
+
+      final user = AuthUser.fromJson(decoded).copyWith(sessionToken: sessionToken);
+      if (user.userName.isEmpty || !user.isActive) {
+        throw const AuthApiException(401, 'الحساب غير نشط أو لا يمكن استخدامه الآن.');
+      }
+      return user;
+    } on TimeoutException {
+      throw const AuthApiException(0, 'تعذر تحديث الجلسة بسبب انقطاع الاتصال.');
+    } on http.ClientException {
+      throw const AuthApiException(0, 'تعذر تحديث الجلسة بسبب انقطاع الاتصال.');
+    } on AuthApiException {
+      rethrow;
+    } catch (_) {
+      throw const AuthApiException(0, 'تعذر تحديث الجلسة بسبب مشكلة اتصال.');
+    }
+  }
+
+  Future<void> logout({required String sessionToken}) async {
+    if (sessionToken.isEmpty) {
+      return;
+    }
+
+    try {
+      await client
+          .post(
+            Uri.parse('${config.baseUrl}/api/auth/logout'),
+            headers: {
+              'Authorization': 'Bearer $sessionToken',
+              'Content-Type': 'application/json',
+            },
+          )
+          .timeout(const Duration(seconds: 4));
+    } catch (_) {
+      // Local logout is authoritative for the app and remains usable offline.
+    }
+  }
+
   String? _serverMessage(String body) {
     try {
       final decoded = jsonDecode(body);
@@ -229,12 +339,49 @@ class AuthController extends ChangeNotifier {
 
     try {
       currentUser = await sessionStore.restoreUser();
+      if (currentUser != null && currentUser!.sessionToken.isNotEmpty) {
+        try {
+          final refreshed = await loginService.refreshSession(
+            sessionToken: currentUser!.sessionToken,
+          );
+          await sessionStore.saveUser(refreshed);
+          currentUser = refreshed;
+        } on AuthApiException catch (error) {
+          if (error.statusCode == 401 || error.statusCode == 403) {
+            await sessionStore.clear();
+            currentUser = null;
+          }
+        }
+      }
     } catch (_) {
       currentUser = null;
       errorMessage = 'تعذر استعادة الجلسة المحلية.';
     } finally {
       isRestoring = false;
       notifyListeners();
+    }
+  }
+
+  Future<void> refreshSession() async {
+    final user = currentUser;
+    if (user == null || user.sessionToken.isEmpty) {
+      return;
+    }
+
+    try {
+      final refreshed = await loginService.refreshSession(
+        sessionToken: user.sessionToken,
+      );
+      await sessionStore.saveUser(refreshed);
+      currentUser = refreshed;
+      notifyListeners();
+    } on AuthApiException catch (error) {
+      if (error.statusCode == 401 || error.statusCode == 403) {
+        await sessionStore.clear();
+        currentUser = null;
+        errorMessage = 'انتهت الجلسة أو تم تعطيل الحساب.';
+        notifyListeners();
+      }
     }
   }
 
@@ -284,9 +431,12 @@ class AuthController extends ChangeNotifier {
   }
 
   Future<void> logout() async {
+    final sessionToken = currentUser?.sessionToken ?? '';
     await sessionStore.clear();
     currentUser = null;
     errorMessage = null;
     notifyListeners();
+
+    await loginService.logout(sessionToken: sessionToken);
   }
 }

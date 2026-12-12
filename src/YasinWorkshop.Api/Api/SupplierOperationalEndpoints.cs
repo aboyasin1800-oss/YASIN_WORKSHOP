@@ -580,7 +580,7 @@ public static class SupplierOperationalEndpoints
 
         app.MapGet("/api/suppliers/{supplierId:guid}/statement", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid supplierId, [FromQuery] DateTime? from, [FromQuery] DateTime? to, CancellationToken cancellationToken) =>
         {
-            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "supplier_invoices.read", cancellationToken);
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "statements.read", cancellationToken);
             if (!auth.IsAuthorized)
             {
                 return Results.Forbid();
@@ -676,20 +676,11 @@ public static class SupplierOperationalEndpoints
         string requiredPermission,
         CancellationToken cancellationToken)
     {
-        var actorUserName = httpContext.Request.Headers["X-User-Name"].FirstOrDefault();
-        if (string.IsNullOrWhiteSpace(actorUserName))
-        {
-            return (false, string.Empty);
-        }
+        var screenKey = requiredPermission == "statements.read"
+            ? "statements_messages"
+            : "suppliers";
 
-        var user = await dbContext.Users.FirstOrDefaultAsync(x => x.UserName == actorUserName.Trim(), cancellationToken);
-        if (user is null || !user.IsActive)
-        {
-            return (false, string.Empty);
-        }
-
-        var isAuthorized = await userSecurityService.HasPermissionAsync(user.Id, requiredPermission);
-        return isAuthorized ? (true, user.UserName) : (false, string.Empty);
+        return await userSecurityService.AuthorizeAsync(httpContext, screenKey, false, cancellationToken);
     }
 
     /// <summary>Supplier purchase invoice line submitted by an API client.</summary>

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../core/auth/auth_session.dart';
 import '../../core/operational_api_error.dart';
 import '../../core/operational_ui.dart';
 import 'settings_api_service.dart';
@@ -8,9 +9,11 @@ class SettingsModuleView extends StatefulWidget {
   const SettingsModuleView({
     super.key,
     required this.apiService,
+    this.authController,
   });
 
   final SettingsApiService apiService;
+  final AuthController? authController;
 
   @override
   State<SettingsModuleView> createState() => SettingsModuleViewState();
@@ -18,6 +21,7 @@ class SettingsModuleView extends StatefulWidget {
 
 class SettingsModuleViewState extends State<SettingsModuleView> {
   final _confirmController = TextEditingController();
+  final _geminiKeyController = TextEditingController();
 
   bool _isLoading = true;
   bool _isSaving = false;
@@ -30,16 +34,31 @@ class SettingsModuleViewState extends State<SettingsModuleView> {
   List<Map<String, dynamic>> _settings = const [];
   Map<String, dynamic>? _resetPreview;
   final Map<String, String> _settingEditorValues = {};
+  List<Map<String, dynamic>> _users = const [];
+  bool _isLoadingUsers = false;
+  bool _isSavingUser = false;
+  String? _userActionMessage;
+  bool _geminiConfigured = false;
+  bool _isGeminiLoading = false;
+  bool _isSavingGemini = false;
+  bool _isTestingGemini = false;
+  bool _isDeletingGemini = false;
+  String? _geminiActionMessage;
 
   @override
   void initState() {
     super.initState();
     _load();
+    if (widget.authController?.currentUser?.isOwner == true) {
+      _loadUsers();
+      _loadGeminiStatus();
+    }
   }
 
   @override
   void dispose() {
     _confirmController.dispose();
+    _geminiKeyController.dispose();
     super.dispose();
   }
 
@@ -83,6 +102,386 @@ class SettingsModuleViewState extends State<SettingsModuleView> {
             : 'تعذر تحميل الإعدادات.';
       });
     }
+  }
+
+  Future<void> _loadUsers() async {
+    setState(() {
+      _isLoadingUsers = true;
+      _userActionMessage = null;
+    });
+
+    try {
+      final users = await widget.apiService.fetchUsers();
+      if (!mounted) return;
+      setState(() {
+        _users = users;
+        _isLoadingUsers = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _isLoadingUsers = false;
+        _userActionMessage = error is OperationalApiException
+            ? error.message
+            : 'تعذر تحميل المستخدمين.';
+      });
+    }
+  }
+
+  Future<void> _loadGeminiStatus() async {
+    setState(() {
+      _isGeminiLoading = true;
+      _geminiActionMessage = null;
+    });
+
+    try {
+      final status = await widget.apiService.fetchGeminiStatus();
+      if (!mounted) return;
+      setState(() {
+        _geminiConfigured =
+            status['isConfigured'] == true || status['IsConfigured'] == true;
+        _isGeminiLoading = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _isGeminiLoading = false;
+        _geminiActionMessage = error is OperationalApiException
+            ? error.message
+            : 'تعذر تحميل حالة Gemini.';
+      });
+    }
+  }
+
+  Future<void> _saveGeminiKey() async {
+    final apiKey = _geminiKeyController.text.trim();
+    if (apiKey.isEmpty) {
+      setState(() {
+        _geminiActionMessage = 'أدخل مفتاح Gemini API.';
+      });
+      return;
+    }
+
+    setState(() {
+      _isSavingGemini = true;
+      _geminiActionMessage = null;
+    });
+
+    try {
+      final status = await widget.apiService.saveGeminiKey(apiKey: apiKey);
+      if (!mounted) return;
+      setState(() {
+        _geminiConfigured =
+            status['isConfigured'] == true || status['IsConfigured'] == true;
+        _geminiKeyController.clear();
+        _isSavingGemini = false;
+        _geminiActionMessage = 'تم حفظ مفتاح Gemini بشكل آمن.';
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _isSavingGemini = false;
+        _geminiActionMessage = error is OperationalApiException
+            ? error.message
+            : 'تعذر حفظ مفتاح Gemini.';
+      });
+    }
+  }
+
+  Future<void> _deleteGeminiKey() async {
+    setState(() {
+      _isDeletingGemini = true;
+      _geminiActionMessage = null;
+    });
+
+    try {
+      await widget.apiService.deleteGeminiKey();
+      if (!mounted) return;
+      setState(() {
+        _geminiConfigured = false;
+        _geminiKeyController.clear();
+        _isDeletingGemini = false;
+        _geminiActionMessage = 'تم حذف مفتاح Gemini.';
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _isDeletingGemini = false;
+        _geminiActionMessage = error is OperationalApiException
+            ? error.message
+            : 'تعذر حذف مفتاح Gemini.';
+      });
+    }
+  }
+
+  Future<void> _testGeminiConnection() async {
+    setState(() {
+      _isTestingGemini = true;
+      _geminiActionMessage = null;
+    });
+
+    try {
+      await widget.apiService.testGeminiConnection();
+      if (!mounted) return;
+      setState(() {
+        _isTestingGemini = false;
+        _geminiActionMessage = 'تم اختبار الاتصال بنجاح.';
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _isTestingGemini = false;
+        _geminiActionMessage = error is OperationalApiException
+            ? error.message
+            : 'تعذر اختبار اتصال Gemini.';
+      });
+    }
+  }
+
+  String _userValue(Map<String, dynamic> user, List<String> names) {
+    for (final name in names) {
+      final value = user[name];
+      if (value != null) return value.toString();
+    }
+    return '-';
+  }
+
+  String _screenLabel(String key) {
+    switch (key) {
+      case 'customers':
+        return 'العملاء';
+      case 'employees':
+        return 'الموظفون';
+      case 'suppliers':
+        return 'الموردون';
+      case 'statements_messages':
+        return 'الكشوف والرسائل';
+      case 'revenue':
+        return 'إيرادات المعمل';
+      case 'settings':
+        return 'الإعدادات';
+      default:
+        return key;
+    }
+  }
+
+  Future<void> _showCreateUserDialog() async {
+    final userNameController = TextEditingController();
+    final displayNameController = TextEditingController();
+    final passwordController = TextEditingController();
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: const Text('إنشاء مستخدم'),
+          content: SizedBox(
+            width: 420,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: userNameController,
+                    decoration: const InputDecoration(labelText: 'اسم المستخدم'),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: displayNameController,
+                    decoration: const InputDecoration(labelText: 'الاسم الظاهر'),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: passwordController,
+                    obscureText: true,
+                    decoration: const InputDecoration(labelText: 'كلمة المرور'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('إلغاء'),
+            ),
+            FilledButton(
+              onPressed: _isSavingUser
+                  ? null
+                  : () async {
+                      final userName = userNameController.text.trim();
+                      final displayName = displayNameController.text.trim();
+                      final password = passwordController.text;
+                      if (userName.isEmpty || password.length < 8) {
+                        setState(() => _userActionMessage =
+                            'اسم المستخدم مطلوب وكلمة المرور لا تقل عن 8 أحرف.');
+                        Navigator.of(dialogContext).pop();
+                        return;
+                      }
+
+                      setState(() {
+                        _isSavingUser = true;
+                        _userActionMessage = null;
+                      });
+                      try {
+                        await widget.apiService.createUser(
+                          userName: userName,
+                          displayName:
+                              displayName.isEmpty ? userName : displayName,
+                          password: password,
+                        );
+                        if (!mounted) return;
+                        await _loadUsers();
+                        if (!dialogContext.mounted) return;
+                        setState(() => _userActionMessage =
+                            'تم إنشاء المستخدم بنجاح.');
+                        Navigator.of(dialogContext).pop();
+                      } catch (error) {
+                        if (!mounted) return;
+                        if (!dialogContext.mounted) return;
+                        setState(() => _userActionMessage =
+                            error is OperationalApiException
+                                ? error.message
+                                : 'تعذر إنشاء المستخدم.');
+                        Navigator.of(dialogContext).pop();
+                      } finally {
+                        if (mounted) {
+                          setState(() => _isSavingUser = false);
+                        }
+                      }
+                    },
+              child: const Text('إنشاء'),
+            ),
+          ],
+        );
+      },
+    );
+
+    userNameController.dispose();
+    displayNameController.dispose();
+    passwordController.dispose();
+  }
+
+  Future<void> _showUserPermissionsDialog(
+      Map<String, dynamic> user) async {
+    final userId = _userValue(user, const ['Id', 'id']);
+    final userName = _userValue(user, const ['UserName', 'userName']);
+    if (userId == '-' || userName == 'yasin') {
+      return;
+    }
+
+    var isActive = user['IsActive'] == true || user['isActive'] == true;
+    Set<String> screenKeys = <String>{};
+    try {
+      screenKeys = (await widget.apiService.fetchUserScreens(userId: userId))
+          .toSet();
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _userActionMessage =
+          error is OperationalApiException
+              ? error.message
+              : 'تعذر تحميل صلاحيات المستخدم.');
+      return;
+    }
+
+    if (!mounted || !context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AlertDialog(
+              title: Text(userName),
+              content: SizedBox(
+                width: 420,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        value: isActive,
+                        onChanged: (value) =>
+                            setDialogState(() => isActive = value),
+                        title: const Text('حساب نشط'),
+                      ),
+                      const Divider(),
+                      for (final key in const <String>[
+                        'customers',
+                        'employees',
+                        'suppliers',
+                        'statements_messages',
+                        'revenue',
+                        'settings',
+                      ])
+                        CheckboxListTile(
+                          contentPadding: EdgeInsets.zero,
+                          value: screenKeys.contains(key),
+                          onChanged: (value) {
+                            setDialogState(() {
+                              if (value == true) {
+                                screenKeys.add(key);
+                              } else {
+                                screenKeys.remove(key);
+                              }
+                            });
+                          },
+                          title: Text(_screenLabel(key)),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: const Text('إلغاء'),
+                ),
+                FilledButton(
+                  onPressed: _isSavingUser
+                      ? null
+                      : () async {
+                          setState(() {
+                            _isSavingUser = true;
+                            _userActionMessage = null;
+                          });
+                          try {
+                            await widget.apiService.toggleUserStatus(
+                              userId: userId,
+                              isActive: isActive,
+                            );
+                            await widget.apiService.saveUserScreens(
+                              userId: userId,
+                              screenKeys: screenKeys.toList(growable: false),
+                            );
+                            await _loadUsers();
+                            if (!mounted) return;
+                            if (!dialogContext.mounted) return;
+                            setState(() => _userActionMessage =
+                                'تم حفظ حالة المستخدم وصلاحيات الشاشات.');
+                            Navigator.of(dialogContext).pop();
+                          } catch (error) {
+                            if (!mounted) return;
+                            if (!dialogContext.mounted) return;
+                            setState(() => _userActionMessage =
+                                error is OperationalApiException
+                                    ? error.message
+                                    : 'تعذر حفظ صلاحيات المستخدم.');
+                            Navigator.of(dialogContext).pop();
+                          } finally {
+                            if (mounted) {
+                              setState(() => _isSavingUser = false);
+                            }
+                          }
+                        },
+                  child: const Text('حفظ'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
   }
 
   Future<void> _previewReset() async {
@@ -391,6 +790,152 @@ class SettingsModuleViewState extends State<SettingsModuleView> {
             _settingsGroupCard(title: 'إعدادات الرسائل', group: 'messages'),
             const SizedBox(height: 12),
             _settingsGroupCard(title: 'إعدادات النظام', group: 'system'),
+            if (widget.authController?.currentUser?.isOwner == true) ...[
+              const SizedBox(height: 12),
+              OperationalSectionCard(
+                title: 'إعدادات الذكاء الاصطناعي Gemini',
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          _geminiConfigured
+                              ? Icons.check_circle_rounded
+                              : Icons.error_outline_rounded,
+                          color: _geminiConfigured
+                              ? Colors.green
+                              : Theme.of(context).colorScheme.error,
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          'الحالة: ${_geminiConfigured ? 'مهيأ' : 'غير مهيأ'}',
+                          style: Theme.of(context).textTheme.titleSmall,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: _geminiKeyController,
+                      obscureText: true,
+                      enableSuggestions: false,
+                      autocorrect: false,
+                      decoration: const InputDecoration(
+                        labelText: 'مفتاح Gemini API',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    if (_isGeminiLoading)
+                      const LinearProgressIndicator()
+                    else
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          FilledButton.icon(
+                            onPressed: _isSavingGemini
+                                ? null
+                                : _saveGeminiKey,
+                            icon: const Icon(Icons.save_rounded),
+                            label: Text(
+                              _geminiConfigured
+                                  ? 'استبدال المفتاح'
+                                  : 'حفظ المفتاح',
+                            ),
+                          ),
+                          if (_geminiConfigured)
+                            OutlinedButton.icon(
+                              onPressed: _isDeletingGemini
+                                  ? null
+                                  : _deleteGeminiKey,
+                              icon: const Icon(Icons.delete_outline_rounded),
+                              label: const Text('حذف المفتاح'),
+                            ),
+                          OutlinedButton.icon(
+                            onPressed: _isTestingGemini
+                                ? null
+                                : _testGeminiConnection,
+                            icon: _isTestingGemini
+                                ? const SizedBox.square(
+                                    dimension: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.cable_rounded),
+                            label: const Text('اختبار الاتصال'),
+                          ),
+                        ],
+                      ),
+                    if (_geminiActionMessage != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(_geminiActionMessage!),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              OperationalSectionCard(
+                title: 'المستخدمون والصلاحيات',
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: OutlinedButton.icon(
+                        onPressed:
+                            _isSavingUser ? null : _showCreateUserDialog,
+                        icon: const Icon(Icons.person_add_alt_rounded),
+                        label: const Text('إنشاء مستخدم'),
+                      ),
+                    ),
+                    if (_isLoadingUsers)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 12),
+                        child: LinearProgressIndicator(),
+                      ),
+                    if (_userActionMessage != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(_userActionMessage!),
+                      ),
+                    for (final user in _users)
+                      Builder(builder: (context) {
+                        final userName =
+                            _userValue(user, const ['UserName', 'userName']);
+                        final displayName =
+                            _userValue(user, const ['DisplayName', 'displayName']);
+                        final isActive =
+                            user['IsActive'] == true || user['isActive'] == true;
+                        final isOwner = userName.toLowerCase() == 'yasin';
+                        return ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: Icon(
+                            isOwner
+                                ? Icons.admin_panel_settings_rounded
+                                : isActive
+                                    ? Icons.person_rounded
+                                    : Icons.person_off_rounded,
+                          ),
+                          title: Text(displayName == '-' ? userName : displayName),
+                          subtitle: Text(
+                            isOwner
+                                ? 'المدير الرئيسي - كامل الصلاحيات'
+                                : '$userName - ${isActive ? 'نشط' : 'معطل'}',
+                          ),
+                          trailing: isOwner
+                              ? const Icon(Icons.lock_rounded)
+                              : const Icon(Icons.chevron_right_rounded),
+                          onTap: isOwner
+                              ? null
+                              : () => _showUserPermissionsDialog(user),
+                        );
+                      }),
+                  ],
+                ),
+              ),
+            ],
             if (_actionMessage != null) ...[
               const SizedBox(height: 12),
               Text(

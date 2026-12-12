@@ -89,6 +89,7 @@ class CustomerMonthlyPriceOfflineService {
 
   Future<int> pushPendingCustomerMonthlyPrices({
     required String baseUrl,
+    String authToken = '',
     required String userName,
     http.Client? client,
   }) async {
@@ -105,7 +106,10 @@ class CustomerMonthlyPriceOfflineService {
         Uri.parse('$baseUrl/api/customers/${record.customerId}/monthly-price'),
         headers: {
           'Content-Type': 'application/json',
-          'X-User-Name': userName,
+          if (authToken.isNotEmpty)
+            'Authorization': 'Bearer $authToken'
+          else
+            'X-User-Name': userName,
           'Idempotency-Key': record.idempotencyKey,
         },
         body: jsonEncode(<String, dynamic>{

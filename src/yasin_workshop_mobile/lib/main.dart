@@ -156,6 +156,12 @@ class _FoundationHomeScreenState extends State<FoundationHomeScreen> {
   late final AppConfig _authenticatedConfig = AppConfig(
     defaultUserName:
         widget.authController.currentUser?.userName ?? '',
+    authToken:
+        widget.authController.currentUser?.sessionToken ?? '',
+    isOwner:
+        widget.authController.currentUser?.isOwner ?? false,
+    allowedScreenKeys:
+        widget.authController.currentUser?.allowedScreenKeys ?? const [],
   );
   late final CustomerApiService _customerApiService = CustomerApiService(
     config: _authenticatedConfig,
@@ -181,56 +187,99 @@ class _FoundationHomeScreenState extends State<FoundationHomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final pages = <Widget>[
-      CustomerModuleView(
-        key: _customerModuleKey,
-        apiService: _customerApiService,
+    final currentUser = widget.authController.currentUser;
+    final isOwner = currentUser?.isOwner ?? false;
+    final allowedScreenKeys = currentUser?.allowedScreenKeys.toSet() ?? <String>{};
+    bool canAccess(String screenKey) => isOwner || allowedScreenKeys.contains(screenKey);
+
+    final navigationItems = <({
+      String key,
+      Widget page,
+      NavigationDestination destination,
+    })>[
+      (
+        key: 'customers',
+        page: CustomerModuleView(
+          key: _customerModuleKey,
+          apiService: _customerApiService,
+        ),
+        destination: const NavigationDestination(
+          icon: Icon(Icons.people_alt_rounded),
+          label: 'العملاء',
+        ),
       ),
-      EmployeeModuleView(
-        key: _employeeModuleKey,
-        apiService: _employeeApiService,
-        financialApiService: _employeeFinancialApiService,
-        baseUrl: _authenticatedConfig.baseUrl,
-        userName: _authenticatedConfig.defaultUserName,
+      (
+        key: 'employees',
+        page: EmployeeModuleView(
+          key: _employeeModuleKey,
+          apiService: _employeeApiService,
+          financialApiService: _employeeFinancialApiService,
+          baseUrl: _authenticatedConfig.baseUrl,
+          userName: _authenticatedConfig.defaultUserName,
+          authToken: _authenticatedConfig.authToken,
+        ),
+        destination: const NavigationDestination(
+          icon: Icon(Icons.badge_rounded),
+          label: 'الموظفون',
+        ),
       ),
-      SupplierModuleView(
-        apiService: _supplierApiService,
-        offlineService: _supplierOfflineService,
+      (
+        key: 'suppliers',
+        page: SupplierModuleView(
+          apiService: _supplierApiService,
+          offlineService: _supplierOfflineService,
+        ),
+        destination: const NavigationDestination(
+          icon: Icon(Icons.local_shipping_rounded),
+          label: 'الموردون',
+        ),
       ),
-      _MessagingAndStatementsView(
-        customerApiService: _customerApiService,
-        employeeApiService: _employeeApiService,
-        supplierApiService: _supplierApiService,
-        statementsApiService: _statementsApiService,
-        messagingApiService: _messagingApiService,
+      (
+        key: 'statements_messages',
+        page: _MessagingAndStatementsView(
+          customerApiService: _customerApiService,
+          employeeApiService: _employeeApiService,
+          supplierApiService: _supplierApiService,
+          statementsApiService: _statementsApiService,
+          messagingApiService: _messagingApiService,
+        ),
+        destination: const NavigationDestination(
+          icon: Icon(Icons.message_rounded),
+          label: 'الكشوف والرسائل',
+        ),
       ),
-      RevenueSummaryScreen(apiService: _customerApiService),
-      SettingsModuleView(apiService: _settingsApiService),
+      (
+        key: 'revenue',
+        page: RevenueSummaryScreen(apiService: _customerApiService),
+        destination: const NavigationDestination(
+          icon: Icon(Icons.trending_up_rounded),
+          label: 'إيرادات المعمل',
+        ),
+      ),
+      (
+        key: 'settings',
+        page: SettingsModuleView(
+          apiService: _settingsApiService,
+          authController: widget.authController,
+        ),
+        destination: const NavigationDestination(
+          icon: Icon(Icons.settings_rounded),
+          label: 'الإعدادات',
+        ),
+      ),
     ];
 
-    final destinations = const [
-      NavigationDestination(
-        icon: Icon(Icons.people_alt_rounded),
-        label: 'العملاء',
-      ),
-      NavigationDestination(icon: Icon(Icons.badge_rounded), label: 'الموظفون'),
-      NavigationDestination(
-        icon: Icon(Icons.local_shipping_rounded),
-        label: 'الموردون',
-      ),
-      NavigationDestination(
-        icon: Icon(Icons.message_rounded),
-        label: 'الكشوف والرسائل',
-      ),
-      NavigationDestination(
-        icon: Icon(Icons.trending_up_rounded),
-        label: 'إيرادات المعمل',
-      ),
-      NavigationDestination(
-        icon: Icon(Icons.settings_rounded),
-        label: 'الإعدادات',
-      ),
-    ];
+    final visibleItems = navigationItems
+        .where((item) => canAccess(item.key))
+        .toList(growable: false);
+    final pages = visibleItems.map((item) => item.page).toList(growable: false);
+    final destinations = visibleItems
+        .map((item) => item.destination)
+        .toList(growable: false);
+    final selectedIndex = pages.isEmpty
+        ? 0
+        : _selectedIndex.clamp(0, pages.length - 1);
+
 
     return Scaffold(
       appBar: AppBar(
@@ -238,12 +287,15 @@ class _FoundationHomeScreenState extends State<FoundationHomeScreen> {
         centerTitle: true,
         actions: [
           IconButton(
-            onPressed: () {
-              switch (_selectedIndex) {
-                case 0:
+            onPressed: () async {
+              await widget.authController.refreshSession();
+              if (!context.mounted || visibleItems.isEmpty) return;
+              final selectedKey = visibleItems[selectedIndex].key;
+              switch (selectedKey) {
+                case 'customers':
                   _customerModuleKey.currentState?._loadCustomers();
                   break;
-                case 1:
+                case 'employees':
                   _employeeModuleKey.currentState?._loadEmployees();
                   break;
                 default:
@@ -260,13 +312,24 @@ class _FoundationHomeScreenState extends State<FoundationHomeScreen> {
           ),
         ],
       ),
-      body: IndexedStack(index: _selectedIndex, children: pages),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _selectedIndex,
-        onDestinationSelected: (index) =>
-            setState(() => _selectedIndex = index),
-        destinations: destinations,
-      ),
+      body: switch (pages.length) {
+        0 => const Center(
+            child: Text(
+              'لا توجد شاشات متاحة لهذا الحساب. راجع المدير.',
+              textAlign: TextAlign.center,
+            ),
+          ),
+        1 => pages.first,
+        _ => IndexedStack(index: selectedIndex, children: pages),
+      },
+      bottomNavigationBar: pages.length >= 2
+          ? NavigationBar(
+              selectedIndex: selectedIndex,
+              onDestinationSelected: (index) =>
+                  setState(() => _selectedIndex = index),
+              destinations: destinations,
+            )
+          : null,
     );
   }
 
@@ -369,6 +432,7 @@ class CustomerModuleViewState extends State<CustomerModuleView> {
     try {
       await _paymentOfflineService.pushPendingPayments(
         baseUrl: widget.apiService.config.baseUrl,
+        authToken: widget.apiService.config.authToken,
         userName: widget.apiService.userName,
       );
       final customers = await widget.apiService.fetchCustomers(search: search);
@@ -763,6 +827,7 @@ class EmployeeModuleView extends StatefulWidget {
     this.offlineService,
     this.baseUrl = 'http://127.0.0.1:5200',
     this.userName = 'customer-sync-proof-user',
+    this.authToken = '',
   });
 
   final EmployeeApiServiceContract apiService;
@@ -770,6 +835,7 @@ class EmployeeModuleView extends StatefulWidget {
   final EmployeeOfflineService? offlineService;
   final String baseUrl;
   final String userName;
+  final String authToken;
 
   @override
   State<EmployeeModuleView> createState() => EmployeeModuleViewState();
@@ -809,18 +875,22 @@ class EmployeeModuleViewState extends State<EmployeeModuleView> {
 
       await _offlineService.pushPendingEmployees(
         baseUrl: widget.baseUrl,
+        authToken: widget.authToken,
         userName: widget.userName,
       );
       await _offlineService.pullEmployees(
         baseUrl: widget.baseUrl,
+        authToken: widget.authToken,
         userName: widget.userName,
       );
       await _financialOfflineService.pushPendingProduction(
         baseUrl: widget.baseUrl,
+        authToken: widget.authToken,
         userName: widget.userName,
       );
       await _financialOfflineService.pushPendingExpenses(
         baseUrl: widget.baseUrl,
+        authToken: widget.authToken,
         userName: widget.userName,
       );
       final remainingOperations =
@@ -2555,18 +2625,22 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
     try {
       await widget.offlineCustomerService.pushPendingCustomers(
         baseUrl: widget.apiService.config.baseUrl,
+        authToken: widget.apiService.config.authToken,
         userName: widget.apiService.userName,
       );
       await widget.offlinePieceBatchService.pushPendingPieceBatches(
         baseUrl: widget.apiService.config.baseUrl,
+        authToken: widget.apiService.config.authToken,
         userName: widget.apiService.userName,
       );
       await widget.offlinePieceBatchService.pullPieceBatches(
         baseUrl: widget.apiService.config.baseUrl,
+        authToken: widget.apiService.config.authToken,
         userName: widget.apiService.userName,
       );
       await widget.offlinePaymentService.pushPendingPayments(
         baseUrl: widget.apiService.config.baseUrl,
+        authToken: widget.apiService.config.authToken,
         userName: widget.apiService.userName,
       );
 

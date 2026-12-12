@@ -400,6 +400,7 @@ class EmployeeFinancialOfflineService {
 
   Future<int> pushPendingProduction({
     required String baseUrl,
+    String authToken = '',
     required String userName,
     http.Client? client,
   }) async {
@@ -417,7 +418,10 @@ class EmployeeFinancialOfflineService {
             Uri.parse('$baseUrl/api/employees/${payload['employeeId']}/production'),
             headers: {
               'Content-Type': 'application/json',
-              'X-User-Name': userName,
+              if (authToken.isNotEmpty)
+                'Authorization': 'Bearer $authToken'
+              else
+                'X-User-Name': userName,
               'Idempotency-Key': operation.idempotencyKey,
             },
             body: jsonEncode(<String, dynamic>{
@@ -452,6 +456,7 @@ class EmployeeFinancialOfflineService {
 
   Future<int> pushPendingExpenses({
     required String baseUrl,
+    String authToken = '',
     required String userName,
     http.Client? client,
   }) async {
@@ -469,7 +474,10 @@ class EmployeeFinancialOfflineService {
             Uri.parse('$baseUrl/api/employees/${payload['employeeId']}/expenses'),
             headers: {
               'Content-Type': 'application/json',
-              'X-User-Name': userName,
+              if (authToken.isNotEmpty)
+                'Authorization': 'Bearer $authToken'
+              else
+                'X-User-Name': userName,
               'Idempotency-Key': operation.idempotencyKey,
             },
             body: jsonEncode(<String, dynamic>{

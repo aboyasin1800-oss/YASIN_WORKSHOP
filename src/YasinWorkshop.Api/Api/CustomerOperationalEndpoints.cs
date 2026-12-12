@@ -509,7 +509,7 @@ public static class CustomerOperationalEndpoints
 
         app.MapGet("/api/revenue/piece-summary", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, CancellationToken cancellationToken) =>
         {
-            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "customers.read", cancellationToken);
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "revenue.read", cancellationToken);
             if (!auth.IsAuthorized)
             {
                 return Results.Forbid();
@@ -727,7 +727,7 @@ public static class CustomerOperationalEndpoints
 
         app.MapGet("/api/customers/{id:guid}/statement", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid id, [FromQuery] int year, [FromQuery] int month, CancellationToken cancellationToken) =>
         {
-            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "customers.read", cancellationToken);
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "statements.read", cancellationToken);
             if (!auth.IsAuthorized)
             {
                 return Results.Forbid();
@@ -745,7 +745,7 @@ public static class CustomerOperationalEndpoints
 
         app.MapGet("/api/customers/{id:guid}/statement/pdf", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, StatementPdfService pdfService, Guid id, [FromQuery] int year, [FromQuery] int month, CancellationToken cancellationToken) =>
         {
-            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "customers.read", cancellationToken);
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "statements.read", cancellationToken);
             if (!auth.IsAuthorized)
             {
                 return Results.Forbid();
@@ -825,20 +825,14 @@ public static class CustomerOperationalEndpoints
         string requiredPermission,
         CancellationToken cancellationToken)
     {
-        var actorUserName = httpContext.Request.Headers["X-User-Name"].FirstOrDefault();
-        if (string.IsNullOrWhiteSpace(actorUserName))
+        var screenKey = requiredPermission switch
         {
-            return (false, string.Empty);
-        }
+            "revenue.read" => "revenue",
+            "statements.read" => "statements_messages",
+            _ => "customers"
+        };
 
-        var user = await dbContext.Users.FirstOrDefaultAsync(x => x.UserName == actorUserName.Trim(), cancellationToken);
-        if (user is null || !user.IsActive)
-        {
-            return (false, string.Empty);
-        }
-
-        var isAuthorized = await userSecurityService.HasPermissionAsync(user.Id, requiredPermission);
-        return isAuthorized ? (true, user.UserName) : (false, string.Empty);
+        return await userSecurityService.AuthorizeAsync(httpContext, screenKey, false, cancellationToken);
     }
 
     public sealed record UpdateCustomerRequest
