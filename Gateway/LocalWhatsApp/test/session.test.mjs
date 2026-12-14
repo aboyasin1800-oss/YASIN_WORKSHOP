@@ -285,8 +285,31 @@ test('direct send result accepts only result.id._serialized', async () => {
   driver.client = { sendMessage: async () => ({ id: { _serialized: '   ' } }) };
   assert.equal(await driver.send({ recipient: '967777123456', text: 'empty' }), null);
 
+  driver.client = { sendMessage: async () => ({ id: { _serialized: 'customer-id-33' } }) };
+  assert.equal(await driver.send({ recipient: '967777123456', text: 'correlation-id-not-provider-id' }), null);
+
   driver.client = { sendMessage: async () => ({ id: { id: 'not-serialized-provider-id' } }) };
   assert.equal(await driver.send({ recipient: '967777123456', text: 'id-only' }), null);
+
+  driver.client = { sendMessage: async () => ({
+    id: {
+      fromMe: true,
+      remote: { _serialized: '967777123456@c.us' },
+      id: '3EB0actual123',
+      _serialized: 'true_967777123456@c.us_3EB0actual123',
+    },
+  }) };
+  assert.equal(await driver.send({ recipient: '967777123456', text: 'installed-package-shape' }), 'true_967777123456@c.us_3EB0actual123');
+
+  driver.client = { sendMessage: async () => ({
+    id: {
+      fromMe: true,
+      remote: { _serialized: '967777123456@c.us' },
+      id: '3EB0dollar1',
+      $1: 'wamid.dollar1.official',
+    },
+  }) };
+  assert.equal(await driver.send({ recipient: '967777123456', text: 'dollar1-package-shape' }), 'wamid.dollar1.official');
 });
 
 test('message_create rejects fromMe=false, wrong recipient, and wrong text', async () => {
@@ -537,6 +560,37 @@ test('send exception is recovered only when an official message_create follows',
   });
 
   assert.equal(await sendPromise, 'wamid.post-send.official');
+});
+
+test('pending sendMessage call accepts a later official event and times out without proof', async () => {
+  const driver = new WebDriver('test-data');
+  driver.confirmationTimeoutMs = 20;
+  const client = new EventEmitter();
+  let resolveSendCall;
+  client.sendMessage = () => new Promise(resolve => { resolveSendCall = resolve; });
+  driver.client = client;
+
+  const confirmed = driver.send({
+    recipient: '967777123456',
+    text: 'event-wins-before-send-return',
+    customerMessageId: 74,
+  });
+  client.emit('message_create', {
+    fromMe: true,
+    body: 'event-wins-before-send-return',
+    to: { _serialized: '967777123456@c.us' },
+    id: { fromMe: true, remote: { _serialized: '967777123456@c.us' }, id: 'pending-return-id', _serialized: 'wamid.pending.return' },
+  });
+  assert.equal(await confirmed, 'wamid.pending.return');
+  assert.equal(typeof resolveSendCall, 'function');
+
+  const unconfirmedDriver = new WebDriver('test-data');
+  unconfirmedDriver.confirmationTimeoutMs = 20;
+  unconfirmedDriver.client = {
+    sendMessage: () => new Promise(() => {}),
+  };
+  assert.equal(await unconfirmedDriver.send({ recipient: '967777123456', text: 'no-proof-pending' }), null);
+  assert.equal(unconfirmedDriver.lastSendCallState, 'pending');
 });
 
 test('concurrent same-text sends are not correlated across customer ids', async () => {

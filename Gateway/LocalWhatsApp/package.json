@@ -3,7 +3,9 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=24 <25" },
+  "engines": {
+    "node": ">=24 <25"
+  },
   "scripts": {
     "build": "node scripts/check.mjs",
     "test": "node --test test/*.test.mjs",
@@ -11,8 +13,8 @@
     "owner": "node src/owner.mjs"
   },
   "dependencies": {
-    "whatsapp-web.js": "1.34.7",
-    "qrcode": "1.5.4"
+    "qrcode": "1.5.4",
+    "whatsapp-web.js": "1.34.8"
   },
   "overrides": {
     "puppeteer": "25.16.0"

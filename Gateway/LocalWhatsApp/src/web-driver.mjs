@@ -194,6 +194,14 @@ export class WebDriver extends EventEmitter {
       }));
       return;
     }
+    console.error(JSON.stringify({
+      marker: 'LOCAL_WA_SAFE_OBSERVABILITY',
+      stage: 'whatsapp-confirmation-event',
+      eventType: 'message_create',
+      seenAtUtc: utcDiagnosticNow(),
+      providerReferencePresent: null,
+      correlationIdPresent: this.pendingCustomerMessageId != null,
+    }));
     const providerMessageId = extractProviderMessageId(message);
     if (!providerMessageId) {
       console.error(JSON.stringify({
@@ -216,6 +224,15 @@ export class WebDriver extends EventEmitter {
     const eventCustomerMessageId = this.pendingCustomerMessageId == null
       ? null
       : String(this.pendingCustomerMessageId);
+
+    console.error(JSON.stringify({
+      marker: 'LOCAL_WA_SAFE_OBSERVABILITY',
+      stage: 'whatsapp-confirmation-event',
+      eventType: 'message_create',
+      seenAtUtc: utcDiagnosticNow(),
+      providerReferencePresent: true,
+      correlationIdPresent: eventCustomerMessageId !== null,
+    }));
 
     this.recentOfficialMessageCreates = this.recentOfficialMessageCreates.filter(item => Date.now() - item.createdAt < this.confirmationTimeoutMs);
     this.recentOfficialMessageCreates.push({
@@ -272,6 +289,14 @@ export class WebDriver extends EventEmitter {
 
   handleOutgoingMessageAck(message, ack) {
     const providerMessageId = extractProviderMessageId(message);
+    console.error(JSON.stringify({
+      marker: 'LOCAL_WA_SAFE_OBSERVABILITY',
+      stage: 'whatsapp-confirmation-event',
+      eventType: 'message_ack',
+      seenAtUtc: utcDiagnosticNow(),
+      providerReferencePresent: Boolean(providerMessageId),
+      correlationIdPresent: this.pendingCustomerMessageId != null,
+    }));
     const ackValue = typeof ack === 'number' ? ack : Number(ack);
     this.lastAckDiagnostics = {
       ACK_RECEIVED: providerMessageId ? 'YES' : 'NO',
@@ -357,11 +382,13 @@ export class WebDriver extends EventEmitter {
       customerMessageId: normalizedCustomerMessageId,
     });
 
+    this.lastSendCallState = 'pending';
     this.lastSendDiagnostics = {
       SEND_MESSAGE_RETURNED: 'NO',
       RETURN_OBJECT_TYPE: 'null',
       MESSAGE_ID_PRESENT: 'NO',
       MESSAGE_ID_SERIALIZED_PRESENT: 'NO',
+      MESSAGE_ID_DOLLAR1_PRESENT: 'NO',
       MESSAGE_ID_ID_PRESENT: 'NO',
       EXTRACTED_PROVIDER_ID_PRESENT: 'NO',
       SEND_EXCEPTION_TYPE: null,
@@ -377,103 +404,158 @@ export class WebDriver extends EventEmitter {
       callShape: media ? 'client.sendMessage(chatId, media, { caption: text, sendSeen: false, waitUntilMsgSent: true })' : 'client.sendMessage(chatId, text)',
     }));
 
-    try {
-      const content = media ? mediaPayload : text;
-      console.error(JSON.stringify({ marker: 'LOCAL_WA_SAFE_OBSERVABILITY', stage: 'whatsapp-send-call', outcome: 'started', customerMessageIdPresent: normalizedCustomerMessageId !== null }));
-      const message = await this.client.sendMessage(chatId, content, sendOptions);
-      console.error(JSON.stringify({ marker: 'LOCAL_WA_SAFE_OBSERVABILITY', stage: 'whatsapp-send-call', outcome: 'returned', returnType: message === null ? 'null' : message === undefined ? 'undefined' : typeof message, hasMessageId: Boolean(message && typeof message === 'object' && 'id' in message) }));
-      this.lastSendDiagnostics.SEND_MESSAGE_RETURNED = message === undefined ? 'NO' : 'YES';
-      this.lastSendDiagnostics.RETURN_OBJECT_TYPE = message === null ? 'null' : message === undefined ? 'undefined' : Array.isArray(message) ? 'array' : typeof message;
+    const content = media ? mediaPayload : text;
+    const sendEnteredAtUtc = utcDiagnosticNow();
+    console.error(JSON.stringify({
+      marker: 'LOCAL_WA_SAFE_OBSERVABILITY',
+      stage: 'whatsapp-send-call-diagnostic',
+      outcome: 'entered',
+      enteredAtUtc: sendEnteredAtUtc,
+      customerMessageIdPresent: normalizedCustomerMessageId !== null,
+    }));
 
-      const providerMessageId = extractProviderMessageId(message);
-      this.lastSendDiagnostics.MESSAGE_ID_PRESENT = message && typeof message === 'object' && 'id' in message ? 'YES' : 'NO';
-      this.lastSendDiagnostics.MESSAGE_ID_SERIALIZED_PRESENT = typeof message?.id?._serialized === 'string' && isSafeProviderValue(message.id._serialized) ? 'YES' : 'NO';
-      this.lastSendDiagnostics.MESSAGE_ID_ID_PRESENT = typeof message?.id?.id === 'string' && isSafeProviderValue(message.id.id) ? 'YES' : 'NO';
-      this.lastSendDiagnostics.EXTRACTED_PROVIDER_ID_PRESENT = providerMessageId ? 'YES' : 'NO';
-      this.lastSendDiagnostics.SEND_EXCEPTION_TYPE = null;
-      if (providerMessageId) {
-        this.trackKnownProviderId(providerMessageId);
-        let request = null;
-        if (normalizedCustomerMessageId !== null) {
-          request = this.pendingConfirmations.find(item =>
-            !item.resolved
-            && item.customerMessageId === normalizedCustomerMessageId);
+    const sendCallPromise = (async () => {
+      try {
+        const message = await this.client.sendMessage(chatId, content, sendOptions);
+        this.lastSendCallState = 'returned';
+        const resultId = describeResultId(message);
+        this.lastSendDiagnostics.SEND_MESSAGE_RETURNED = message === undefined ? 'NO' : 'YES';
+        this.lastSendDiagnostics.RETURN_OBJECT_TYPE = message === null ? 'null' : message === undefined ? 'undefined' : Array.isArray(message) ? 'array' : typeof message;
+
+        const providerMessageId = extractProviderMessageId(message);
+        this.lastSendDiagnostics.MESSAGE_ID_PRESENT = resultId.idKeyNames.includes('id') ? 'YES' : 'NO';
+        this.lastSendDiagnostics.MESSAGE_ID_SERIALIZED_PRESENT = resultId.idFieldPresence._serialized ? 'YES' : 'NO';
+        this.lastSendDiagnostics.MESSAGE_ID_DOLLAR1_PRESENT = resultId.idFieldPresence.$1 ? 'YES' : 'NO';
+        this.lastSendDiagnostics.MESSAGE_ID_ID_PRESENT = resultId.idFieldPresence.id ? 'YES' : 'NO';
+        this.lastSendDiagnostics.EXTRACTED_PROVIDER_ID_PRESENT = providerMessageId ? 'YES' : 'NO';
+        this.lastSendDiagnostics.SEND_EXCEPTION_TYPE = null;
+
+        console.error(JSON.stringify({
+          marker: 'LOCAL_WA_SAFE_OBSERVABILITY',
+          stage: 'whatsapp-send-call-diagnostic',
+          outcome: 'returned',
+          returnedAtUtc: utcDiagnosticNow(),
+          returnKind: message === null ? 'null' : message === undefined ? 'undefined' : Array.isArray(message) ? 'array' : typeof message,
+          idKeyNames: resultId.idKeyNames,
+          idFieldPresence: resultId.idFieldPresence,
+          providerReferencePresent: Boolean(providerMessageId),
+        }));
+
+        if (providerMessageId) {
+          this.trackKnownProviderId(providerMessageId);
+          let request = null;
+          if (normalizedCustomerMessageId !== null) {
+            request = this.pendingConfirmations.find(item =>
+              !item.resolved
+              && item.customerMessageId === normalizedCustomerMessageId);
+          }
+          if (!request) {
+            request = this.pendingConfirmations.find(item =>
+              !item.resolved
+              && item.recipient === normalizeChatRecipient(recipient)
+              && item.text === String(text ?? '').trim()
+              && item.mediaSignature === (media ? `${media.mimeType}:${media.filename}:${Buffer.byteLength(media.base64, 'base64')}` : null));
+          }
+          if (request) {
+            request.resolved = true;
+            clearTimeout(request.timer);
+            this.pendingConfirmations = this.pendingConfirmations.filter(item => item !== request);
+            request.resolve(providerMessageId);
+          }
+          if (normalizedCustomerMessageId !== null) {
+            this.emit('provider-id', providerMessageId, normalizedCustomerMessageId);
+          }
         }
-        if (!request) {
-          request = this.pendingConfirmations.find(item =>
-            !item.resolved
-            && item.recipient === normalizeChatRecipient(recipient)
-            && item.text === String(text ?? '').trim()
-            && item.mediaSignature === (media ? `${media.mimeType}:${media.filename}:${Buffer.byteLength(media.base64, 'base64')}` : null));
-        }
-        if (request) {
-          request.resolved = true;
-          clearTimeout(request.timer);
-          this.pendingConfirmations = this.pendingConfirmations.filter(item => item !== request);
-          request.resolve(providerMessageId);
-        }
-        if (normalizedCustomerMessageId !== null) {
-          this.emit('provider-id', providerMessageId, normalizedCustomerMessageId);
-        }
+
+        return { kind: 'returned', providerMessageId };
+      } catch (error) {
+        this.lastSendCallState = 'exception';
+        this.lastSendDiagnostics.SEND_MESSAGE_RETURNED = 'NO';
+        this.lastSendDiagnostics.RETURN_OBJECT_TYPE = 'null';
+        this.lastSendDiagnostics.MESSAGE_ID_PRESENT = 'NO';
+        this.lastSendDiagnostics.MESSAGE_ID_SERIALIZED_PRESENT = 'NO';
+        this.lastSendDiagnostics.MESSAGE_ID_DOLLAR1_PRESENT = 'NO';
+        this.lastSendDiagnostics.MESSAGE_ID_ID_PRESENT = 'NO';
+        this.lastSendDiagnostics.EXTRACTED_PROVIDER_ID_PRESENT = 'NO';
+        this.lastSendDiagnostics.SEND_EXCEPTION_TYPE = error && typeof error === 'object' && 'name' in error && typeof error.name === 'string' ? error.name : (error instanceof Error ? 'Error' : String(error));
+        console.error(JSON.stringify({
+          marker: 'LOCAL_WA_SAFE_OBSERVABILITY',
+          stage: 'whatsapp-send-call-diagnostic',
+          outcome: 'exception',
+          exceptionAtUtc: utcDiagnosticNow(),
+          exceptionType: this.lastSendDiagnostics.SEND_EXCEPTION_TYPE,
+        }));
+        return { kind: 'exception', providerMessageId: null };
       }
+    })();
+
+    const raced = await Promise.race([
+      sendCallPromise,
+      confirmationWait.then(providerMessageId => ({ kind: 'confirmation', providerMessageId })),
+    ]);
+
+    if (raced.kind === 'confirmation') {
+      if (raced.providerMessageId) {
+        this.trackKnownProviderId(raced.providerMessageId);
+        if (normalizedCustomerMessageId !== null) {
+          this.emit('provider-id', raced.providerMessageId, normalizedCustomerMessageId);
+        }
+        this.lastSendDiagnostics.EXTRACTED_PROVIDER_ID_PRESENT = 'YES';
+      }
+      console.error(JSON.stringify({
+        marker: 'LOCAL_WA_SAFE_OBSERVABILITY',
+        stage: 'official-confirmation-result',
+        outcome: raced.providerMessageId ? 'sent' : 'unconfirmed',
+        trustedProviderIdPresent: Boolean(raced.providerMessageId),
+        confirmationAtUtc: raced.providerMessageId ? utcDiagnosticNow() : null,
+        timeoutAtUtc: raced.providerMessageId ? null : utcDiagnosticNow(),
+        sendCallStateAtResult: this.lastSendCallState,
+      }));
+      if (!raced.providerMessageId && this.lastSendCallState === 'pending') {
+        console.error(JSON.stringify({
+          marker: 'LOCAL_WA_SAFE_OBSERVABILITY',
+          stage: 'whatsapp-send-call-diagnostic',
+          outcome: 'timeout-before-return',
+          timeoutAtUtc: utcDiagnosticNow(),
+        }));
+      }
+      this.pendingCustomerMessageId = null;
+      return raced.providerMessageId;
+    }
+
+    if (raced.providerMessageId) {
+      this.lastSendDiagnostics.EXTRACTED_PROVIDER_ID_PRESENT = 'YES';
       console.error(JSON.stringify({
         marker: 'LOCAL_WA_SAFE_OBSERVABILITY',
         stage: 'whatsapp-send-result',
-        outcome: providerMessageId ? 'accepted' : 'unconfirmed',
-        providerMessageIdPresent: Boolean(providerMessageId),
+        outcome: 'accepted',
+        providerReferencePresent: true,
         hasMedia: Boolean(media),
+        returnedAtUtc: utcDiagnosticNow(),
       }));
-      if (providerMessageId) return providerMessageId;
-
-      const confirmedId = await confirmationWait;
-      if (confirmedId) {
-        this.trackKnownProviderId(confirmedId);
-        if (normalizedCustomerMessageId !== null) {
-          this.emit('provider-id', confirmedId, normalizedCustomerMessageId);
-        }
-      }
-      this.lastSendDiagnostics.EXTRACTED_PROVIDER_ID_PRESENT = confirmedId ? 'YES' : 'NO';
-      console.error(JSON.stringify({
-        marker: 'LOCAL_WA_SAFE_OBSERVABILITY',
-        stage: 'official-confirmation-result',
-        outcome: confirmedId ? 'sent' : 'unconfirmed',
-        trustedProviderIdPresent: Boolean(confirmedId),
-      }));
-      return confirmedId;
-    } catch (error) {
-      this.lastSendDiagnostics.SEND_MESSAGE_RETURNED = 'NO';
-      this.lastSendDiagnostics.RETURN_OBJECT_TYPE = 'null';
-      this.lastSendDiagnostics.MESSAGE_ID_PRESENT = 'NO';
-      this.lastSendDiagnostics.MESSAGE_ID_SERIALIZED_PRESENT = 'NO';
-      this.lastSendDiagnostics.MESSAGE_ID_ID_PRESENT = 'NO';
-      this.lastSendDiagnostics.EXTRACTED_PROVIDER_ID_PRESENT = 'NO';
-      this.lastSendDiagnostics.SEND_EXCEPTION_TYPE = error && typeof error === 'object' && 'name' in error && typeof error.name === 'string' ? error.name : (error instanceof Error ? 'Error' : String(error));
-      console.error(JSON.stringify({
-        marker: 'LOCAL_WA_SAFE_OBSERVABILITY',
-        stage: 'whatsapp-media-error',
-        hasMedia: Boolean(media),
-        outcome: 'error',
-        exceptionType: this.lastSendDiagnostics.SEND_EXCEPTION_TYPE,
-      }));
-
-      const confirmedId = await confirmationWait;
-      if (confirmedId) {
-        this.trackKnownProviderId(confirmedId);
-        if (normalizedCustomerMessageId !== null) {
-          this.emit('provider-id', confirmedId, normalizedCustomerMessageId);
-        }
-      }
-      this.lastSendDiagnostics.EXTRACTED_PROVIDER_ID_PRESENT = confirmedId ? 'YES' : 'NO';
-      console.error(JSON.stringify({
-        marker: 'LOCAL_WA_SAFE_OBSERVABILITY',
-        stage: 'official-confirmation-result',
-        outcome: confirmedId ? 'sent' : 'unconfirmed',
-        trustedProviderIdPresent: Boolean(confirmedId),
-      }));
-      return confirmedId;
-    } finally {
       this.pendingCustomerMessageId = null;
+      return raced.providerMessageId;
     }
+
+    const confirmedId = await confirmationWait;
+    if (confirmedId) {
+      this.trackKnownProviderId(confirmedId);
+      if (normalizedCustomerMessageId !== null) {
+        this.emit('provider-id', confirmedId, normalizedCustomerMessageId);
+      }
+    }
+    this.lastSendDiagnostics.EXTRACTED_PROVIDER_ID_PRESENT = confirmedId ? 'YES' : 'NO';
+    console.error(JSON.stringify({
+      marker: 'LOCAL_WA_SAFE_OBSERVABILITY',
+      stage: 'official-confirmation-result',
+      outcome: confirmedId ? 'sent' : 'unconfirmed',
+      trustedProviderIdPresent: Boolean(confirmedId),
+      confirmationAtUtc: confirmedId ? utcDiagnosticNow() : null,
+      timeoutAtUtc: confirmedId ? null : utcDiagnosticNow(),
+      sendCallStateAtResult: this.lastSendCallState,
+    }));
+    this.pendingCustomerMessageId = null;
+    return confirmedId;
   }
 
   waitForOfficialSendConfirmation({ recipient, text, media, customerMessageId }) {
@@ -501,6 +583,14 @@ export class WebDriver extends EventEmitter {
         },
         resolve,
         timer: setTimeout(() => {
+          console.error(JSON.stringify({
+            marker: 'LOCAL_WA_SAFE_OBSERVABILITY',
+            stage: 'confirmation-timeout',
+            outcome: 'expired',
+            timeoutMs: this.confirmationTimeoutMs,
+            timeoutAtUtc: utcDiagnosticNow(),
+            sendCallStateAtTimeout: this.lastSendCallState,
+          }));
           this.pendingConfirmations = this.pendingConfirmations.filter(item => item !== request);
           this.recentOfficialMessageCreates = this.recentOfficialMessageCreates.filter(item =>
             item.recipient !== request.recipient
@@ -610,14 +700,14 @@ function getEventTextCandidates(message) {
 function getEventRecipient(message) {
   if (!message || typeof message !== 'object') return null;
   return normalizeChatRecipient(
-    message?.to?._serialized ?? message?.to
-    ?? message?.from?._serialized ?? message?.from
-    ?? message?._data?.to?._serialized ?? message?._data?.to
-    ?? message?._data?.from?._serialized ?? message?._data?.from
-    ?? message?.message?.to?._serialized ?? message?.message?.to
-    ?? message?.message?.from?._serialized ?? message?.message?.from
-    ?? message?.data?.to?._serialized ?? message?.data?.to
-    ?? message?.data?.from?._serialized ?? message?.data?.from
+    message?.to?._serialized ?? message?.to?.$1 ?? message?.to
+    ?? message?.from?._serialized ?? message?.from?.$1 ?? message?.from
+    ?? message?._data?.to?._serialized ?? message?._data?.to?.$1 ?? message?._data?.to
+    ?? message?._data?.from?._serialized ?? message?._data?.from?.$1 ?? message?._data?.from
+    ?? message?.message?.to?._serialized ?? message?.message?.to?.$1 ?? message?.message?.to
+    ?? message?.message?.from?._serialized ?? message?.message?.from?.$1 ?? message?.message?.from
+    ?? message?.data?.to?._serialized ?? message?.data?.to?.$1 ?? message?.data?.to
+    ?? message?.data?.from?._serialized ?? message?.data?.from?.$1 ?? message?.data?.from
   );
 }
 
@@ -638,6 +728,7 @@ function deriveOutgoingFromMe(message) {
 function normalizeChatRecipient(value) {
   if (value && typeof value === 'object') {
     value = value._serialized
+      ?? value.$1
       ?? value._id
       ?? (typeof value.toString === 'function' ? value.toString() : null)
       ?? (typeof value.user === 'string' && typeof value.server === 'string' ? `${value.user}@${value.server}` : null);
@@ -692,6 +783,39 @@ function isOfficialProviderIdCandidate(value) {
     || /^true_[^_]+_[^_]+$/.test(normalized);
 }
 
+function utcDiagnosticNow() {
+  return new Date().toISOString();
+}
+
+function describeResultId(message) {
+  if (!message || typeof message !== 'object') {
+    return { idKeyNames: [], idFieldPresence: { _serialized: false, $1: false, id: false, remote: false, fromMe: false } };
+  }
+  const directId = message.id && typeof message.id === 'object' ? message.id : null;
+  const nestedId = message._data?.id && typeof message._data.id === 'object'
+    ? message._data.id
+    : message.data?.id && typeof message.data.id === 'object'
+      ? message.data.id
+      : message.message?.id && typeof message.message.id === 'object'
+        ? message.message.id
+        : null;
+  const idObject = directId ?? nestedId;
+  if (!idObject) {
+    return { idKeyNames: [], idFieldPresence: { _serialized: false, $1: false, id: false, remote: false, fromMe: false } };
+  }
+  const remote = idObject.remote;
+  return {
+    idKeyNames: Object.keys(idObject),
+    idFieldPresence: {
+      _serialized: typeof idObject._serialized === 'string',
+      $1: typeof idObject.$1 === 'string',
+      id: typeof idObject.id === 'string',
+      remote: typeof remote === 'string' || (remote !== null && typeof remote === 'object'),
+      fromMe: typeof idObject.fromMe === 'boolean',
+    },
+  };
+}
+
 function extractProviderMessageId(message) {
   if (!message || typeof message !== 'object') return null;
   if (message.fromMe === false || message._data?.fromMe === false) return null;
@@ -709,23 +833,28 @@ function extractProviderMessageId(message) {
   for (const value of officialCandidates) {
     if (typeof value !== 'string') continue;
     const normalized = value.trim();
-    if (isSafeProviderValue(normalized)) return normalized;
+    if (isOfficialProviderIdCandidate(normalized) && isSafeProviderValue(normalized)) return normalized;
   }
 
   const nestedCandidates = [
     message.message?.id?._serialized,
+    message.message?.id?.$1,
     message.message?._serialized,
     message.data?.message?.id?._serialized,
+    message.data?.message?.id?.$1,
     message.data?.id?._serialized,
+    message.data?.id?.$1,
     typeof message.data?.id === 'string' ? message.data.id : null,
     message._data?.id?._serialized,
+    message._data?.id?.$1,
     typeof message._data?.id === 'string' ? message._data.id : null,
     message._data?.message?.id?._serialized,
+    message._data?.message?.id?.$1,
   ];
   for (const value of nestedCandidates) {
     if (typeof value !== 'string') continue;
     const normalized = value.trim();
-    if (isSafeProviderValue(normalized)) return normalized;
+    if (isOfficialProviderIdCandidate(normalized) && isSafeProviderValue(normalized)) return normalized;
   }
 
   const idContainers = [
