@@ -8,6 +8,7 @@ import 'core/app_config.dart';
 import 'core/auth/auth_session.dart';
 import 'core/offline/local_sync_store.dart';
 import 'core/operational_currency.dart';
+import 'core/operational_pdf_file_name.dart';
 import 'core/offline/sync_models.dart';
 import 'features/auth/login_screen.dart';
 import 'features/customers/models/customer.dart';
@@ -2262,7 +2263,7 @@ class _CustomerStatementDialogState extends State<_CustomerStatementDialog> {
         year: _year,
         month: _month,
       );
-      final fileName = 'customer-statement-${widget.customer.id}-${_year}-${_month.toString().padLeft(2, '0')}.pdf';
+      final fileName = safePdfOwnerFileName(widget.customer.name);
       final file = File('${Directory.systemTemp.path}${Platform.pathSeparator}$fileName');
       await file.writeAsBytes(bytes, flush: true);
       await SharePlus.instance.share(ShareParams(

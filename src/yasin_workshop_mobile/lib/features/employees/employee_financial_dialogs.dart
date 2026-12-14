@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../core/operational_api_error.dart';
+import '../../core/operational_pdf_file_name.dart';
 import '../../core/operational_ui.dart';
 import 'models/employee.dart';
 import 'services/employee_financial_api_service.dart';
@@ -459,7 +460,7 @@ class _EmployeeStatementDialogState extends State<EmployeeStatementDialog> {
         year: _year,
         month: _month,
       );
-      fileName = 'employee-statement-${widget.employee.id}-${_year}-${_month.toString().padLeft(2, '0')}.pdf';
+      fileName = safePdfOwnerFileName(widget.employee.name);
       file = File('${Directory.systemTemp.path}${Platform.pathSeparator}$fileName');
       await file.writeAsBytes(bytes, flush: true);
     } catch (_) {
@@ -471,8 +472,6 @@ class _EmployeeStatementDialogState extends State<EmployeeStatementDialog> {
     }
 
     await SharePlus.instance.share(ShareParams(
-      title: 'مشاركة كشف الموظف',
-      subject: 'كشف الموظف - ${widget.employee.name}',
       files: <XFile>[XFile(file.path, name: fileName, mimeType: 'application/pdf')],
     ));
   }

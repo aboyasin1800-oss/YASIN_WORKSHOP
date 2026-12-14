@@ -640,7 +640,8 @@ public sealed class MessagingAutomationFoundationTests
         var pdf = await pdfService.CreateCustomerStatementAsync(customerId, 2026, 12);
 
         Assert.NotNull(pdf);
-        Assert.True(File.Exists(pdf!.FilePath));
+        Assert.Equal("عميل كشف PDF.pdf", pdf!.FileName);
+        Assert.True(File.Exists(pdf.FilePath));
         var bytes = await File.ReadAllBytesAsync(pdf.FilePath);
         Assert.True(bytes.Length > 1000);
         Assert.Equal((byte)'%', bytes[0]);
@@ -747,6 +748,8 @@ public sealed class MessagingAutomationFoundationTests
 
         Assert.NotNull(employeePdf);
         Assert.NotNull(supplierPdf);
+        Assert.Equal("موظف كشف PDF.pdf", employeePdf!.FileName);
+        Assert.Equal("مورد كشف PDF.pdf", supplierPdf!.FileName);
         foreach (var pdf in new[] { employeePdf!, supplierPdf! })
         {
             Assert.True(File.Exists(pdf.FilePath));
