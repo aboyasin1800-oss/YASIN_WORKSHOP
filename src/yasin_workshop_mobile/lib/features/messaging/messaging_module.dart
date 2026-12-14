@@ -723,8 +723,13 @@ class MessagingModuleViewState extends State<MessagingModuleView> {
                                           : 'حالة الجلسة: ${_value(_gatewayStatus!, const ['State', 'state'])}',
                                     ),
                                     trailing: OperationalStatusChip(
-                                      label: (_gatewayStatus?['gatewayHealthy'] == true ||
-                                              _gatewayStatus?['gatewayHealthy'] == 'true')
+                                      label: ((_gatewayStatus?['gatewayAvailable'] == true ||
+                                                  _gatewayStatus?['GatewayAvailable'] == true ||
+                                                  _gatewayStatus?['gatewayAvailable'] == 'true' ||
+                                                  _gatewayStatus?['GatewayAvailable'] == 'true')
+                                              ? true
+                                              : (_gatewayStatus?['gatewayHealthy'] == true ||
+                                                  _gatewayStatus?['gatewayHealthy'] == 'true'))
                                           ? 'Gateway متاح'
                                           : 'Gateway غير متاح',
                                     ),

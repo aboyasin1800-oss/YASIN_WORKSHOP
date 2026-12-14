@@ -1318,6 +1318,7 @@ class _CustomerAddPieceBatchScreenState
                           controller: piece.pageController,
                           focusNode: piece.pageFocus,
                           textInputAction: TextInputAction.next,
+                          keyboardType: TextInputType.number,
                           maxLength: 128,
                           onChanged: (_) => _onPieceFieldChanged(index),
                           onSubmitted: (_) {
@@ -1340,9 +1341,9 @@ class _CustomerAddPieceBatchScreenState
                         final fields = Row(
                           textDirection: Directionality.of(context),
                           children: [
-                            Expanded(flex: 17, child: nameField),
+                            Expanded(flex: 4, child: nameField),
                             const SizedBox(width: 8),
-                            Expanded(flex: 3, child: pageField),
+                            Expanded(flex: 1, child: pageField),
                           ],
                         );
 

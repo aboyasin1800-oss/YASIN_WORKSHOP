@@ -1187,6 +1187,54 @@ void main() {
     expect(find.textContaining('نص الرسالة: كشف عميل رسمي للاختبار'), findsOneWidget);
   });
 
+  testWidgets('WhatsApp Gateway badge stays available when session GatewayAvailable is true', (
+    tester,
+  ) async {
+    final client = _FakeClient({
+      'https://localhost:7262/api/messages/history': jsonEncode(const []),
+      'https://localhost:7262/api/messages/history/summary': jsonEncode({
+        'TotalCount': 0,
+        'SentCount': 0,
+        'PendingCount': 0,
+        'RetryScheduledCount': 0,
+        'UnconfirmedCount': 0,
+        'FailedCount': 0,
+      }),
+      'https://localhost:7262/api/messages/templates': jsonEncode(const []),
+      'https://localhost:7262/api/messages/whatsapp/gateway/status': jsonEncode({
+        'gatewayHealthy': false,
+        'State': 'Connected',
+        'Linked': true,
+        'LastError': 'SEND_UNCONFIRMED',
+        'ReadyToSend': true,
+        'GatewayAvailable': true,
+        'OwnerActionRequired': false,
+        'currentNumberMasked': '***1121',
+      }),
+    });
+    final service = MessagingApiService(
+      config: const AppConfig(
+        baseUrl: 'https://localhost:7262',
+        defaultUserName: 'yasin',
+      ),
+      client: client,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('ar'),
+        home: Scaffold(body: MessagingModuleView(apiService: service)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.textContaining('قناة واتساب').last);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Gateway متاح'), findsOneWidget);
+    expect(find.text('Gateway غير متاح'), findsNothing);
+  });
+
   testWidgets('WhatsApp channel displays exact not-ready reason for SEND_UNCONFIRMED', (
     tester,
   ) async {
