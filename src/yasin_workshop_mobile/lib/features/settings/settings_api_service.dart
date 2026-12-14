@@ -206,10 +206,17 @@ class SettingsApiService {
             message = 'مفتاح Gemini غير صالح أو غير مخول.';
           } else if (code == 'provider-timeout') {
             message = 'استغرق تحليل الصورة وقتًا أطول من المتوقع. حاول مرة أخرى.';
-          } else if (code == 'provider-error' ||
-              code == 'provider-model-unavailable' ||
-              code == 'provider-rate-limited' ||
-              code == 'invalid-provider-json') {
+          } else if (code == 'provider-quota' || code == 'provider-rate-limited') {
+            message = 'تم تجاوز حد Gemini أو حصة Free Tier. راجع إعداد الحصة.';
+          } else if (code == 'provider-model-unavailable') {
+            message = 'نموذج Gemini غير متاح حاليًا.';
+          } else if (code == 'provider-schema-unsupported') {
+            message = 'النموذج لا يدعم Structured Output للصورة حاليًا.';
+          } else if (code == 'provider-payload-invalid') {
+            message = 'تعذر إرسال صورة التحليل إلى Gemini بصورة صالحة.';
+          } else if (code == 'provider-network') {
+            message = 'تعذر الاتصال بخدمة Gemini. تحقق من الإنترنت وإعداد Gemini.';
+          } else if (code == 'provider-error' || code == 'invalid-provider-json') {
             message = 'تعذر الاتصال بخدمة Gemini. تحقق من الإنترنت وإعداد Gemini.';
           }
           throw OperationalApiException(response.statusCode, message.isEmpty ? 'تعذر اختبار اتصال Gemini.' : message);

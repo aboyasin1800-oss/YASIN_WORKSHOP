@@ -60,7 +60,36 @@ public sealed class CustomerPiecePageAnalysisService
 
     public static bool IsSupportedMimeType(string mimeType)
     {
-        return mimeType is "image/jpeg" or "image/png" or "image/webp";
+        return mimeType is "image/jpeg" or "image/jpg" or "image/png" or "image/webp";
+    }
+
+    public static string? DetectSupportedMimeType(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length >= 3 &&
+            bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF)
+        {
+            return "image/jpeg";
+        }
+
+        if (bytes.Length >= 8 &&
+            bytes[0] == 0x89 && bytes[1] == 0x50 &&
+            bytes[2] == 0x4E && bytes[3] == 0x47 &&
+            bytes[4] == 0x0D && bytes[5] == 0x0A &&
+            bytes[6] == 0x1A && bytes[7] == 0x0A)
+        {
+            return "image/png";
+        }
+
+        if (bytes.Length >= 12 &&
+            bytes[0] == 0x52 && bytes[1] == 0x49 &&
+            bytes[2] == 0x46 && bytes[3] == 0x46 &&
+            bytes[8] == 0x57 && bytes[9] == 0x45 &&
+            bytes[10] == 0x42 && bytes[11] == 0x50)
+        {
+            return "image/webp";
+        }
+
+        return null;
     }
 }
 
@@ -77,13 +106,18 @@ public sealed class PiecePageAnalysisValidationException : Exception
 
 public sealed class PiecePageAnalysisProviderException : Exception
 {
-    public PiecePageAnalysisProviderException(string code, string message)
+    public PiecePageAnalysisProviderException(
+        string code,
+        string message,
+        int? providerStatusCode = null)
         : base(message)
     {
         Code = code;
+        ProviderStatusCode = providerStatusCode;
     }
 
     public string Code { get; }
+    public int? ProviderStatusCode { get; }
 }
 
 public sealed class GeminiPiecePageImageProvider : IPiecePageImageProvider
@@ -151,9 +185,9 @@ public sealed class GeminiPiecePageImageProvider : IPiecePageImageProvider
                         },
                         new
                         {
-                            inlineData = new
+                            inline_data = new
                             {
-                                mimeType,
+                                mime_type = mimeType,
                                 data = Convert.ToBase64String(imageBuffer.ToArray())
                             }
                         }
@@ -212,7 +246,14 @@ public sealed class GeminiPiecePageImageProvider : IPiecePageImageProvider
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new PiecePageAnalysisProviderException("provider-timeout", "انتهت مهلة تحليل الصورة.");
+            throw new PiecePageAnalysisProviderException("provider-timeout", "انتهت مهلة تحليل الصورة.", 504);
+        }
+        catch (HttpRequestException)
+        {
+            throw new PiecePageAnalysisProviderException(
+                "provider-network",
+                "تعذر الوصول إلى خدمة Gemini عبر الشبكة.",
+                null);
         }
 
         using (response)
@@ -220,39 +261,129 @@ public sealed class GeminiPiecePageImageProvider : IPiecePageImageProvider
             if (!response.IsSuccessStatusCode)
             {
                 var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
-                var lowerBody = responseBody.ToLowerInvariant();
-                if (response.StatusCode is System.Net.HttpStatusCode.BadRequest
-                    or System.Net.HttpStatusCode.Unauthorized
-                    or System.Net.HttpStatusCode.Forbidden)
-                {
-                    if (lowerBody.Contains("api key") ||
-                        lowerBody.Contains("api_key") ||
-                        lowerBody.Contains("apikey") ||
-                        lowerBody.Contains("permission denied") ||
-                        lowerBody.Contains("unauthorized") ||
-                        lowerBody.Contains("invalid authentication"))
-                    {
-                        throw new PiecePageAnalysisProviderException(
-                            "provider-invalid-key",
-                            "مفتاح Gemini غير صالح أو غير مخول.");
-                    }
-                }
-
-                throw response.StatusCode switch
-                {
-                    System.Net.HttpStatusCode.TooManyRequests =>
-                        new PiecePageAnalysisProviderException("provider-rate-limited", "الخدمة مشغولة حاليًا. حاول مرة أخرى."),
-                    System.Net.HttpStatusCode.RequestTimeout =>
-                        new PiecePageAnalysisProviderException("provider-timeout", "انتهت مهلة تحليل الصورة."),
-                    System.Net.HttpStatusCode.GatewayTimeout =>
-                        new PiecePageAnalysisProviderException("provider-timeout", "انتهت مهلة تحليل الصورة."),
-                    _ => new PiecePageAnalysisProviderException("provider-error", "تعذر تحليل الصورة حاليًا.")
-                };
+                throw ClassifyGeminiError(response.StatusCode, responseBody);
             }
 
             var responseJson = await response.Content.ReadAsStringAsync(cancellationToken);
             return ParseGeminiResponse(responseJson);
         }
+    }
+
+    public static PiecePageAnalysisProviderException ClassifyGeminiError(
+        System.Net.HttpStatusCode statusCode,
+        string? responseBody)
+    {
+        var lowerBody = responseBody?.ToLowerInvariant() ?? string.Empty;
+        var status = (int)statusCode;
+
+        if ((statusCode is System.Net.HttpStatusCode.BadRequest
+            or System.Net.HttpStatusCode.Unauthorized
+            or System.Net.HttpStatusCode.Forbidden) &&
+            (lowerBody.Contains("api key") ||
+             lowerBody.Contains("api_key") ||
+             lowerBody.Contains("apikey") ||
+             lowerBody.Contains("permission denied") ||
+             lowerBody.Contains("unauthenticated") ||
+             lowerBody.Contains("invalid authentication") ||
+             lowerBody.Contains("api_key_invalid") ||
+             lowerBody.Contains("api_key_invalid")))
+        {
+            return new PiecePageAnalysisProviderException(
+                "provider-invalid-key",
+                "مفتاح Gemini غير صالح أو غير مخول.",
+                status);
+        }
+
+        if (statusCode == System.Net.HttpStatusCode.TooManyRequests ||
+            lowerBody.Contains("resource_exhausted") ||
+            lowerBody.Contains("quota") ||
+            lowerBody.Contains("free tier") ||
+            lowerBody.Contains("rate limit") ||
+            lowerBody.Contains("too many requests"))
+        {
+            return new PiecePageAnalysisProviderException(
+                "provider-quota",
+                "تم تجاوز حد Gemini أو حصة Free Tier.",
+                status);
+        }
+
+        if (statusCode == System.Net.HttpStatusCode.NotFound ||
+            (lowerBody.Contains("not found") &&
+             (lowerBody.Contains("model") || lowerBody.Contains("generatecontent"))) ||
+            lowerBody.Contains("model not found") ||
+            lowerBody.Contains("model_not_found"))
+        {
+            return new PiecePageAnalysisProviderException(
+                "provider-model-unavailable",
+                "نموذج Gemini غير متاح حاليًا.",
+                status);
+        }
+
+        if (statusCode is System.Net.HttpStatusCode.BadRequest
+            or System.Net.HttpStatusCode.UnprocessableEntity)
+        {
+            if (lowerBody.Contains("response_schema") ||
+                lowerBody.Contains("response_mime_type") ||
+                lowerBody.Contains("response mime") ||
+                lowerBody.Contains("structured output") ||
+                lowerBody.Contains("json schema") ||
+                lowerBody.Contains("schema") && lowerBody.Contains("support"))
+            {
+                return new PiecePageAnalysisProviderException(
+                    "provider-schema-unsupported",
+                    "النموذج لا يدعم Structured Output للصورة حاليًا.",
+                    status);
+            }
+
+            if (lowerBody.Contains("inline_data") ||
+                lowerBody.Contains("image input") ||
+                lowerBody.Contains("image data") ||
+                lowerBody.Contains("mime type") ||
+                lowerBody.Contains("payload") ||
+                lowerBody.Contains("invalid image"))
+            {
+                return new PiecePageAnalysisProviderException(
+                    "provider-payload-invalid",
+                    "تعذر إرسال صورة التحليل إلى Gemini بصورة صالحة.",
+                    status);
+            }
+
+            return new PiecePageAnalysisProviderException(
+                "provider-payload-invalid",
+                "طلب التحليل إلى Gemini غير صالح.",
+                status);
+        }
+
+        if (statusCode == (System.Net.HttpStatusCode)413)
+        {
+            return new PiecePageAnalysisProviderException(
+                "provider-payload-invalid",
+                "حجم صورة التحليل كبير جدًا.",
+                status);
+        }
+
+        if (statusCode is System.Net.HttpStatusCode.RequestTimeout
+            or System.Net.HttpStatusCode.GatewayTimeout)
+        {
+            return new PiecePageAnalysisProviderException(
+                "provider-timeout",
+                "استغرق تحليل Gemini وقتًا أطول من المتوقع.",
+                status);
+        }
+
+        if (statusCode is System.Net.HttpStatusCode.BadGateway
+            or System.Net.HttpStatusCode.ServiceUnavailable)
+        {
+            return new PiecePageAnalysisProviderException(
+                "provider-network",
+                "تعذر الوصول إلى خدمة Gemini عبر الشبكة.",
+                status);
+        }
+
+        return new PiecePageAnalysisProviderException(
+            "provider-error",
+            "فشل مزود Gemini دون تفاصيل آمنة إضافية.",
+            status);
     }
 
     public async Task TestConnectionAsync(CancellationToken cancellationToken)
@@ -266,7 +397,58 @@ public sealed class GeminiPiecePageImageProvider : IPiecePageImageProvider
                 "GEMINI_API_KEY_REQUIRED");
         }
 
-        await ResolveModelAsync(options, apiKey, cancellationToken);
+        var model = await ResolveModelAsync(options, apiKey, cancellationToken);
+        var payload = new
+        {
+            contents = new[]
+            {
+                new
+                {
+                    role = "user",
+                    parts = new[]
+                    {
+                        new { text = "Reply exactly: OK" }
+                    }
+                }
+            },
+            generationConfig = new
+            {
+                maxOutputTokens = 1
+            }
+        };
+
+        using var request = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"{options.BaseUrl.TrimEnd('/')}/v1beta/models/{Uri.EscapeDataString(model)}:generateContent");
+        request.Headers.Add("x-goog-api-key", apiKey);
+        request.Content = new StringContent(
+            JsonSerializer.Serialize(payload),
+            Encoding.UTF8,
+            "application/json");
+
+        using var client = _httpClientFactory.CreateClient("YasinWorkshop.Gemini");
+        HttpResponseMessage response;
+        try
+        {
+            response = await client.SendAsync(request, cancellationToken);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new PiecePageAnalysisProviderException("provider-timeout", "انتهت مهلة تحليل Gemini.", 504);
+        }
+        catch (HttpRequestException)
+        {
+            throw new PiecePageAnalysisProviderException("provider-network", "تعذر الوصول إلى خدمة Gemini عبر الشبكة.");
+        }
+
+        using (response)
+        {
+            if (!response.IsSuccessStatusCode)
+            {
+                var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
+                throw ClassifyGeminiError(response.StatusCode, responseBody);
+            }
+        }
     }
 
     private async Task<string> ResolveModelAsync(
@@ -274,105 +456,126 @@ public sealed class GeminiPiecePageImageProvider : IPiecePageImageProvider
         string apiKey,
         CancellationToken cancellationToken)
     {
-        if (!string.IsNullOrWhiteSpace(options.Model))
-        {
-            return options.Model.Trim();
-        }
-
         using var request = new HttpRequestMessage(
             HttpMethod.Get,
             $"{options.BaseUrl.TrimEnd('/')}/v1beta/models");
         request.Headers.Add("x-goog-api-key", apiKey);
 
         using var client = _httpClientFactory.CreateClient("YasinWorkshop.Gemini");
-        using var response = await client.SendAsync(request, cancellationToken);
-        if (!response.IsSuccessStatusCode)
+        HttpResponseMessage response;
+        try
         {
-            var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
-            var lowerBody = responseBody.ToLowerInvariant();
-            if (response.StatusCode is System.Net.HttpStatusCode.BadRequest
-                or System.Net.HttpStatusCode.Unauthorized
-                or System.Net.HttpStatusCode.Forbidden)
+            response = await client.SendAsync(request, cancellationToken);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new PiecePageAnalysisProviderException("provider-timeout", "انتهت مهلة الاتصال بـGemini.", 504);
+        }
+        catch (HttpRequestException)
+        {
+            throw new PiecePageAnalysisProviderException("provider-network", "تعذر الوصول إلى خدمة Gemini عبر الشبكة.");
+        }
+
+        using (response)
+        {
+            if (!response.IsSuccessStatusCode)
             {
-                if (lowerBody.Contains("api key") ||
-                    lowerBody.Contains("api_key") ||
-                    lowerBody.Contains("apikey") ||
-                    lowerBody.Contains("permission denied") ||
-                    lowerBody.Contains("unauthorized") ||
-                    lowerBody.Contains("invalid authentication"))
+                var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
+                throw ClassifyGeminiError(response.StatusCode, responseBody);
+            }
+
+            var responseJson = await response.Content.ReadAsStringAsync(cancellationToken);
+            using var document = JsonDocument.Parse(responseJson);
+            if (!document.RootElement.TryGetProperty("models", out var models) ||
+                models.ValueKind != JsonValueKind.Array)
+            {
+                throw new PiecePageAnalysisProviderException(
+                    "provider-model-unavailable",
+                    "تعذر اختيار نموذج Gemini متاح حاليًا.");
+            }
+
+            var available = new List<(string Name, bool SupportsGenerateContent)>();
+            foreach (var model in models.EnumerateArray())
+            {
+                if (!model.TryGetProperty("name", out var nameElement) ||
+                    nameElement.ValueKind != JsonValueKind.String)
                 {
-                    throw new PiecePageAnalysisProviderException(
-                        "provider-invalid-key",
-                        "مفتاح Gemini غير صالح أو غير مخول.");
+                    continue;
                 }
+
+                var name = nameElement.GetString()?.Trim() ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(name))
+                {
+                    continue;
+                }
+
+                var supportsGenerate = false;
+                if (model.TryGetProperty("supportedGenerationMethods", out var methods) &&
+                    methods.ValueKind == JsonValueKind.Array)
+                {
+                    supportsGenerate = methods.EnumerateArray().Any(method =>
+                        method.ValueKind == JsonValueKind.String &&
+                        string.Equals(method.GetString(), "generateContent", StringComparison.OrdinalIgnoreCase));
+                }
+
+                available.Add((name, supportsGenerate));
             }
 
-            throw new PiecePageAnalysisProviderException(
-                "provider-model-unavailable",
-                "تعذر اختيار نموذج Gemini متاح حاليًا.");
-        }
+            var usable = available
+                .Where(model => model.SupportsGenerateContent &&
+                                model.Name.Contains("gemini", StringComparison.OrdinalIgnoreCase))
+                .Select(model => model.Name)
+                .ToList();
 
-        var responseJson = await response.Content.ReadAsStringAsync(cancellationToken);
-        using var document = JsonDocument.Parse(responseJson);
-        if (!document.RootElement.TryGetProperty("models", out var models) ||
-            models.ValueKind != JsonValueKind.Array)
-        {
-            throw new PiecePageAnalysisProviderException(
-                "provider-model-unavailable",
-                "تعذر اختيار نموذج Gemini متاح حاليًا.");
-        }
-
-        var available = new List<(string Name, bool SupportsGenerateContent)>();
-        foreach (var model in models.EnumerateArray())
-        {
-            if (!model.TryGetProperty("name", out var nameElement) ||
-                nameElement.ValueKind != JsonValueKind.String)
+            if (usable.Count == 0)
             {
-                continue;
+                throw new PiecePageAnalysisProviderException(
+                    "provider-model-unavailable",
+                    "لا يوجد نموذج Gemini يدعم إدخال الصور حاليًا.");
             }
 
-            var name = nameElement.GetString()?.Trim() ?? string.Empty;
-            if (string.IsNullOrWhiteSpace(name))
+            var selected = SelectGenerateContentModel(usable);
+            if (string.IsNullOrWhiteSpace(selected))
             {
-                continue;
+                throw new PiecePageAnalysisProviderException(
+                    "provider-model-unavailable",
+                    "لا يوجد نموذج Gemini متاح لإطار التحليل حاليًا.");
             }
 
-            var supportsGenerate = false;
-            if (model.TryGetProperty("supportedGenerationMethods", out var methods) &&
-                methods.ValueKind == JsonValueKind.Array)
-            {
-                supportsGenerate = methods.EnumerateArray().Any(method =>
-                    method.ValueKind == JsonValueKind.String &&
-                    string.Equals(method.GetString(), "generateContent", StringComparison.OrdinalIgnoreCase));
-            }
-
-            available.Add((name, supportsGenerate));
+            var slashIndex = selected.LastIndexOf('/');
+            return slashIndex >= 0 ? selected[(slashIndex + 1)..] : selected;
         }
+    }
 
-        var usable = available
-            .Where(model => model.SupportsGenerateContent &&
-                            model.Name.Contains("gemini", StringComparison.OrdinalIgnoreCase))
-            .Select(model => model.Name)
+    public static string? SelectGenerateContentModel(
+        IEnumerable<string> availableModels)
+    {
+        var names = availableModels
+            .Select(name => name.Trim())
+            .Where(name => name.Length > 0)
             .ToList();
 
-        if (usable.Count == 0)
+        var selected = names.FirstOrDefault(name =>
+            name.EndsWith("/gemini-3.8-flash", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(name, "gemini-3.8-flash", StringComparison.OrdinalIgnoreCase));
+
+        if (!string.IsNullOrWhiteSpace(selected))
         {
-            throw new PiecePageAnalysisProviderException(
-                "provider-model-unavailable",
-                "لا يوجد نموذج Gemini يدعم إدخال الصور حاليًا.");
+            var slashIndex = selected.LastIndexOf('/');
+            return slashIndex >= 0 ? selected[(slashIndex + 1)..] : selected;
         }
 
-        var preferred = usable
-            .FirstOrDefault(name => name.EndsWith("/gemini-2.5-flash", StringComparison.OrdinalIgnoreCase));
-        if (string.IsNullOrWhiteSpace(preferred))
+        selected = names.FirstOrDefault(name =>
+            name.EndsWith("/gemini-3.5-flash-lite", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(name, "gemini-3.5-flash-lite", StringComparison.OrdinalIgnoreCase));
+
+        if (!string.IsNullOrWhiteSpace(selected))
         {
-            preferred = usable.FirstOrDefault(name =>
-                name.Contains("flash", StringComparison.OrdinalIgnoreCase));
+            var slashIndex = selected.LastIndexOf('/');
+            return slashIndex >= 0 ? selected[(slashIndex + 1)..] : selected;
         }
 
-        var selected = string.IsNullOrWhiteSpace(preferred) ? usable[0] : preferred;
-        var slashIndex = selected.LastIndexOf('/');
-        return slashIndex >= 0 ? selected[(slashIndex + 1)..] : selected;
+        return null;
     }
 
     public static PiecePageAnalysisResponse ParseGeminiResponse(string responseJson)

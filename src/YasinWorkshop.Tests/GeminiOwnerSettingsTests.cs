@@ -170,6 +170,43 @@ public sealed class GeminiOwnerSettingsTests
 
         Assert.Equal("provider-invalid-key", exception.Code);
         Assert.Equal("مفتاح Gemini غير صالح أو غير مخول.", exception.Message);
+        Assert.DoesNotContain("AIza-invalid-owner-key", exception.Message);
+    }
+
+    [Fact]
+    public async Task GeminiProvider_TestConnectionAndAnalyzeUseSameModelAndKey()
+    {
+        var keyStore = new MemoryGeminiApiKeyStore("AIza-stored-owner-key");
+        var handler = new GeminiTestHttpMessageHandler();
+        var httpClientFactory = new GeminiTestHttpClientFactory(handler);
+        var options = Options.Create(new GeminiPieceAnalysisOptions
+        {
+            Model = "gemini-test-model",
+            BaseUrl = "https://api.test"
+        });
+        var provider = new GeminiPiecePageImageProvider(
+            httpClientFactory,
+            options,
+            keyStore);
+
+        await provider.TestConnectionAsync(CancellationToken.None);
+        Assert.Equal("AIza-stored-owner-key", handler.LastApiKeyHeader);
+        Assert.Contains("/gemini-test-model:generateContent", handler.LastRequestUri?.AbsoluteUri ?? string.Empty);
+
+        await using var stream = new MemoryStream(new byte[] { 0xFF, 0xD8, 0xFF, 0xE0 });
+        var result = await provider.AnalyzeAsync(
+            stream,
+            "image/jpeg",
+            CancellationToken.None);
+
+        Assert.Single(result.Rows);
+        Assert.Equal("AIza-stored-owner-key", handler.LastApiKeyHeader);
+        Assert.Contains("/gemini-test-model:generateContent", handler.LastRequestUri?.AbsoluteUri ?? string.Empty);
+        Assert.Contains("inline_data", handler.LastRequestBody ?? string.Empty);
+        Assert.Contains("mime_type", handler.LastRequestBody ?? string.Empty);
+        Assert.Contains("image/jpeg", handler.LastRequestBody ?? string.Empty);
+        Assert.DoesNotContain("inlineData", handler.LastRequestBody ?? string.Empty);
+        Assert.DoesNotContain("AIza-stored-owner-key", handler.LastRequestBody ?? string.Empty);
     }
 
     [Fact]
@@ -230,16 +267,16 @@ public sealed class GeminiOwnerSettingsTests
 
     private sealed class GeminiTestHttpClientFactory : IHttpClientFactory
     {
-        private readonly HttpClient _client;
+        private readonly HttpMessageHandler _handler;
 
         public GeminiTestHttpClientFactory(HttpMessageHandler handler)
         {
-            _client = new HttpClient(handler);
+            _handler = handler;
         }
 
         public HttpClient CreateClient(string name)
         {
-            return _client;
+            return new HttpClient(_handler, disposeHandler: false);
         }
     }
 
@@ -257,16 +294,40 @@ public sealed class GeminiOwnerSettingsTests
         }
 
         public string? LastApiKeyHeader { get; private set; }
+        public Uri? LastRequestUri { get; private set; }
+        public string? LastRequestBody { get; private set; }
 
-        protected override Task<HttpResponseMessage> SendAsync(
+        protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
             LastApiKeyHeader = request.Headers.TryGetValues("x-goog-api-key", out var values)
                 ? values.FirstOrDefault()
                 : null;
+            LastRequestUri = request.RequestUri;
+            if (request.Content is not null)
+            {
+                LastRequestBody = await request.Content.ReadAsStringAsync(cancellationToken);
+            }
 
-            var body = _body ?? """
+            var body = _body;
+            if (string.IsNullOrWhiteSpace(body) &&
+                request.Method == HttpMethod.Get &&
+                (request.RequestUri?.AbsolutePath.EndsWith("/v1beta/models", StringComparison.OrdinalIgnoreCase) == true))
+            {
+                body = """
+                {
+                  "models": [
+                    {
+                      "name": "models/gemini-test-model",
+                      "supportedGenerationMethods": ["generateContent"]
+                    }
+                  ]
+                }
+                """;
+            }
+
+            body ??= """
             {
               "candidates": [
                 {
@@ -282,10 +343,10 @@ public sealed class GeminiOwnerSettingsTests
             }
             """;
 
-            return Task.FromResult(new HttpResponseMessage(_statusCode)
+            return new HttpResponseMessage(_statusCode)
             {
                 Content = new StringContent(body, Encoding.UTF8, "application/json")
-            });
+            };
         }
     }
 }

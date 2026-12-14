@@ -169,13 +169,24 @@ public static class GeminiOwnerSettingsEndpoints
             }
             catch (PiecePageAnalysisProviderException error)
             {
+                var statusCode = error.Code switch
+                {
+                    "provider-quota" => StatusCodes.Status429TooManyRequests,
+                    "provider-model-unavailable" => StatusCodes.Status404NotFound,
+                    "provider-payload-invalid" or
+                    "provider-schema-unsupported" => StatusCodes.Status400BadRequest,
+                    "provider-timeout" => StatusCodes.Status504GatewayTimeout,
+                    _ => StatusCodes.Status502BadGateway
+                };
+
                 return Results.Json(
                     new
                     {
                         Code = error.Code,
-                        Message = error.Message
+                        Message = error.Message,
+                        ProviderStatusCode = error.ProviderStatusCode
                     },
-                    statusCode: StatusCodes.Status502BadGateway);
+                    statusCode: statusCode);
             }
         });
 

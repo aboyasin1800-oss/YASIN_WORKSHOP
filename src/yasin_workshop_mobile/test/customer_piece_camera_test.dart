@@ -29,9 +29,9 @@ void main() {
       final result = await service.analyzeImage(
         customerId: 'customer-1',
         image: XFile.fromData(
-          Uint8List.fromList(<int>[137, 80, 78, 71]),
-          name: 'page.png',
-          mimeType: 'image/png',
+          jpegBytes,
+          name: 'camera-tmp',
+          mimeType: 'application/octet-stream',
         ),
       );
 
@@ -39,6 +39,93 @@ void main() {
       expect(result.rows.last.status, PiecePageReviewStatus.uncertain);
       expect(client.lastRequest, isA<http.MultipartRequest>());
       expect((client.lastRequest as http.MultipartRequest).files, hasLength(1));
+      expect(
+        (client.lastRequest as http.MultipartRequest).files.single.contentType.mimeType,
+        'image/jpeg',
+      );
+    });
+
+    test('JPEG, PNG, and WebP signatures are accepted independently of names', () {
+      expect(detectSupportedImageMimeType(jpegBytes), 'image/jpeg');
+      expect(detectSupportedImageMimeType(pngBytes), 'image/png');
+      expect(detectSupportedImageMimeType(webpBytes), 'image/webp');
+      expect(detectSupportedImageMimeType(<int>[0x00, 0x01, 0x02, 0x03]), isNull);
+    });
+
+    test('extensionless JPEG name is sent with image/jpeg multipart type', () async {
+      final client = _AnalysisJsonClient(<String, dynamic>{'rows': const <dynamic>[]});
+      final service = CustomerPiecePageAnalysisService(
+        config: const AppConfig(baseUrl: 'https://api.test'),
+        client: client,
+      );
+
+      await service.analyzeImage(
+        customerId: 'customer-1',
+        image: XFile.fromData(
+          jpegBytes,
+          name: 'camera-photo',
+          mimeType: 'application/octet-stream',
+        ),
+      );
+
+      final request = client.lastRequest as http.MultipartRequest;
+      expect(request.files.single.filename, 'piece-page.jpg');
+      expect(request.files.single.contentType.mimeType, 'image/jpeg');
+    });
+
+    test('real PNG and WebP signatures produce supported multipart types', () async {
+      for (final sample in <({Uint8List bytes, String mime, String filename})>[
+        (bytes: pngBytes, mime: 'image/png', filename: 'piece-page.png'),
+        (bytes: webpBytes, mime: 'image/webp', filename: 'piece-page.webp'),
+      ]) {
+        final client = _AnalysisJsonClient(<String, dynamic>{'rows': const <dynamic>[]});
+        final service = CustomerPiecePageAnalysisService(
+          config: const AppConfig(baseUrl: 'https://api.test'),
+          client: client,
+        );
+
+        await service.analyzeImage(
+          customerId: 'customer-1',
+          image: XFile.fromData(
+            sample.bytes,
+            name: 'temporary-name',
+            mimeType: 'application/octet-stream',
+          ),
+        );
+
+        final request = client.lastRequest as http.MultipartRequest;
+        expect(request.files.single.filename, sample.filename);
+        expect(request.files.single.contentType.mimeType, sample.mime);
+      }
+    });
+
+    test('non-image bytes remain rejected before multipart upload', () async {
+      final client = _AnalysisJsonClient(<String, dynamic>{'rows': const <dynamic>[]});
+      final service = CustomerPiecePageAnalysisService(
+        config: const AppConfig(baseUrl: 'https://api.test'),
+        client: client,
+      );
+
+      await expectLater(
+        service.analyzeImage(
+          customerId: 'customer-1',
+          image: XFile.fromData(
+            Uint8List.fromList(<int>[0x25, 0x50, 0x44, 0x46]),
+            name: 'fake.jpg',
+            mimeType: 'image/jpeg',
+          ),
+        ),
+        throwsA(isA<PiecePageAnalysisException>().having(
+          (error) => error.code,
+          'code',
+          'unsupported-image',
+        ).having(
+          (error) => error.message,
+          'message',
+          'يدعم التحليل صور JPEG أو PNG أو WebP فقط.',
+        ),),
+      );
+      expect(client.lastRequest, isNull);
     });
 
     test('offline preflight source no longer gates camera or preview', () async {
@@ -70,7 +157,7 @@ void main() {
         service.analyzeImage(
           customerId: 'customer-1',
           image: XFile.fromData(
-            Uint8List.fromList(<int>[255, 216]),
+            jpegBytes,
             name: 'page.jpg',
             mimeType: 'image/jpeg',
           ),
@@ -97,9 +184,9 @@ void main() {
         service.analyzeImage(
           customerId: 'customer-1',
           image: XFile.fromData(
-            Uint8List.fromList(<int>[137, 80, 78, 71]),
-            name: 'page.png',
-            mimeType: 'image/png',
+            jpegBytes,
+            name: 'page.jpg',
+            mimeType: 'application/octet-stream',
           ),
         ),
         throwsA(isA<PiecePageAnalysisException>().having(
@@ -130,9 +217,9 @@ void main() {
         service.analyzeImage(
           customerId: 'customer-1',
           image: XFile.fromData(
-            Uint8List.fromList(<int>[137, 80, 78, 71]),
-            name: 'page.png',
-            mimeType: 'image/png',
+            jpegBytes,
+            name: 'page.jpg',
+            mimeType: 'application/octet-stream',
           ),
         ),
         throwsA(isA<PiecePageAnalysisException>().having(
@@ -163,9 +250,9 @@ void main() {
         service.analyzeImage(
           customerId: 'customer-1',
           image: XFile.fromData(
-            Uint8List.fromList(<int>[137, 80, 78, 71]),
-            name: 'page.png',
-            mimeType: 'image/png',
+            jpegBytes,
+            name: 'page.jpg',
+            mimeType: 'application/octet-stream',
           ),
         ),
         throwsA(isA<PiecePageAnalysisException>().having(
@@ -192,9 +279,9 @@ void main() {
         service.analyzeImage(
           customerId: 'customer-1',
           image: XFile.fromData(
-            Uint8List.fromList(<int>[137, 80, 78, 71]),
-            name: 'page.png',
-            mimeType: 'image/png',
+            jpegBytes,
+            name: 'page.jpg',
+            mimeType: 'application/octet-stream',
           ),
         ),
         throwsA(isA<PiecePageAnalysisException>().having(
@@ -216,9 +303,9 @@ void main() {
         service.analyzeImage(
           customerId: 'customer-1',
           image: XFile.fromData(
-            Uint8List.fromList(<int>[137, 80, 78, 71]),
-            name: 'page.png',
-            mimeType: 'image/png',
+            jpegBytes,
+            name: 'page.jpg',
+            mimeType: 'application/octet-stream',
           ),
         ),
         throwsA(isA<PiecePageAnalysisException>()),
@@ -249,6 +336,32 @@ void main() {
     });
   });
 }
+
+final Uint8List jpegBytes = Uint8List.fromList(<int>[0xFF, 0xD8, 0xFF]);
+final Uint8List pngBytes = Uint8List.fromList(<int>[
+  0x89,
+  0x50,
+  0x4E,
+  0x47,
+  0x0D,
+  0x0A,
+  0x1A,
+  0x0A,
+]);
+final Uint8List webpBytes = Uint8List.fromList(<int>[
+  0x52,
+  0x49,
+  0x46,
+  0x46,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0x57,
+  0x45,
+  0x42,
+  0x50,
+]);
 
 class _AnalysisJsonClient extends http.BaseClient {
   _AnalysisJsonClient(this.payload);

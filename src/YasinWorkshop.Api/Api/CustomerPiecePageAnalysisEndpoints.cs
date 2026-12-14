@@ -59,8 +59,13 @@ public static class CustomerPiecePageAnalysisEndpoints
                 });
             }
 
-            var mimeType = file.ContentType?.Trim().ToLowerInvariant() ?? string.Empty;
-            if (!CustomerPiecePageAnalysisService.IsSupportedMimeType(mimeType))
+            await using var imageStream = new MemoryStream();
+            await file.CopyToAsync(imageStream, cancellationToken);
+            imageStream.Position = 0;
+
+            var imageBytes = imageStream.ToArray();
+            var mimeType = CustomerPiecePageAnalysisService.DetectSupportedMimeType(imageBytes);
+            if (mimeType is null)
             {
                 return Results.BadRequest(new
                 {
@@ -71,9 +76,8 @@ public static class CustomerPiecePageAnalysisEndpoints
 
             try
             {
-                await using var stream = file.OpenReadStream();
                 var result = await analysisService.AnalyzeAsync(
-                    stream,
+                    imageStream,
                     mimeType,
                     cancellationToken);
 
@@ -118,7 +122,8 @@ public static class CustomerPiecePageAnalysisEndpoints
                     new
                     {
                         Code = error.Code,
-                        Message = error.Message
+                        Message = error.Message,
+                        ProviderStatusCode = error.ProviderStatusCode
                     },
                     statusCode: StatusCodes.Status502BadGateway);
             }
@@ -129,19 +134,31 @@ public static class CustomerPiecePageAnalysisEndpoints
                     new
                     {
                         Code = error.Code,
-                        Message = error.Message
+                        Message = error.Message,
+                        ProviderStatusCode = error.ProviderStatusCode
                     },
                     statusCode: StatusCodes.Status504GatewayTimeout);
             }
             catch (PiecePageAnalysisProviderException error)
             {
+                var statusCode = error.Code switch
+                {
+                    "provider-quota" => StatusCodes.Status429TooManyRequests,
+                    "provider-model-unavailable" => StatusCodes.Status404NotFound,
+                    "provider-payload-invalid" or
+                    "provider-schema-unsupported" => StatusCodes.Status400BadRequest,
+                    "provider-network" => StatusCodes.Status502BadGateway,
+                    _ => StatusCodes.Status502BadGateway
+                };
+
                 return Results.Json(
                     new
                     {
                         Code = error.Code,
-                        Message = error.Message
+                        Message = error.Message,
+                        ProviderStatusCode = error.ProviderStatusCode
                     },
-                    statusCode: StatusCodes.Status502BadGateway);
+                    statusCode: statusCode);
             }
         }).DisableAntiforgery();
 

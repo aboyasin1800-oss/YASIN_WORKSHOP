@@ -1,11 +1,11 @@
 import 'dart:io';
 import 'dart:math';
 
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:hijri_core/hijri_core.dart';
 import 'package:flutter/services.dart';
-import 'package:speech_to_text/speech_recognition_error.dart';
-import 'package:speech_to_text/speech_recognition_result.dart';
 
 import '../../core/offline/local_sync_store.dart';
 import '../../core/operational_api_error.dart';
@@ -13,11 +13,6 @@ import 'models/customer.dart';
 import 'services/customer_api_service.dart';
 import 'services/customer_piece_batch_offline_service.dart';
 import 'services/customer_piece_page_analysis_service.dart';
-import 'services/customer_piece_voice_service.dart';
-
-enum _PieceVoiceField { name, page }
-
-enum _PieceVoiceUiState { idle, listening, converting, error, unavailable }
 
 enum _CameraPreviewAction { use, retake, cancel }
 
@@ -592,15 +587,6 @@ class _CustomerAddPieceBatchScreenState
   bool _dirty = false;
   String? _errorMessage;
   final List<_PieceDraft> _pieces = [];
-  late final CustomerPieceVoiceService _voiceService;
-  final TextEditingController _voiceReviewController = TextEditingController();
-  bool _voiceInitialized = false;
-  int? _activeVoicePieceIndex;
-  _PieceVoiceField? _activeVoiceField;
-  int? _voiceReviewPieceIndex;
-  _PieceVoiceField? _voiceReviewField;
-  _PieceVoiceUiState _voiceUiState = _PieceVoiceUiState.idle;
-  String? _voiceMessage;
   late final CustomerPiecePageAnalysisService _piecePageAnalysisService;
   bool _isAnalyzingPage = false;
   String? _cameraMessage;
@@ -608,7 +594,6 @@ class _CustomerAddPieceBatchScreenState
   @override
   void initState() {
     super.initState();
-    _voiceService = CustomerPieceVoiceService();
     _piecePageAnalysisService = widget.piecePageAnalysisService ??
         CustomerPiecePageAnalysisService(
           config: widget.apiService.config,
@@ -620,11 +605,7 @@ class _CustomerAddPieceBatchScreenState
 
   @override
   void dispose() {
-    if (_voiceService.isListening) {
-      _voiceService.cancel();
-    }
     _notesController.dispose();
-    _voiceReviewController.dispose();
     for (final piece in _pieces) {
       piece.dispose();
     }
@@ -721,177 +702,6 @@ class _CustomerAddPieceBatchScreenState
         _isLoadingPrice = false;
       });
     }
-  }
-
-  void _onVoiceStatus(String status) {
-    if (!mounted) return;
-
-    if (status == 'listening') {
-      setState(() {
-        _voiceUiState = _PieceVoiceUiState.listening;
-        _voiceMessage = 'جاري الاستماع العربية الواضحة…';
-      });
-      return;
-    }
-
-    if (status == 'notListening' || status == 'done') {
-      setState(() {
-        if (_voiceUiState != _PieceVoiceUiState.error &&
-            _voiceReviewController.text.trim().isEmpty) {
-          _voiceUiState = _PieceVoiceUiState.converting;
-          _voiceMessage = 'جارٍ مراجعة النص المحول إلى نص صوتي.';
-        }
-      });
-    }
-  }
-
-  void _onVoiceError(SpeechRecognitionError error) {
-    if (!mounted) return;
-    setState(() {
-      _voiceUiState = _PieceVoiceUiState.error;
-      _voiceMessage = CustomerPieceVoiceService.mapRecognitionError(error);
-    });
-  }
-
-  Future<bool> _ensureVoiceAvailable() async {
-    if (_voiceInitialized) {
-      return true;
-    }
-
-    setState(() {
-      _voiceUiState = _PieceVoiceUiState.converting;
-      _voiceMessage = 'جارٍ التحقق من الميكروفون والتعرف العربي…';
-    });
-
-    final result = await _voiceService.initialize(
-      onStatus: _onVoiceStatus,
-      onError: _onVoiceError,
-    );
-
-    if (!mounted) return false;
-
-    setState(() {
-      if (result.support == CustomerPieceVoiceSupport.supported) {
-        _voiceInitialized = true;
-        _voiceUiState = _PieceVoiceUiState.idle;
-        _voiceMessage = 'الصوت العربي متاح وقد يحتاج إلى اتصال بالإنترنت حسب خدمة الجهاز. الإدخال اليدوي يعمل دائمًا.';
-        return;
-      }
-
-      _voiceInitialized = false;
-      _voiceUiState =
-          result.support == CustomerPieceVoiceSupport.permissionDenied
-          ? _PieceVoiceUiState.error
-          : result.support == CustomerPieceVoiceSupport.unsupportedPlatform
-          ? _PieceVoiceUiState.unavailable
-          : _PieceVoiceUiState.error;
-      _voiceMessage = result.message;
-    });
-
-    return result.support == CustomerPieceVoiceSupport.supported;
-  }
-
-  void _onVoiceResult(SpeechRecognitionResult result) {
-    if (!mounted) return;
-
-    final text = result.recognizedWords.trim();
-    if (text.isEmpty) return;
-
-    setState(() {
-      _voiceReviewPieceIndex = _activeVoicePieceIndex;
-      _voiceReviewField = _activeVoiceField;
-      _voiceReviewController.text = text;
-      _voiceUiState = result.finalResult
-          ? _PieceVoiceUiState.idle
-          : _PieceVoiceUiState.listening;
-      _voiceMessage = result.finalResult
-          ? 'تم تحويل الصوت إلى نص. راجعه وعدّله ثم اعتمد النص للحقل المحدد.'
-          : 'جارٍ تحويل الصوت… راجع النص جزئيًا ولن يُحفظ قبل الاعتماد.';
-    });
-  }
-
-  Future<void> _toggleVoice(int index, _PieceVoiceField field) async {
-    if (_isSaving) return;
-
-    if (_voiceService.isListening &&
-        _activeVoicePieceIndex == index &&
-        _activeVoiceField == field) {
-      await _voiceService.stop();
-      if (!mounted) return;
-      setState(() {
-        _voiceUiState = _PieceVoiceUiState.idle;
-        _voiceMessage = 'تم إيقاف الاستماع. راجع أي نص صوتي قبل الاعتماد.';
-      });
-      return;
-    }
-
-    if (_voiceService.isListening) {
-      await _voiceService.stop();
-    }
-
-    setState(() {
-      _activeVoicePieceIndex = index;
-      _activeVoiceField = field;
-      _voiceReviewController.clear();
-      _voiceUiState = _PieceVoiceUiState.converting;
-      _voiceMessage = 'جارٍ تهيئة الإدخال الصوتي العربي…';
-    });
-
-    final available = await _ensureVoiceAvailable();
-    if (!available || !mounted) return;
-
-    setState(() {
-      _voiceUiState = _PieceVoiceUiState.listening;
-      _voiceMessage = 'جاري الاستماع العربية الواضحة… لا يفتح الحفظ تلقائيًا.';
-    });
-
-    final started = await _voiceService.startListening(
-      onResult: _onVoiceResult,
-    );
-
-    if (!started && mounted) {
-      setState(() {
-        _voiceUiState = _PieceVoiceUiState.error;
-        _voiceMessage = 'تعذر بدء الاستماع. لم تفقد القطع المدخلة؛ يمكنك الإدخال يدويًا أو المحاولة مرة أخرى.';
-      });
-    }
-  }
-
-  void _applyVoiceReview() {
-    final text = _voiceReviewController.text.trim();
-    final pieceIndex = _voiceReviewPieceIndex;
-    final field = _voiceReviewField;
-    if (text.isEmpty || pieceIndex == null || pieceIndex >= _pieces.length) {
-      setState(() {
-        _voiceUiState = _PieceVoiceUiState.error;
-        _voiceMessage = 'لا يوجد نص صوتي جاهز للاعتماد.';
-      });
-      return;
-    }
-
-    setState(() {
-      if (field == _PieceVoiceField.name) {
-        _pieces[pieceIndex].nameController.text = text;
-      } else if (field == _PieceVoiceField.page) {
-        _pieces[pieceIndex].pageController.text = text;
-      }
-      _dirty = true;
-      _voiceReviewController.clear();
-      _voiceReviewPieceIndex = null;
-      _voiceReviewField = null;
-      _voiceUiState = _PieceVoiceUiState.idle;
-      _voiceMessage = 'تم اعتماد النص في الحقل المحدد بعد المراجعة.';
-    });
-  }
-
-  void _cancelVoiceReview() {
-    setState(() {
-      _voiceReviewController.clear();
-      _voiceReviewPieceIndex = null;
-      _voiceReviewField = null;
-      _voiceUiState = _PieceVoiceUiState.idle;
-      _voiceMessage = 'تم إلغاء النص الصوتي دون تغيير بقية القطع.';
-    });
   }
 
   void _addPiece({bool requestFocus = true}) {
@@ -1096,6 +906,30 @@ class _CustomerAddPieceBatchScreenState
       removed.dispose();
       _dirty = true;
     });
+  }
+
+  String _hijriDateLabel(DateTime gregorian) {
+    final hijri = toHijri(
+      DateTime.utc(gregorian.year, gregorian.month, gregorian.day),
+    );
+    if (hijri == null) return '-';
+
+    const monthNames = <String>[
+      'محرم',
+      'صفر',
+      'ربيع الأول',
+      'ربيع الثاني',
+      'جمادى الأولى',
+      'جمادى الآخرة',
+      'رجب',
+      'شعبان',
+      'رمضان',
+      'شوال',
+      'ذو القعدة',
+      'ذو الحجة',
+    ];
+    final monthName = monthNames[hijri.hm - 1];
+    return '${hijri.hy}/$monthName/${hijri.hd}';
   }
 
   Future<void> _pickDate() async {
@@ -1343,17 +1177,20 @@ class _CustomerAddPieceBatchScreenState
           ],
         ),
         body: SafeArea(
-          child: Column(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               LayoutBuilder(
                 builder: (context, constraints) {
+                  final gregorianLabel =
+                      '${_operationDate.year}-${_operationDate.month.toString().padLeft(2, '0')}-${_operationDate.day.toString().padLeft(2, '0')}';
+                  final hijriLabel = _hijriDateLabel(_operationDate);
                   final dateButton = OutlinedButton.icon(
                     onPressed: _isSaving ? null : _pickDate,
                     icon: const Icon(Icons.calendar_month_rounded),
-                    label: Text(
-                      '${_operationDate.year}-${_operationDate.month.toString().padLeft(2, '0')}-${_operationDate.day.toString().padLeft(2, '0')}',
-                    ),
+                    label: Text('$gregorianLabel | $hijriLabel'),
                   );
 
                   if (constraints.maxWidth < 560) {
@@ -1423,37 +1260,12 @@ class _CustomerAddPieceBatchScreenState
                   children: [
                     Text('عدد القطع: $count'),
                     Text(
-                      'سعر القطعة لهذا الشهر: ${_appliedUnitPrice!.toStringAsFixed(_appliedUnitPrice! % 1 == 0 ? 0 : 2)} $_currency',
+                      'سعر القطعة لهذا الشهر: ${_appliedUnitPrice!.toStringAsFixed(_appliedUnitPrice! % 1 == 0 ? 0 : 2)} ريال يمني',
                     ),
                     Text(
-                      'إجمالي الدفعة: ${total == null ? '-' : total.toStringAsFixed(total % 1 == 0 ? 0 : 2)} $_currency',
+                      'إجمالي الدفعة: ${total == null ? '-' : total.toStringAsFixed(total % 1 == 0 ? 0 : 2)} ريال يمني',
                     ),
                   ],
-                ),
-              const SizedBox(height: 12),
-              Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: OutlinedButton.icon(
-                  onPressed: !canUseCamera || _isSaving || _isAnalyzingPage
-                      ? null
-                      : _captureAndAnalyzePage,
-                  icon: _isAnalyzingPage
-                      ? const SizedBox.square(
-                          dimension: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.camera_alt_rounded),
-                  label: Text(
-                    _isAnalyzingPage
-                        ? 'جارٍ التحليل…'
-                        : 'قراءة الدفتر بالكاميرا',
-                  ),
-                ),
-              ),
-              if (!canUseCamera)
-                const Padding(
-                  padding: EdgeInsets.only(top: 6),
-                  child: Text('قراءة الدفتر بالكاميرا متاحة حاليًا من أجهزة Android.'),
                 ),
               if (_cameraMessage != null)
                 Container(
@@ -1478,50 +1290,10 @@ class _CustomerAddPieceBatchScreenState
                     style: TextStyle(color: theme.colorScheme.error),
                   ),
                 ),
-              if (_voiceMessage != null)
-                Container(
-                  width: double.infinity,
-                  margin: const EdgeInsets.only(bottom: 8),
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    border: Border.all(
-                      color: _voiceUiState == _PieceVoiceUiState.error
-                          ? theme.colorScheme.error
-                          : theme.colorScheme.outline,
-                    ),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(
-                        _voiceUiState == _PieceVoiceUiState.listening
-                            ? Icons.mic_rounded
-                            : _voiceUiState == _PieceVoiceUiState.error
-                            ? Icons.error_outline_rounded
-                            : Icons.record_voice_over_outlined,
-                        color: _voiceUiState == _PieceVoiceUiState.error
-                            ? theme.colorScheme.error
-                            : theme.colorScheme.primary,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(child: Text(_voiceMessage!)),
-                    ],
-                  ),
-                ),
-              if (_voiceReviewPieceIndex != null)
-                CustomerPieceVoiceReviewPanel(
-                  controller: _voiceReviewController,
-                  actionLabel: _voiceReviewField == _PieceVoiceField.name
-                      ? 'اعتماد للاسم'
-                      : 'اعتماد لرقم الصفحة',
-                  onApply: _applyVoiceReview,
-                  onCancel: _cancelVoiceReview,
-                ),
               Expanded(
                 child: ListView.separated(
                   itemCount: _pieces.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 8),
+                  separatorBuilder: (_, _) => const SizedBox(height: 4),
                   itemBuilder: (context, index) {
                     final piece = _pieces[index];
                     return LayoutBuilder(
@@ -1533,12 +1305,12 @@ class _CustomerAddPieceBatchScreenState
                           maxLength: 512,
                           onChanged: (_) => _onPieceFieldChanged(index),
                           onSubmitted: (_) => piece.pageFocus.requestFocus(),
-                          decoration: InputDecoration(
+                          decoration: const InputDecoration(
                             labelText: 'اسم القطعة',
-                            suffixIcon: _buildVoiceMicButton(
-                              index,
-                              _PieceVoiceField.name,
-                              'إدخال اسم القطعة بالصوت العربي',
+                            isDense: true,
+                            contentPadding: EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 8,
                             ),
                           ),
                         );
@@ -1555,32 +1327,24 @@ class _CustomerAddPieceBatchScreenState
                               _pieces[index + 1].nameFocus.requestFocus();
                             }
                           },
-                          decoration: InputDecoration(
+                          decoration: const InputDecoration(
                             labelText: 'رقم الصفحة',
-                            suffixIcon: _buildVoiceMicButton(
-                              index,
-                              _PieceVoiceField.page,
-                              'إدخال رقم الصفحة بالصوت العربي',
+                            isDense: true,
+                            contentPadding: EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 8,
                             ),
                           ),
                         );
 
-                        final fields = constraints.maxWidth < 560
-                            ? Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  nameField,
-                                  const SizedBox(height: 8),
-                                  pageField,
-                                ],
-                              )
-                            : Row(
-                                children: [
-                                  Expanded(flex: 3, child: nameField),
-                                  const SizedBox(width: 12),
-                                  Expanded(flex: 2, child: pageField),
-                                ],
-                              );
+                        final fields = Row(
+                          textDirection: Directionality.of(context),
+                          children: [
+                            Expanded(flex: 17, child: nameField),
+                            const SizedBox(width: 8),
+                            Expanded(flex: 3, child: pageField),
+                          ],
+                        );
 
                         final status = piece.aiStatus;
                         Widget reviewFields = fields;
@@ -1592,7 +1356,7 @@ class _CustomerAddPieceBatchScreenState
                               : Colors.amber.shade700;
                           reviewFields = Container(
                             width: double.infinity,
-                            padding: const EdgeInsets.all(8),
+                            padding: const EdgeInsets.all(4),
                             decoration: BoxDecoration(
                               color: uncertain
                                   ? theme.colorScheme.errorContainer
@@ -1626,7 +1390,7 @@ class _CustomerAddPieceBatchScreenState
                                     ),
                                   ],
                                 ),
-                                const SizedBox(height: 8),
+                                const SizedBox(height: 4),
                                 fields,
                               ],
                             ),
@@ -1650,38 +1414,35 @@ class _CustomerAddPieceBatchScreenState
                 ),
               ),
               const SizedBox(height: 8),
-              Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: OutlinedButton.icon(
-                  onPressed: _isSaving ? null : () => _addPiece(),
-                  icon: const Icon(Icons.add_rounded),
-                  label: const Text('إضافة قطعة'),
-                ),
+              Row(
+                textDirection: TextDirection.rtl,
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: _isSaving ? null : () => _addPiece(),
+                    icon: const Icon(Icons.add_rounded),
+                    label: const Text('إضافة قطعة'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: !canUseCamera || _isSaving || _isAnalyzingPage
+                        ? null
+                        : _captureAndAnalyzePage,
+                    icon: _isAnalyzingPage
+                        ? const SizedBox.square(
+                            dimension: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.camera_alt_rounded),
+                    label: Text(
+                      _isAnalyzingPage
+                          ? 'جارٍ التحليل…'
+                          : 'قراءة الدفتر بالكاميرا',
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
-        ),
-      );
-  }
-
-  Widget _buildVoiceMicButton(
-    int index,
-    _PieceVoiceField field,
-    String tooltip,
-  ) {
-    final active =
-        _activeVoicePieceIndex == index && _activeVoiceField == field;
-    final listening = active && _voiceUiState == _PieceVoiceUiState.listening;
-
-    return SizedBox(
-      width: 48,
-      height: 48,
-      child: IconButton(
-        tooltip: listening ? 'إيقاف الاستماع الصوتي' : tooltip,
-        onPressed: _isSaving ? null : () => _toggleVoice(index, field),
-        icon: Icon(
-          listening ? Icons.stop_circle_outlined : Icons.mic_rounded,
-          color: listening ? Theme.of(context).colorScheme.error : null,
         ),
       ),
     );
