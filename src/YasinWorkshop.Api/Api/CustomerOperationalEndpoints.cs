@@ -186,7 +186,7 @@ public static class CustomerOperationalEndpoints
             }
 
             var service = new CustomerOperationalService(dbContext);
-            var result = await service.SetMonthlyPriceAsync(id, input.Year, input.Month, input.MonthlyRate, input.Currency ?? "SAR");
+            var result = await service.SetMonthlyPriceAsync(id, input.Year, input.Month, input.MonthlyRate, YasinWorkshopCurrency.Normalize(input.Currency));
             if (!result.IsSuccess)
             {
                 return Results.BadRequest(new { result.Message });
@@ -219,6 +219,12 @@ public static class CustomerOperationalEndpoints
         {
             var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "customers.write", cancellationToken);
             if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            var actionAuth = await userSecurityService.AuthorizeAsync(httpContext, UserSecurityService.CustomerPieceBatchesCreatePermission, false, cancellationToken);
+            if (!actionAuth.IsAuthorized)
             {
                 return Results.Forbid();
             }
@@ -390,6 +396,12 @@ public static class CustomerOperationalEndpoints
         {
             var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "customers.write", cancellationToken);
             if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            var actionAuth = await userSecurityService.AuthorizeAsync(httpContext, UserSecurityService.CustomerPaymentsCreatePermission, false, cancellationToken);
+            if (!actionAuth.IsAuthorized)
             {
                 return Results.Forbid();
             }

@@ -7,6 +7,7 @@ import 'package:share_plus/share_plus.dart';
 import 'core/app_config.dart';
 import 'core/auth/auth_session.dart';
 import 'core/offline/local_sync_store.dart';
+import 'core/operational_currency.dart';
 import 'core/offline/sync_models.dart';
 import 'features/auth/login_screen.dart';
 import 'features/customers/models/customer.dart';
@@ -411,6 +412,16 @@ class CustomerModuleViewState extends State<CustomerModuleView> {
   String? _errorMessage;
   List<Customer> _customers = const [];
 
+  bool get _canAddPieceBatches =>
+      widget.apiService.config.isOwner ||
+      widget.apiService.config.allowedScreenKeys
+          .contains('customer_piece_batches.create');
+
+  bool get _canAddCustomerPayments =>
+      widget.apiService.config.isOwner ||
+      widget.apiService.config.allowedScreenKeys
+          .contains('customer_payments.create');
+
   @override
   void initState() {
     super.initState();
@@ -544,6 +555,7 @@ class CustomerModuleViewState extends State<CustomerModuleView> {
         customer: customer,
         apiService: widget.apiService,
         offlineService: _pieceBatchOfflineService,
+        canAddPieceBatches: _canAddPieceBatches,
         onSetMonthlyPrice: () => _showMonthlyPriceDialog(customer),
       ),
     );
@@ -556,6 +568,12 @@ class CustomerModuleViewState extends State<CustomerModuleView> {
   }
 
   Future<void> _openAddCustomerPayment(Customer customer, double remainingBalance, String currency) async {
+    if (!_canAddCustomerPayments) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('ليس لديك صلاحية إضافة دفعة مالية للعميل.')),
+      );
+      return;
+    }
     final saved = await Navigator.of(context).push<bool>(
       MaterialPageRoute<bool>(
         builder: (_) => CustomerAddPaymentScreen(
@@ -611,6 +629,8 @@ class CustomerModuleViewState extends State<CustomerModuleView> {
           onMonthlyPrice: () => _showMonthlyPriceDialog(customer),
           onPieceBatches: () => _showPieceBatchesDialog(customer),
           onPieces: () => _openCustomerPieces(customer),
+          canAddPieceBatches: _canAddPieceBatches,
+          canAddCustomerPayments: _canAddCustomerPayments,
           onAddPayment: (remaining, currency) =>
               _openAddCustomerPayment(customer, remaining, currency),
           onStatement: () => _showStatementDialog(customer),
@@ -2583,6 +2603,8 @@ class CustomerDetailsScreen extends StatefulWidget {
     required this.onPieces,
     required this.onAddPayment,
     required this.onStatement,
+    this.canAddPieceBatches = true,
+    this.canAddCustomerPayments = true,
   });
 
   final Customer customer;
@@ -2596,6 +2618,8 @@ class CustomerDetailsScreen extends StatefulWidget {
   final VoidCallback onPieces;
   final Future<void> Function(double remainingBalance, String currency) onAddPayment;
   final VoidCallback onStatement;
+  final bool canAddPieceBatches;
+  final bool canAddCustomerPayments;
 
   @override
   State<CustomerDetailsScreen> createState() => _CustomerDetailsScreenState();
@@ -2772,7 +2796,8 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
 
   String _currencyFromMap(Map<String, dynamic> map) {
     final value = map['Currency']?.toString() ?? map['currency']?.toString();
-    return value?.trim() ?? '';
+    final normalized = value?.trim() ?? '';
+    return normalized.isEmpty ? '' : yasinWorkshopCurrencyDisplay(normalized);
   }
 
   String get _currency {
@@ -2900,9 +2925,13 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
                               }),
                             const SizedBox(height: 8),
                             FilledButton.icon(
-                              onPressed: widget.onPieceBatches,
+                              onPressed: widget.canAddPieceBatches
+                                  ? widget.onPieceBatches
+                                  : null,
                               icon: const Icon(Icons.inventory_2_outlined),
-                              label: const Text('عرض وإضافة دفعات القطع'),
+                              label: Text(widget.canAddPieceBatches
+                                  ? 'عرض وإضافة دفعات القطع'
+                                  : 'عرض دفعات القطع'),
                             ),
                           ],
                         ),
@@ -2982,10 +3011,12 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
                               }),
                             const SizedBox(height: 8),
                             FilledButton.icon(
-                              onPressed: () async {
-                                await widget.onAddPayment(_remainingBalance, _currency);
-                                await _load();
-                              },
+                              onPressed: widget.canAddCustomerPayments
+                                  ? () async {
+                                      await widget.onAddPayment(_remainingBalance, _currency);
+                                      await _load();
+                                    }
+                                  : null,
                               icon: const Icon(Icons.payments_outlined),
                               label: const Text('إضافة دفعة مالية'),
                             ),
@@ -3118,7 +3149,7 @@ class EmployeeDetailsScreen extends StatelessWidget {
                     if (employee.endDate != null)
                       Text('تاريخ النهاية: ${employee.endDate!.year}-${employee.endDate!.month.toString().padLeft(2, '0')}-${employee.endDate!.day.toString().padLeft(2, '0')}'),
                     if (employee.pieceUnitRate != null)
-                      Text('سعر القطعة: ${employee.pieceUnitRate!.toStringAsFixed(2)} SAR'),
+                      Text('سعر القطعة: ${employee.pieceUnitRate!.toStringAsFixed(2)} $yasinWorkshopCurrencyDisplayName'),
                     if (employee.notes != null)
                       Text('ملاحظات: ${employee.notes}'),
                     const SizedBox(height: 12),

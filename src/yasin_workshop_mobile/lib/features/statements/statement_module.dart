@@ -163,8 +163,59 @@ class StatementModuleViewState extends State<StatementModuleView> {
     }
   }
 
-  Future<void> _queueStatement() async {
+  Future<String?> _selectedWhatsApp() async {
+    if (_selectedId == null || _selectedId!.isEmpty) return null;
+
+    final fromList = switch (_sourceType) {
+      'employee' => _employees
+          .where((item) => item.id == _selectedId)
+          .firstOrNull
+          ?.whatsApp,
+      'supplier' => _suppliers
+          .where((item) => item.id == _selectedId)
+          .firstOrNull
+          ?.whatsApp,
+      _ => _customers
+          .where((item) => item.id == _selectedId)
+          .firstOrNull
+          ?.whatsApp,
+    };
+
+    if (fromList?.trim().isNotEmpty == true) return fromList!.trim();
+
+    try {
+      switch (_sourceType) {
+        case 'employee':
+          final employee = await widget.employeeApiService.fetchEmployee(_selectedId!);
+          return employee.whatsApp?.trim();
+        case 'supplier':
+          final supplier = await widget.supplierApiService.fetchSupplier(_selectedId!);
+          return supplier.whatsApp?.trim();
+        default:
+          final customer = await widget.customerApiService.fetchCustomer(_selectedId!);
+          return customer.whatsApp?.trim();
+      }
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _sendStatementPdf() async {
     if (_selectedId == null || _selectedId!.isEmpty) return;
+    if (_statement == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('اعرض الكشف أولًا قبل إرسال ملف PDF.')),
+      );
+      return;
+    }
+
+    final whatsApp = (await _selectedWhatsApp())?.trim();
+    if (whatsApp == null || whatsApp.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('لا يوجد رقم WhatsApp رسمي للشخص المختار.')), 
+      );
+      return;
+    }
 
     try {
       final Map<String, dynamic> result;
@@ -208,7 +259,7 @@ class StatementModuleViewState extends State<StatementModuleView> {
       if (!mounted) return;
       final status = (result['Status'] ?? result['status'] ?? '-').toString();
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('حالة الرسالة: ${_arabicMessageStatus(status)}')),
+        SnackBar(content: Text('تم وضع ملف كشف PDF في الطابور: ${_arabicMessageStatus(status)}')),
       );
     } catch (error) {
       if (!mounted) return;
@@ -217,7 +268,7 @@ class StatementModuleViewState extends State<StatementModuleView> {
           content: Text(
             error is OperationalApiException
                 ? error.message
-                : 'تعذر وضع الكشف في طابور الرسائل.',
+                : 'تعذر وضع كشف PDF في طابور الرسائل.',
           ),
         ),
       );
@@ -398,9 +449,11 @@ class StatementModuleViewState extends State<StatementModuleView> {
                       const SizedBox(width: 8),
                       Expanded(
                         child: OutlinedButton.icon(
-                          onPressed: _isLoadingStatement ? null : _queueStatement,
-                          icon: const Icon(Icons.queue_rounded),
-                          label: const Text('إرسال إلى الرسائل'),
+                          onPressed: _isLoadingStatement || _statement == null
+                              ? null
+                              : _sendStatementPdf,
+                          icon: const Icon(Icons.picture_as_pdf_rounded),
+                          label: const Text('إرسال الكشف'),
                         ),
                       ),
                     ],

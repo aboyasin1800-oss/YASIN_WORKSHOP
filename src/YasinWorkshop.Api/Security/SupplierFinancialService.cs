@@ -15,7 +15,7 @@ public sealed record CreateSupplierInvoiceRequest
     public Guid SupplierId { get; init; }
     public string InvoiceNumber { get; init; } = string.Empty;
     public DateTime OperationDate { get; init; }
-    public string Currency { get; init; } = "SAR";
+    public string Currency { get; init; } = YasinWorkshopCurrency.Code;
     public List<SupplierInvoiceLineRequest> Lines { get; init; } = new();
     public string CreatedBy { get; init; } = "system";
     public string? Reference { get; init; }
@@ -28,7 +28,7 @@ public sealed record CreateSupplierPaymentRequest
     public Guid SupplierId { get; init; }
     public DateTime OperationDate { get; init; }
     public decimal Amount { get; init; }
-    public string Currency { get; init; } = "SAR";
+    public string Currency { get; init; } = YasinWorkshopCurrency.Code;
     public string CreatedBy { get; init; } = "system";
     public string? Reference { get; init; }
     public string? Notes { get; init; }
@@ -79,8 +79,9 @@ public sealed record SupplierStatementInvoice
 {
     public Guid Id { get; init; }
     public string InvoiceNumber { get; init; } = string.Empty;
+    public string? Reference { get; init; }
     public DateTime OperationDate { get; init; }
-    public string Currency { get; init; } = "SAR";
+    public string Currency { get; init; } = YasinWorkshopCurrency.Code;
     public decimal TotalAmount { get; init; }
     public string Status { get; init; } = string.Empty;
 }
@@ -88,8 +89,9 @@ public sealed record SupplierStatementInvoice
 public sealed record SupplierStatementPayment
 {
     public Guid Id { get; init; }
+    public string? Reference { get; init; }
     public DateTime OperationDate { get; init; }
-    public string Currency { get; init; } = "SAR";
+    public string Currency { get; init; } = YasinWorkshopCurrency.Code;
     public decimal Amount { get; init; }
     public string Status { get; init; } = string.Empty;
 }
@@ -109,7 +111,7 @@ public sealed record SupplierStatementSummary
     public Guid SupplierId { get; init; }
     public string SupplierCode { get; init; } = string.Empty;
     public string SupplierName { get; init; } = string.Empty;
-    public string Currency { get; init; } = "SAR";
+    public string Currency { get; init; } = YasinWorkshopCurrency.Code;
     public decimal TotalInvoiced { get; init; }
     public decimal TotalPayments { get; init; }
     public decimal TotalAllocated { get; init; }
@@ -627,7 +629,7 @@ public sealed class SupplierFinancialService
             SupplierId = supplier.Id,
             SupplierCode = supplier.SupplierCode,
             SupplierName = supplier.Name,
-            Currency = invoices.FirstOrDefault()?.Currency ?? payments.FirstOrDefault()?.Currency ?? "SAR",
+            Currency = YasinWorkshopCurrency.Normalize(invoices.FirstOrDefault()?.Currency ?? payments.FirstOrDefault()?.Currency),
             TotalInvoiced = totalInvoiced,
             TotalPayments = totalPayments,
             TotalAllocated = totalAllocated,
@@ -641,16 +643,18 @@ public sealed class SupplierFinancialService
             {
                 Id = x.Id,
                 InvoiceNumber = x.InvoiceNumber,
+                Reference = x.Reference,
                 OperationDate = x.OperationDate,
-                Currency = x.Currency,
+                Currency = YasinWorkshopCurrency.Normalize(x.Currency),
                 TotalAmount = x.TotalAmount,
                 Status = x.Status
             }).ToList(),
             Payments = payments.Select(x => new SupplierStatementPayment
             {
                 Id = x.Id,
+                Reference = x.Reference,
                 OperationDate = x.OperationDate,
-                Currency = x.Currency,
+                Currency = YasinWorkshopCurrency.Normalize(x.Currency),
                 Amount = x.Amount,
                 Status = x.Status
             }).ToList(),
@@ -766,8 +770,7 @@ public sealed class SupplierFinancialService
 
     private static string NormalizeCurrency(string? value)
     {
-        var normalized = value?.Trim().ToUpperInvariant();
-        return string.IsNullOrWhiteSpace(normalized) ? "SAR" : normalized;
+        return YasinWorkshopCurrency.Normalize(value);
     }
 
     private static bool IsActiveStatus(string? status)

@@ -478,6 +478,7 @@ public static class MessagingOperationalEndpoints
             YasinWorkshopDbContext dbContext,
             UserSecurityService userSecurityService,
             MessageOperationalService messageService,
+            StatementPdfService pdfService,
             string sourceType,
             string sourceReference,
             StatementMessageQueueRequest request,
@@ -496,9 +497,15 @@ public static class MessagingOperationalEndpoints
             }
 
             var templateCode = string.IsNullOrWhiteSpace(request.TemplateCode)
-                ? $"{normalizedType}_statement"
+                ? normalizedType switch
+                {
+                    "customer" => "customer_monthly_statement",
+                    "employee" => "employee_monthly_statement",
+                    _ => "supplier_monthly_statement",
+                }
                 : request.TemplateCode.Trim();
 
+            StatementPdfFile? statementPdf = null;
             var payload = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
             string recipientName;
             string recipientType;
@@ -526,6 +533,16 @@ public static class MessagingOperationalEndpoints
                 if (customer is null)
                 {
                     return Results.NotFound();
+                }
+                if (string.IsNullOrWhiteSpace(customer.WhatsApp))
+                {
+                    return Results.BadRequest(new { Message = "العميل لا يملك رقم WhatsApp رسميًا." });
+                }
+
+                statementPdf = await pdfService.CreateCustomerStatementAsync(entityId, request.Year.Value, request.Month.Value, cancellationToken);
+                if (statementPdf is null)
+                {
+                    return Results.BadRequest(new { Message = "تعذر إنشاء ملف PDF لكشف العميل." });
                 }
 
                 recipientName = customer.Name;
@@ -556,13 +573,23 @@ public static class MessagingOperationalEndpoints
                 {
                     return Results.NotFound();
                 }
+                if (string.IsNullOrWhiteSpace(employee.WhatsApp))
+                {
+                    return Results.BadRequest(new { Message = "الموظف لا يملك رقم WhatsApp رسميًا." });
+                }
+
+                statementPdf = await pdfService.CreateEmployeeStatementAsync(entityId, request.Year.Value, request.Month.Value, cancellationToken);
+                if (statementPdf is null)
+                {
+                    return Results.BadRequest(new { Message = "تعذر إنشاء ملف PDF لكشف الموظف." });
+                }
 
                 recipientName = employee.Name;
                 recipientType = "Employee";
                 payload["employeeName"] = recipientName;
                 payload["year"] = statement.Year;
                 payload["month"] = statement.Month;
-                payload["currency"] = "SAR";
+                payload["currency"] = YasinWorkshopCurrency.DisplayName;
                 payload["derivedBalance"] = statement.DerivedBalance;
                 payload["outstandingBalance"] = statement.OutstandingDebt;
             }
@@ -573,6 +600,22 @@ public static class MessagingOperationalEndpoints
                 if (statement is null)
                 {
                     return Results.NotFound();
+                }
+
+                var supplier = await dbContext.Suppliers.AsNoTracking().FirstOrDefaultAsync(x => x.Id == entityId, cancellationToken);
+                if (supplier is null)
+                {
+                    return Results.NotFound();
+                }
+                if (string.IsNullOrWhiteSpace(supplier.WhatsApp))
+                {
+                    return Results.BadRequest(new { Message = "المورد لا يملك رقم WhatsApp رسميًا." });
+                }
+
+                statementPdf = await pdfService.CreateSupplierStatementAsync(entityId, request.From, request.To, cancellationToken);
+                if (statementPdf is null)
+                {
+                    return Results.BadRequest(new { Message = "تعذر إنشاء ملف PDF لكشف المورد." });
                 }
 
                 recipientName = statement.SupplierName;
@@ -587,6 +630,12 @@ public static class MessagingOperationalEndpoints
 
             payload["recipientName"] = recipientName;
             payload["recipientReference"] = entityId.ToString("D");
+            if (statementPdf is not null)
+            {
+                payload["_attachmentReference"] = statementPdf.FilePath;
+                payload["_attachmentFileName"] = statementPdf.FileName;
+                payload["_attachmentMimeType"] = statementPdf.MimeType;
+            }
 
             var headerKey = httpContext.Request.Headers["Idempotency-Key"].FirstOrDefault();
             var idempotencyKey = !string.IsNullOrWhiteSpace(request.IdempotencyKey)
@@ -606,7 +655,10 @@ public static class MessagingOperationalEndpoints
                 RecipientReference = entityId.ToString("D"),
                 MessageType = "Statement",
                 Payload = JsonSerializer.Serialize(payload),
-                CorrelationId = request.CorrelationId
+                CorrelationId = request.CorrelationId,
+                AttachmentReference = statementPdf?.FilePath,
+                AttachmentFileName = statementPdf?.FileName,
+                AttachmentMimeType = statementPdf?.MimeType
             };
 
             var queueResult = await messageService.QueueMessageAsync(queueRequest, cancellationToken);

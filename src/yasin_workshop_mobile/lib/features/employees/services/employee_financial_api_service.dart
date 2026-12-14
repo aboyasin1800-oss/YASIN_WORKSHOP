@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -103,7 +104,7 @@ class EmployeeFinancialApiService {
             'Month': month,
             'CompensationType': compensationType,
             'Amount': amount,
-            'Currency': 'SAR',
+            'Currency': 'YER',
             'Notes': notes,
           }),
         )
@@ -174,6 +175,21 @@ class EmployeeFinancialApiService {
         .timeout(const Duration(seconds: 8));
     _ensureSuccess(response);
     return _decodedMap(response.body, 'استجابة كشف الموظف غير صالحة.');
+  }
+
+  Future<Uint8List> fetchStatementPdf({
+    required String employeeId,
+    required int year,
+    required int month,
+  }) async {
+    final uri = Uri.parse(
+      '${config.baseUrl}/api/employees/$employeeId/statement/pdf',
+    ).replace(queryParameters: {'year': '$year', 'month': '$month'});
+    final response = await client
+        .get(uri, headers: _headers)
+        .timeout(const Duration(seconds: 12));
+    _ensureSuccess(response);
+    return response.bodyBytes;
   }
 
   Map<String, dynamic> _decodedMap(String body, String invalidMessage) {

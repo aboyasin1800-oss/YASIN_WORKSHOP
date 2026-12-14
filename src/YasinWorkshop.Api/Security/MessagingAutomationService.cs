@@ -68,7 +68,7 @@ public sealed class MessagingAutomationService
             ["supplier_payment_recorded"] = (
                 "تسجيل دفعة المورد",
                 "تسجيل دفعة المورد",
-                "السلام عليكم ورحمة الله وبركاته\n\nالسيد المحترم {{supplierName}}\nتم تسجيل دفعة بمبلغ {{paymentAmount}} {{currency}} بتاريخ {{date}}.\nالرصيد المتبقي الرسمي: {{outstandingBalance}} {{currency}}."),
+                "السلام عليكم ورحمة الله وبركاته\n\nالسيد المحترم {{supplierName}}\nتم تسجيل دفعة بمبلغ {{paymentAmount}} {{currency}} بتاريخ {{date}}.\nالمستحق الحالي: {{outstandingBalance}} {{currency}}\nالرصيد المسبق: {{supplierCredit}} {{currency}}."),
             ["supplier_monthly_statement"] = (
                 "كشف المورد الشهري",
                 "كشف المورد الشهري",
@@ -157,7 +157,7 @@ public sealed class MessagingAutomationService
                 ["month"] = month,
                 ["statementPeriod"] = $"{year:0000}-{month:00}",
                 ["derivedBalance"] = statement.DerivedBalance.HasValue ? $"{statement.DerivedBalance.Value:F2}" : "غير ممثل رسميًا",
-                ["currency"] = statement.Currency,
+                ["currency"] = YasinWorkshopCurrency.ToDisplay(statement.Currency),
                 ["establishmentName"] = establishment,
                 ["_attachmentReference"] = pdf.FilePath,
                 ["_attachmentFileName"] = pdf.FileName,
@@ -251,7 +251,7 @@ public sealed class MessagingAutomationService
                 ["statementPeriod"] = $"{year:0000}-{month:00}",
                 ["derivedBalance"] = $"{statement.DerivedBalance:F2}",
                 ["outstandingBalance"] = $"{statement.OutstandingDebt:F2}",
-                ["currency"] = "SAR",
+                ["currency"] = YasinWorkshopCurrency.DisplayName,
                 ["establishmentName"] = establishment,
                 ["_attachmentReference"] = pdf.FilePath,
                 ["_attachmentFileName"] = pdf.FileName,
@@ -310,7 +310,7 @@ public sealed class MessagingAutomationService
             ["customerName"] = customer.Name,
             ["newPieceCount"] = batch.PieceCount,
             ["remainingPieces"] = remainingPieces,
-            ["currency"] = batch.Currency
+            ["currency"] = YasinWorkshopCurrency.ToDisplay(batch.Currency)
         });
 
         var idempotencyKey = $"customer-piece-batch-{batch.Id:D}-customer_piece_batch_recorded";
@@ -433,7 +433,7 @@ public sealed class MessagingAutomationService
             ["customerName"] = customer.Name,
             ["paymentAmount"] = $"{payment.Amount:F2}",
             ["remainingBalance"] = $"{remainingBalance:F2}",
-            ["currency"] = currency
+            ["currency"] = YasinWorkshopCurrency.ToDisplay(currency)
         });
 
         var idempotencyKey = $"customer-payment-{payment.Id:D}-customer_payment_recorded";
@@ -479,7 +479,7 @@ public sealed class MessagingAutomationService
             ["productionQuantity"] = $"{production.Quantity:F2}",
             ["unitRate"] = $"{production.ResolvedUnitRate:F2}",
             ["productionValue"] = $"{production.CalculatedAmount:F2}",
-            ["currency"] = "SAR"
+            ["currency"] = YasinWorkshopCurrency.DisplayName
         });
 
         var idempotencyKey = $"employee-production-{production.Id:D}-employee_production_recorded";
@@ -526,7 +526,7 @@ public sealed class MessagingAutomationService
             ["expenseAmount"] = $"{expense.Amount:F2}",
             ["derivedBalance"] = $"{statement?.DerivedBalance ?? 0m:F2}",
             ["outstandingBalance"] = $"{statement?.OutstandingDebt ?? 0m:F2}",
-            ["currency"] = "SAR"
+            ["currency"] = YasinWorkshopCurrency.DisplayName
         });
 
         var idempotencyKey = $"employee-expense-{expense.Id:D}-employee_expense_recorded";
@@ -574,7 +574,7 @@ public sealed class MessagingAutomationService
             ["invoiceNumber"] = invoice.InvoiceNumber,
             ["invoiceItemCount"] = itemCount,
             ["invoiceTotal"] = $"{invoice.TotalAmount:F2}",
-            ["currency"] = invoice.Currency,
+            ["currency"] = YasinWorkshopCurrency.ToDisplay(invoice.Currency),
             ["outstandingBalance"] = $"{statement?.OutstandingBalance ?? 0m:F2}",
             ["establishmentName"] = establishment
         });
@@ -641,8 +641,9 @@ public sealed class MessagingAutomationService
             ["paymentAmount"] = $"{payment.Amount:F2}",
             ["paymentReference"] = string.IsNullOrWhiteSpace(payment.Reference) ? "غير موفّر" : payment.Reference,
             ["allocatedInvoices"] = invoiceNumbers.Count == 0 ? "لا توجد تخصيصات مدخلة رسميًا" : string.Join("، ", invoiceNumbers.Distinct()),
-            ["currency"] = payment.Currency,
+            ["currency"] = YasinWorkshopCurrency.ToDisplay(payment.Currency),
             ["outstandingBalance"] = $"{statement?.OutstandingBalance ?? 0m:F2}",
+            ["supplierCredit"] = $"{statement?.SupplierCredit ?? 0m:F2}",
             ["establishmentName"] = establishment
         });
 
@@ -710,7 +711,7 @@ public sealed class MessagingAutomationService
                 ["month"] = month,
                 ["statementPeriod"] = $"{year:0000}-{month:00}",
                 ["outstandingBalance"] = $"{statement?.OutstandingBalance ?? 0m:F2}",
-                ["currency"] = statement?.Currency ?? "SAR",
+                ["currency"] = YasinWorkshopCurrency.ToDisplay(statement?.Currency),
                 ["establishmentName"] = establishment,
                 ["_attachmentReference"] = pdf.FilePath,
                 ["_attachmentFileName"] = pdf.FileName,
@@ -779,7 +780,7 @@ public sealed class MessagingAutomationService
             ["supplierName"] = supplier.Name,
             ["statementPeriod"] = period,
             ["outstandingBalance"] = $"{statement?.OutstandingBalance ?? 0m:F2}",
-            ["currency"] = statement?.Currency ?? "SAR",
+            ["currency"] = YasinWorkshopCurrency.ToDisplay(statement?.Currency),
             ["establishmentName"] = establishment,
             ["_attachmentReference"] = pdf.FilePath,
             ["_attachmentFileName"] = pdf.FileName,

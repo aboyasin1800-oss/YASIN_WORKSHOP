@@ -114,7 +114,7 @@ public sealed class CustomerPaymentService
 
         if (amount > remaining)
         {
-            return Failed("overpayment", $"Customer payment exceeds the remaining balance of {remaining:N2} SAR.");
+            return Failed("overpayment", $"Customer payment exceeds the remaining balance of {remaining:N2} {YasinWorkshopCurrency.DisplayName}.");
         }
 
         var now = DateTime.UtcNow;

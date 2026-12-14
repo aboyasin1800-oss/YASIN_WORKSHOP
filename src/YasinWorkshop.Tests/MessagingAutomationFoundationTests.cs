@@ -450,6 +450,72 @@ public sealed class MessagingAutomationFoundationTests
     }
 
     [Fact]
+    public async Task SupplierPaymentRenderShowsZeroOutstandingAnd30000AdvanceInYemeniRial()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        var supplier = new Supplier
+        {
+            Id = Guid.NewGuid(),
+            SupplierCode = "SUP-RENDER",
+            Name = "مورد الاختبار",
+            WhatsApp = "967777123456",
+            Status = "Active",
+            IsArchived = false,
+            CreatedAt = DateTime.UtcNow
+        };
+        dbContext.Suppliers.Add(supplier);
+        dbContext.MessageTemplates.Add(new MessageTemplate
+        {
+            Id = Guid.NewGuid(),
+            TemplateCode = "supplier_payment_recorded",
+            TemplateName = "تسجيل دفعة المورد",
+            Channel = "WhatsApp",
+            BodyTemplate = "السلام عليكم\nالسيد المحترم {{supplierName}}\nالرصيد المتبقي الرسمي: {{outstandingBalance}} {{currency}}.",
+            IsActive = true,
+            CreatedAt = DateTime.UtcNow
+        });
+        await dbContext.SaveChangesAsync();
+
+        var supplierService = new SupplierFinancialService(dbContext);
+        var invoice = await supplierService.CreateInvoiceAsync(new CreateSupplierInvoiceRequest
+        {
+            SupplierId = supplier.Id,
+            InvoiceNumber = "PINV-RENDER-20000",
+            OperationDate = new DateTime(2026, 12, 14),
+            Currency = YasinWorkshopCurrency.Code,
+            Lines = new List<SupplierInvoiceLineRequest>
+            {
+                new() { Description = "Supplier obligation", Quantity = 1m, UnitPrice = 20000m }
+            },
+            IdempotencyKey = "supplier-invoice-render-20000"
+        });
+        Assert.True(invoice.IsSuccess);
+
+        var payment = await supplierService.CreatePaymentAsync(new CreateSupplierPaymentRequest
+        {
+            SupplierId = supplier.Id,
+            OperationDate = new DateTime(2026, 12, 14),
+            Amount = 50000m,
+            Currency = YasinWorkshopCurrency.Code,
+            IdempotencyKey = "supplier-payment-render-50000"
+        });
+        Assert.True(payment.IsSuccess);
+
+        var automation = CreateAutomation(dbContext);
+        var result = await automation.QueueSupplierPaymentNotificationAsync(payment.Payment!);
+
+        Assert.True(result.IsSuccess);
+        var renderedContent = result.OutboxEntry?.RenderedContent ?? string.Empty;
+        Assert.Contains("المستحق الحالي: 0.00", renderedContent);
+        Assert.Contains("الرصيد المسبق: 30000.00", renderedContent);
+        Assert.Contains(YasinWorkshopCurrency.DisplayName, renderedContent);
+    }
+
+    [Fact]
     public async Task MonthlySupplierNotificationIsReplaySafe()
     {
         var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
@@ -519,9 +585,10 @@ public sealed class MessagingAutomationFoundationTests
             IsArchived = false,
             CreatedAt = DateTime.UtcNow
         });
+        var batchId = Guid.NewGuid();
         dbContext.CustomerPieceBatches.Add(new CustomerPieceBatch
         {
-            Id = Guid.NewGuid(),
+            Id = batchId,
             CustomerId = customerId,
             OperationDate = new DateTime(2026, 12, 7),
             Year = 2026,
@@ -535,7 +602,39 @@ public sealed class MessagingAutomationFoundationTests
             CreatedAt = DateTime.UtcNow,
             CreatedBy = "fixture"
         });
+        dbContext.CustomerPieces.Add(new CustomerPiece
+        {
+            Id = Guid.NewGuid(),
+            BatchId = batchId,
+            CustomerId = customerId,
+            OperationDate = new DateTime(2026, 12, 7),
+            PieceName = "قطعة خشب تجريبية",
+            PageNumber = "P-1",
+            AppliedUnitPrice = 10m,
+            Currency = YasinWorkshopCurrency.Code,
+            Status = "Posted",
+            CreatedAt = DateTime.UtcNow
+        });
+        dbContext.FinancialPostings.Add(new FinancialPosting
+        {
+            Id = Guid.NewGuid(),
+            PostingType = "CustomerPayment",
+            SourceType = "Customer",
+            SourceReference = customerId.ToString("D"),
+            OperationDate = new DateTime(2026, 12, 8),
+            Year = 2026,
+            Month = 12,
+            Amount = 20m,
+            Direction = "Credit",
+            Status = "Posted",
+            Reference = "PDF-PAY-REF",
+            CreatedAt = DateTime.UtcNow
+        });
         await dbContext.SaveChangesAsync();
+
+        var sourceStatement = await new StatementOperationalService(dbContext).GetCustomerStatementAsync(customerId, 2026, 12);
+        Assert.NotNull(sourceStatement);
+        Assert.Contains(sourceStatement!.PieceBatches.SelectMany(x => x.Pieces), x => x.PieceName == "قطعة خشب تجريبية");
 
         var pdfService = new StatementPdfService(dbContext);
         var pdf = await pdfService.CreateCustomerStatementAsync(customerId, 2026, 12);
@@ -572,6 +671,29 @@ public sealed class MessagingAutomationFoundationTests
             IsArchived = false,
             CreatedAt = DateTime.UtcNow
         });
+        dbContext.EmployeeProductionEntries.Add(new EmployeeProductionEntry
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = employeeId,
+            OperationDate = new DateTime(2026, 12, 7),
+            Quantity = 12m,
+            ResolvedUnitRate = 5m,
+            CalculatedAmount = 60m,
+            FirstSavedAt = DateTime.UtcNow,
+            CreatedAt = DateTime.UtcNow,
+            CreatedBy = "fixture"
+        });
+        dbContext.EmployeeExpenses.Add(new EmployeeExpense
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = employeeId,
+            OperationDate = new DateTime(2026, 12, 8),
+            Amount = 15m,
+            FirstSavedAt = DateTime.UtcNow,
+            CreatedAt = DateTime.UtcNow,
+            CreatedBy = "fixture",
+            Notes = "مصروف تجريبي"
+        });
         dbContext.Suppliers.Add(new Supplier
         {
             Id = supplierId,
@@ -582,7 +704,42 @@ public sealed class MessagingAutomationFoundationTests
             IsArchived = false,
             CreatedAt = DateTime.UtcNow
         });
+        dbContext.SupplierInvoices.Add(new SupplierInvoice
+        {
+            Id = Guid.NewGuid(),
+            SupplierId = supplierId,
+            InvoiceNumber = "INV-PDF-001",
+            Reference = "REF-PDF-INVOICE",
+            OperationDate = new DateTime(2026, 12, 7),
+            Currency = YasinWorkshopCurrency.Code,
+            TotalAmount = 200m,
+            Status = "Posted",
+            CreatedAt = DateTime.UtcNow,
+            CreatedBy = "fixture"
+        });
+        dbContext.SupplierPayments.Add(new SupplierPayment
+        {
+            Id = Guid.NewGuid(),
+            SupplierId = supplierId,
+            OperationDate = new DateTime(2026, 12, 8),
+            Currency = YasinWorkshopCurrency.Code,
+            Amount = 50m,
+            Status = "Posted",
+            CreatedAt = DateTime.UtcNow,
+            CreatedBy = "fixture",
+            Reference = "REF-PDF-PAYMENT"
+        });
         await dbContext.SaveChangesAsync();
+
+        var employeeStatement = await new EmployeeFinancialService(dbContext).GetStatementAsync(employeeId, 2026, 12);
+        Assert.NotNull(employeeStatement);
+        Assert.Contains(employeeStatement!.ProductionEntries, x => x.Quantity == 12m);
+        Assert.Contains(employeeStatement.ExpenseEntries, x => x.Amount == 15m);
+
+        var supplierStatement = await new SupplierFinancialService(dbContext).GetSupplierStatementAsync(supplierId);
+        Assert.NotNull(supplierStatement);
+        Assert.Contains(supplierStatement!.Invoices, x => x.Reference == "REF-PDF-INVOICE");
+        Assert.Contains(supplierStatement.Payments, x => x.Reference == "REF-PDF-PAYMENT");
 
         var pdfService = new StatementPdfService(dbContext);
         var employeePdf = await pdfService.CreateEmployeeStatementAsync(employeeId, 2026, 12);

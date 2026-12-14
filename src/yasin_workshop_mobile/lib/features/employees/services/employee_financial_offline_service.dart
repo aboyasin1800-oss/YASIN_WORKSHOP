@@ -358,7 +358,7 @@ class EmployeeFinancialOfflineService {
         'year': year,
         'month': month,
         'unitRate': unitRate,
-        'currency': 'SAR',
+        'currency': 'YER',
       },
       syncState: SyncState.synced,
     );

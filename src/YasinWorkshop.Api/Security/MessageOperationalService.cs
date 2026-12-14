@@ -207,6 +207,7 @@ public sealed class MessageOperationalService
         "currency",
         "outstandingBalance",
         "derivedBalance",
+        "supplierCredit",
         "invoiceNumber",
         "paymentAmount",
         "settlementAmount",
@@ -1156,7 +1157,17 @@ WHERE (
         EnqueueMessageRequest request,
         CancellationToken cancellationToken)
     {
-        var variableValidation = ValidateTemplateVariables(template.BodyTemplate);
+        var effectiveBodyTemplate = template.BodyTemplate;
+        if (string.Equals(template.TemplateCode, "supplier_payment_recorded", StringComparison.OrdinalIgnoreCase)
+            && !effectiveBodyTemplate.Contains("{{supplierCredit}}", StringComparison.OrdinalIgnoreCase))
+        {
+            effectiveBodyTemplate = effectiveBodyTemplate.Replace(
+                "الرصيد المتبقي الرسمي: {{outstandingBalance}} {{currency}}.",
+                "المستحق الحالي: {{outstandingBalance}} {{currency}}\nالرصيد المسبق: {{supplierCredit}} {{currency}}.",
+                StringComparison.Ordinal);
+        }
+
+        var variableValidation = ValidateTemplateVariables(effectiveBodyTemplate);
         if (!variableValidation.IsSuccess)
         {
             return (false, variableValidation.Message, string.Empty);
@@ -1196,8 +1207,8 @@ WHERE (
             payloadVariables.TryAdd(recipientType == "Customer" ? "customerName" : recipientType == "Employee" ? "employeeName" : "supplierName", JsonSerializer.SerializeToElement(recipientName));
         }
 
-        var rendered = template.BodyTemplate;
-        foreach (Match match in TemplateVariableRegex.Matches(template.BodyTemplate))
+        var rendered = effectiveBodyTemplate;
+        foreach (Match match in TemplateVariableRegex.Matches(effectiveBodyTemplate))
         {
             var variableName = match.Groups[1].Value;
             if (!AllowedTemplateVariables.Contains(variableName))
@@ -1457,7 +1468,7 @@ public sealed record CustomerStatementPostingLine
     public string? PaymentMethod { get; init; }
     public string? Reference { get; init; }
     public string? Notes { get; init; }
-    public string Currency { get; init; } = "SAR";
+    public string Currency { get; init; } = YasinWorkshopCurrency.Code;
 }
 
 public sealed record CustomerStatementPieceBatchLine
@@ -1467,7 +1478,7 @@ public sealed record CustomerStatementPieceBatchLine
     public int PieceCount { get; init; }
     public decimal AppliedUnitPrice { get; init; }
     public decimal TotalAmount { get; init; }
-    public string Currency { get; init; } = "SAR";
+    public string Currency { get; init; } = YasinWorkshopCurrency.Code;
     public string Status { get; init; } = string.Empty;
     public IReadOnlyList<CustomerStatementPieceLine> Pieces { get; init; } = Array.Empty<CustomerStatementPieceLine>();
 }
@@ -1478,7 +1489,7 @@ public sealed record CustomerStatementPieceLine
     public string PieceName { get; init; } = string.Empty;
     public string PageNumber { get; init; } = string.Empty;
     public decimal AppliedUnitPrice { get; init; }
-    public string Currency { get; init; } = "SAR";
+    public string Currency { get; init; } = YasinWorkshopCurrency.Code;
     public bool IsDelivered { get; init; }
     public DateTime? DeliveredAt { get; init; }
     public string? DeliveredBy { get; init; }
@@ -1490,7 +1501,7 @@ public sealed record CustomerStatementSummary
     public int Year { get; init; }
     public int Month { get; init; }
     public decimal? MonthlyRate { get; init; }
-    public string Currency { get; init; } = "SAR";
+    public string Currency { get; init; } = YasinWorkshopCurrency.Code;
     public decimal TotalDebits { get; init; }
     public decimal TotalCredits { get; init; }
     public decimal? DerivedBalance { get; init; }
@@ -1582,7 +1593,7 @@ public sealed class StatementOperationalService
                 PaymentMethod = posting.PaymentMethod,
                 Reference = posting.Reference,
                 Notes = posting.Notes,
-                Currency = monthlyPrice?.Currency ?? batches.FirstOrDefault()?.Currency ?? "SAR"
+                Currency = YasinWorkshopCurrency.Normalize(monthlyPrice?.Currency ?? batches.FirstOrDefault()?.Currency)
             })
             .ToList();
 
@@ -1594,7 +1605,7 @@ public sealed class StatementOperationalService
                 PieceCount = batch.PieceCount,
                 AppliedUnitPrice = batch.AppliedUnitPrice,
                 TotalAmount = batch.TotalAmount,
-                Currency = batch.Currency,
+                Currency = YasinWorkshopCurrency.Normalize(batch.Currency),
                 Status = batch.Status,
                 Pieces = batch.Pieces
                     .OrderBy(piece => piece.CreatedAt)
@@ -1604,7 +1615,7 @@ public sealed class StatementOperationalService
                         PieceName = piece.PieceName,
                         PageNumber = piece.PageNumber,
                         AppliedUnitPrice = piece.AppliedUnitPrice,
-                        Currency = piece.Currency,
+                        Currency = YasinWorkshopCurrency.Normalize(piece.Currency),
                         IsDelivered = piece.IsDelivered,
                         DeliveredAt = piece.DeliveredAt,
                         DeliveredBy = piece.DeliveredBy
@@ -1619,7 +1630,7 @@ public sealed class StatementOperationalService
             Year = year,
             Month = month,
             MonthlyRate = monthlyPrice?.MonthlyRate,
-            Currency = monthlyPrice?.Currency ?? "SAR",
+            Currency = YasinWorkshopCurrency.Normalize(monthlyPrice?.Currency),
             TotalDebits = totalDebits,
             TotalCredits = totalCredits,
             DerivedBalance = postings.Count == 0 ? null : totalDebits - totalCredits,

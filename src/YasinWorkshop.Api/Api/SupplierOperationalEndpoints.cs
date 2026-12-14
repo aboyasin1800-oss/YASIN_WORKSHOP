@@ -596,6 +596,24 @@ public static class SupplierOperationalEndpoints
             return Results.Ok(statement);
         });
 
+        app.MapGet("/api/suppliers/{supplierId:guid}/statement/pdf", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, StatementPdfService pdfService, Guid supplierId, [FromQuery] DateTime? from, [FromQuery] DateTime? to, CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "statements.read", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            var pdf = await pdfService.CreateSupplierStatementAsync(supplierId, from, to, cancellationToken);
+            if (pdf is null)
+            {
+                return Results.NotFound(new { Message = "Supplier statement PDF could not be created." });
+            }
+
+            var bytes = await File.ReadAllBytesAsync(pdf.FilePath, cancellationToken);
+            return Results.File(bytes, pdf.MimeType, pdf.FileName);
+        });
+
         app.MapPost("/api/supplier-sync/push", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, SupplierSyncRequest request, CancellationToken cancellationToken) =>
         {
             var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "suppliers.write", cancellationToken);
@@ -696,7 +714,7 @@ public static class SupplierOperationalEndpoints
     {
         public string InvoiceNumber { get; init; } = string.Empty;
         public DateTimeOffset OperationDate { get; init; }
-        public string Currency { get; init; } = "SAR";
+        public string Currency { get; init; } = YasinWorkshopCurrency.Code;
         public List<SupplierInvoiceLineApiRequest> Lines { get; init; } = new();
         public string? Reference { get; init; }
         public string? Notes { get; init; }
@@ -708,7 +726,7 @@ public static class SupplierOperationalEndpoints
     {
         public DateTimeOffset OperationDate { get; init; }
         public decimal Amount { get; init; }
-        public string Currency { get; init; } = "SAR";
+        public string Currency { get; init; } = YasinWorkshopCurrency.Code;
         public string? Reference { get; init; }
         public string? Notes { get; init; }
         public string? IdempotencyKey { get; init; }

@@ -20,7 +20,7 @@ public sealed record CreateEmployeeMonthlyCompensationRequest
     public int Month { get; init; }
     public string CompensationType { get; init; } = "Piece";
     public decimal Amount { get; init; }
-    public string Currency { get; init; } = "SAR";
+    public string Currency { get; init; } = YasinWorkshopCurrency.Code;
     public string? Notes { get; init; }
 }
 
@@ -127,7 +127,7 @@ public sealed class EmployeeFinancialService
         int month,
         string compensationType,
         decimal amount,
-        string currency = "SAR",
+        string currency = YasinWorkshopCurrency.Code,
         string? notes = null)
     {
         if (year < 2000 || month is < 1 or > 12)
@@ -159,7 +159,7 @@ public sealed class EmployeeFinancialService
         {
             existing.CompensationType = normalizedType;
             existing.Amount = amount;
-            existing.Currency = string.IsNullOrWhiteSpace(currency) ? "SAR" : currency.Trim();
+            existing.Currency = YasinWorkshopCurrency.Normalize(currency);
             existing.IsCurrent = true;
             existing.Notes = string.IsNullOrWhiteSpace(notes) ? null : notes.Trim();
             existing.UpdatedAt = _clock.UtcNow;
@@ -181,7 +181,7 @@ public sealed class EmployeeFinancialService
             Month = month,
             CompensationType = normalizedType,
             Amount = amount,
-            Currency = string.IsNullOrWhiteSpace(currency) ? "SAR" : currency.Trim(),
+            Currency = YasinWorkshopCurrency.Normalize(currency),
             IsCurrent = true,
             Notes = string.IsNullOrWhiteSpace(notes) ? null : notes.Trim(),
             CreatedAt = _clock.UtcNow,
@@ -560,7 +560,7 @@ public sealed class EmployeeFinancialService
             EmployeeId = employee.Id,
             SettlementDate = request.SettlementDate.Date,
             TotalAmount = request.Amount,
-            Currency = "SAR",
+            Currency = YasinWorkshopCurrency.Code,
             Status = "Created",
             CreatedAt = _clock.UtcNow,
             UpdatedAt = _clock.UtcNow,

@@ -372,6 +372,8 @@ class SettingsModuleViewState extends State<SettingsModuleView> {
 
     var isActive = user['IsActive'] == true || user['isActive'] == true;
     Set<String> screenKeys = <String>{};
+    const customerPieceBatchesPermission = 'customer_piece_batches.create';
+    const customerPaymentsPermission = 'customer_payments.create';
     try {
       screenKeys = (await widget.apiService.fetchUserScreens(userId: userId))
           .toSet();
@@ -413,7 +415,7 @@ class SettingsModuleViewState extends State<SettingsModuleView> {
                         'statements_messages',
                         'revenue',
                         'settings',
-                      ])
+                      ]) ...[
                         CheckboxListTile(
                           contentPadding: EdgeInsets.zero,
                           value: screenKeys.contains(key),
@@ -423,11 +425,52 @@ class SettingsModuleViewState extends State<SettingsModuleView> {
                                 screenKeys.add(key);
                               } else {
                                 screenKeys.remove(key);
+                                if (key == 'customers') {
+                                  screenKeys.remove(customerPieceBatchesPermission);
+                                  screenKeys.remove(customerPaymentsPermission);
+                                }
                               }
                             });
                           },
                           title: Text(_screenLabel(key)),
                         ),
+                        if (key == 'customers' && screenKeys.contains('customers')) ...[
+                          Padding(
+                            padding: const EdgeInsetsDirectional.only(start: 24),
+                            child: CheckboxListTile(
+                              contentPadding: EdgeInsets.zero,
+                              value: screenKeys.contains(customerPieceBatchesPermission),
+                              onChanged: (value) {
+                                setDialogState(() {
+                                  if (value == true) {
+                                    screenKeys.add(customerPieceBatchesPermission);
+                                  } else {
+                                    screenKeys.remove(customerPieceBatchesPermission);
+                                  }
+                                });
+                              },
+                              title: const Text('إضافة دفعة قطع'),
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsetsDirectional.only(start: 24),
+                            child: CheckboxListTile(
+                              contentPadding: EdgeInsets.zero,
+                              value: screenKeys.contains(customerPaymentsPermission),
+                              onChanged: (value) {
+                                setDialogState(() {
+                                  if (value == true) {
+                                    screenKeys.add(customerPaymentsPermission);
+                                  } else {
+                                    screenKeys.remove(customerPaymentsPermission);
+                                  }
+                                });
+                              },
+                              title: const Text('إضافة دفعة مالية'),
+                            ),
+                          ),
+                        ],
+                      ],
                     ],
                   ),
                 ),

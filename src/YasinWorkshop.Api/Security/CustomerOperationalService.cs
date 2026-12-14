@@ -128,7 +128,7 @@ public sealed class CustomerOperationalService
             .ToListAsync();
     }
 
-    public async Task<CustomerMonthlyPriceResult> SetMonthlyPriceAsync(Guid customerId, int year, int month, decimal monthlyRate, string currency = "SAR")
+    public async Task<CustomerMonthlyPriceResult> SetMonthlyPriceAsync(Guid customerId, int year, int month, decimal monthlyRate, string currency = YasinWorkshopCurrency.Code)
     {
         if (year < 1900 || month is < 1 or > 12)
         {
@@ -161,7 +161,7 @@ public sealed class CustomerOperationalService
             Year = year,
             Month = month,
             MonthlyRate = monthlyRate,
-            Currency = string.IsNullOrWhiteSpace(currency) ? "SAR" : currency.Trim(),
+            Currency = YasinWorkshopCurrency.Normalize(currency),
             IsCurrent = true,
             CreatedAt = DateTime.UtcNow,
             UpdatedAt = DateTime.UtcNow

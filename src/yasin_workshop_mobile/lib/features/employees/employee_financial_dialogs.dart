@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../core/operational_api_error.dart';
 import '../../core/operational_ui.dart';
@@ -445,6 +448,35 @@ class _EmployeeStatementDialogState extends State<EmployeeStatementDialog> {
     }
   }
 
+  Future<void> _shareStatement() async {
+    if (_statement == null) return;
+
+    late final String fileName;
+    late final File file;
+    try {
+      final bytes = await widget.apiService.fetchStatementPdf(
+        employeeId: widget.employee.id,
+        year: _year,
+        month: _month,
+      );
+      fileName = 'employee-statement-${widget.employee.id}-${_year}-${_month.toString().padLeft(2, '0')}.pdf';
+      file = File('${Directory.systemTemp.path}${Platform.pathSeparator}$fileName');
+      await file.writeAsBytes(bytes, flush: true);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('تعذر تجهيز ملف PDF لكشف الموظف.')),
+      );
+      return;
+    }
+
+    await SharePlus.instance.share(ShareParams(
+      title: 'مشاركة كشف الموظف',
+      subject: 'كشف الموظف - ${widget.employee.name}',
+      files: <XFile>[XFile(file.path, name: fileName, mimeType: 'application/pdf')],
+    ));
+  }
+
   Object? _value(List<String> names) {
     final statement = _statement;
     if (statement == null) return null;
@@ -598,6 +630,12 @@ class _EmployeeStatementDialogState extends State<EmployeeStatementDialog> {
         ),
       ),
       actions: [
+        if (_statement != null)
+          FilledButton.icon(
+            onPressed: _shareStatement,
+            icon: const Icon(Icons.share_outlined),
+            label: const Text('مشاركة كشف الموظف'),
+          ),
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('إغلاق'),

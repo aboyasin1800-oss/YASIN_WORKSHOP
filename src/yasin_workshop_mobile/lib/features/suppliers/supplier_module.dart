@@ -1,6 +1,10 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../core/operational_api_error.dart';
+import '../../core/operational_currency.dart';
 import '../../core/operational_ui.dart';
 import 'models/supplier.dart';
 import 'services/supplier_api_service.dart';
@@ -668,7 +672,7 @@ class _SupplierInvoiceDialogState extends State<_SupplierInvoiceDialog> {
         supplierId: widget.supplier.id,
         invoiceNumber: _invoiceNumberController.text.trim(),
         operationDate: _operationDate,
-        currency: 'SAR',
+        currency: yasinWorkshopCurrencyCode,
         lines: _lines
             .map((line) => {
                   'Description': line.descriptionController.text.trim(),
@@ -692,7 +696,7 @@ class _SupplierInvoiceDialogState extends State<_SupplierInvoiceDialog> {
           supplierId: widget.supplier.id,
           invoiceNumber: _invoiceNumberController.text.trim(),
           operationDate: _operationDate,
-          currency: 'SAR',
+          currency: yasinWorkshopCurrencyCode,
           lines: _lines
               .map((line) => {
                     'Description': line.descriptionController.text.trim(),
@@ -1022,7 +1026,7 @@ class _SupplierPaymentDialogState extends State<_SupplierPaymentDialog> {
         supplierId: widget.supplier.id,
         operationDate: _operationDate,
         amount: double.parse(_amountController.text.trim()),
-        currency: 'SAR',
+        currency: yasinWorkshopCurrencyCode,
         reference: _referenceController.text.trim().isEmpty
             ? null
             : _referenceController.text.trim(),
@@ -1039,7 +1043,7 @@ class _SupplierPaymentDialogState extends State<_SupplierPaymentDialog> {
           supplierId: widget.supplier.id,
           operationDate: _operationDate,
           amount: double.parse(_amountController.text.trim()),
-          currency: 'SAR',
+          currency: yasinWorkshopCurrencyCode,
           reference: _referenceController.text.trim().isEmpty
               ? null
               : _referenceController.text.trim(),
@@ -1183,6 +1187,35 @@ class _SupplierStatementDialogState extends State<_SupplierStatementDialog> {
     }
   }
 
+  Future<void> _shareStatement() async {
+    if (_statement == null) return;
+
+    late final String fileName;
+    late final File file;
+    try {
+      final bytes = await widget.apiService.fetchStatementPdf(
+        supplierId: widget.supplier.id,
+        from: _from,
+        to: _to,
+      );
+      fileName = 'supplier-statement-${widget.supplier.id}-${_from.year}${_from.month.toString().padLeft(2, '0')}${_from.day.toString().padLeft(2, '0')}-${_to.year}${_to.month.toString().padLeft(2, '0')}${_to.day.toString().padLeft(2, '0')}.pdf';
+      file = File('${Directory.systemTemp.path}${Platform.pathSeparator}$fileName');
+      await file.writeAsBytes(bytes, flush: true);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('تعذر تجهيز ملف PDF لكشف المورد.')),
+      );
+      return;
+    }
+
+    await SharePlus.instance.share(ShareParams(
+      title: 'مشاركة كشف المورد',
+      subject: 'كشف المورد - ${widget.supplier.name}',
+      files: <XFile>[XFile(file.path, name: fileName, mimeType: 'application/pdf')],
+    ));
+  }
+
   Object? _value(List<String> names) {
     final statement = _statement;
     if (statement == null) return null;
@@ -1257,7 +1290,7 @@ class _SupplierStatementDialogState extends State<_SupplierStatementDialog> {
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
                                       Text('المورد: ${_value(const ['SupplierName', 'supplierName']) ?? widget.supplier.name}'),
-                                      Text('العملة: ${_value(const ['Currency', 'currency']) ?? 'SAR'}'),
+                                      Text('العملة: ${yasinWorkshopCurrencyDisplay(_value(const ['Currency', 'currency'])?.toString())}'),
                                       Text('الرصيد المشتق: ${_value(const ['DerivedBalance', 'derivedBalance']) ?? '-'}'),
                                       Text('الرصيد المستحق: ${_value(const ['OutstandingBalance', 'outstandingBalance']) ?? '-'}'),
                                     ],
@@ -1270,6 +1303,12 @@ class _SupplierStatementDialogState extends State<_SupplierStatementDialog> {
         ),
       ),
       actions: [
+        if (_statement != null)
+          FilledButton.icon(
+            onPressed: _shareStatement,
+            icon: const Icon(Icons.share_outlined),
+            label: const Text('مشاركة كشف المورد'),
+          ),
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('إغلاق'),

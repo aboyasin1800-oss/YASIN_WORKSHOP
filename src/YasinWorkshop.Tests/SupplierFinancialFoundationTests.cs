@@ -141,6 +141,48 @@ public sealed class SupplierFinancialFoundationTests
     }
 
     [Fact]
+    public async Task SupplierPayment_Example20000OutstandingThen50000PaymentProduces30000Advance()
+    {
+        await using var dbContext = CreateDbContext();
+        var supplier = await CreateSupplierAsync(dbContext, "SUP-FIN-ADVANCE", "Advance Supplier");
+        var service = new SupplierFinancialService(dbContext);
+
+        var invoice = await service.CreateInvoiceAsync(new CreateSupplierInvoiceRequest
+        {
+            SupplierId = supplier.Id,
+            InvoiceNumber = "PINV-ADVANCE-20000",
+            OperationDate = new DateTime(2026, 12, 14),
+            Currency = "YER",
+            Lines = new List<SupplierInvoiceLineRequest>
+            {
+                new() { Description = "Supplier obligation", Quantity = 1m, UnitPrice = 20000m }
+            },
+            IdempotencyKey = "supplier-invoice-advance-20000"
+        });
+
+        Assert.True(invoice.IsSuccess);
+        var beforePayment = await service.GetSupplierStatementAsync(supplier.Id);
+        Assert.Equal(20000m, beforePayment!.OutstandingBalance);
+
+        var payment = await service.CreatePaymentAsync(new CreateSupplierPaymentRequest
+        {
+            SupplierId = supplier.Id,
+            OperationDate = new DateTime(2026, 12, 14),
+            Amount = 50000m,
+            Currency = "YER",
+            IdempotencyKey = "supplier-payment-advance-50000"
+        });
+
+        Assert.True(payment.IsSuccess);
+        var afterPayment = await service.GetSupplierStatementAsync(supplier.Id);
+        Assert.Equal(0m, afterPayment!.OutstandingBalance);
+        Assert.Equal(30000m, afterPayment.SupplierCredit);
+        Assert.Equal(-30000m, afterPayment.DerivedBalance);
+        Assert.Equal(YasinWorkshopCurrency.Code, payment.Payment!.Currency);
+        Assert.Equal(YasinWorkshopCurrency.Code, afterPayment.Currency);
+    }
+
+    [Fact]
     public async Task InvoiceAndPaymentReplay_DoNotCreateDuplicates()
     {
         await using var dbContext = CreateDbContext();

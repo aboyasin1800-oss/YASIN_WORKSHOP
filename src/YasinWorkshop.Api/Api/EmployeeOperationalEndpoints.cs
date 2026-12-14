@@ -139,7 +139,7 @@ public static class EmployeeOperationalEndpoints
                     now.Month,
                     "Piece",
                     request.PieceUnitRate.Value,
-                    "SAR",
+                    YasinWorkshopCurrency.Code,
                     "Official Piece unit rate from employee creation.");
             }
 
@@ -218,7 +218,7 @@ public static class EmployeeOperationalEndpoints
                     now.Month,
                     "Piece",
                     request.PieceUnitRate.Value,
-                    "SAR",
+                    YasinWorkshopCurrency.Code,
                     "Official Piece unit rate from employee create/update.");
             }
 
@@ -479,7 +479,7 @@ public static class EmployeeOperationalEndpoints
                 request.Month,
                 request.CompensationType,
                 request.Amount,
-                request.Currency ?? "SAR",
+                YasinWorkshopCurrency.Normalize(request.Currency),
                 request.Notes);
 
             if (!result.IsSuccess)
@@ -611,6 +611,24 @@ public static class EmployeeOperationalEndpoints
             }
 
             return Results.Ok(summary);
+        });
+
+        app.MapGet("/api/employees/{employeeId:guid}/statement/pdf", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, StatementPdfService pdfService, Guid employeeId, [FromQuery] int year, [FromQuery] int month, CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "statements.read", cancellationToken);
+            if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            var pdf = await pdfService.CreateEmployeeStatementAsync(employeeId, year, month, cancellationToken);
+            if (pdf is null)
+            {
+                return Results.NotFound(new { Message = "Employee statement PDF could not be created." });
+            }
+
+            var bytes = await File.ReadAllBytesAsync(pdf.FilePath, cancellationToken);
+            return Results.File(bytes, pdf.MimeType, pdf.FileName);
         });
 
         return app;

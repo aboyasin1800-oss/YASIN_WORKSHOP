@@ -140,7 +140,7 @@ public sealed class EmployeeSyncService
                         now.Month,
                         "Piece",
                         pieceUnitRate.Value,
-                        "SAR",
+                        YasinWorkshopCurrency.Code,
                         "Official Piece unit rate from offline employee sync.");
                 }
 
@@ -177,7 +177,7 @@ public sealed class EmployeeSyncService
                     now.Month,
                     "Piece",
                     pieceUnitRate.Value,
-                    "SAR",
+                    YasinWorkshopCurrency.Code,
                     "Official Piece unit rate from offline employee sync.");
             }
 
@@ -234,7 +234,7 @@ public sealed class EmployeeSyncService
                     now.Month,
                     "Piece",
                     pieceUnitRate.Value,
-                    "SAR",
+                    YasinWorkshopCurrency.Code,
                     "Official Piece unit rate from offline employee sync.");
             }
 

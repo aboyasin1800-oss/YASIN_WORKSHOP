@@ -23,12 +23,14 @@ class CustomerPieceBatchesDialog extends StatefulWidget {
     required this.apiService,
     required this.offlineService,
     required this.onSetMonthlyPrice,
+    this.canAddPieceBatches = true,
   });
 
   final Customer customer;
   final CustomerApiService apiService;
   final CustomerPieceBatchOfflineService offlineService;
   final VoidCallback onSetMonthlyPrice;
+  final bool canAddPieceBatches;
 
   @override
   State<CustomerPieceBatchesDialog> createState() =>
@@ -134,6 +136,7 @@ class _CustomerPieceBatchesDialogState
   }
 
   Future<void> _showCreate() async {
+    if (!widget.canAddPieceBatches) return;
     final saved = await Navigator.of(context).push<bool>(
       MaterialPageRoute<bool>(
         builder: (_) => CustomerAddPieceBatchScreen(
@@ -257,7 +260,7 @@ class _CustomerPieceBatchesDialogState
               runSpacing: 8,
               children: [
                 FilledButton.icon(
-                  onPressed: _showCreate,
+                  onPressed: widget.canAddPieceBatches ? _showCreate : null,
                   icon: const Icon(Icons.add_rounded),
                   label: const Text('إضافة دفعة قطع'),
                 ),

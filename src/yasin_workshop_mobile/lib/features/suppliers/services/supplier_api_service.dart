@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -53,6 +54,22 @@ class SupplierApiService {
         .whereType<Map<String, dynamic>>()
         .map(Supplier.fromJson)
         .toList(growable: false);
+  }
+
+  Future<Supplier> fetchSupplier(String id) async {
+    final response = await client
+        .get(
+          Uri.parse('${config.baseUrl}/api/suppliers/$id'),
+          headers: _headers,
+        )
+        .timeout(const Duration(seconds: 8));
+    _ensureSuccess(response);
+
+    final decoded = jsonDecode(response.body);
+    if (decoded is! Map<String, dynamic>) {
+      throw const OperationalApiException(500, 'استجابة تفاصيل المورد غير صالحة.');
+    }
+    return Supplier.fromJson(decoded);
   }
 
   Future<Supplier> createSupplier(SupplierDraft draft) async {
@@ -210,6 +227,26 @@ class SupplierApiService {
       throw const OperationalApiException(500, 'استجابة كشف المورد غير صالحة.');
     }
     return decoded;
+  }
+
+  Future<Uint8List> fetchStatementPdf({
+    required String supplierId,
+    DateTime? from,
+    DateTime? to,
+  }) async {
+    final uri = Uri.parse(
+      '${config.baseUrl}/api/suppliers/$supplierId/statement/pdf',
+    ).replace(
+      queryParameters: {
+        if (from != null) 'from': from.toUtc().toIso8601String(),
+        if (to != null) 'to': to.toUtc().toIso8601String(),
+      },
+    );
+    final response = await client
+        .get(uri, headers: _headers)
+        .timeout(const Duration(seconds: 12));
+    _ensureSuccess(response);
+    return response.bodyBytes;
   }
 
   void _ensureSuccess(http.Response response) {

@@ -105,6 +105,9 @@ public sealed record CreateAuthSessionResult
 
 public sealed class UserSecurityService
 {
+    public const string CustomerPieceBatchesCreatePermission = "customer_piece_batches.create";
+    public const string CustomerPaymentsCreatePermission = "customer_payments.create";
+
     public static readonly IReadOnlyList<string> AllScreenKeys = Array.AsReadOnly(new[]
     {
         "customers",
@@ -702,8 +705,15 @@ public sealed class UserSecurityService
 
     public static bool IsValidScreenKey(string? screenKey)
     {
-        return !string.IsNullOrWhiteSpace(screenKey)
-            && AllScreenKeys.Contains(screenKey.Trim(), StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(screenKey))
+        {
+            return false;
+        }
+
+        var normalized = screenKey.Trim();
+        return AllScreenKeys.Contains(normalized, StringComparer.OrdinalIgnoreCase)
+            || string.Equals(normalized, CustomerPieceBatchesCreatePermission, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(normalized, CustomerPaymentsCreatePermission, StringComparison.OrdinalIgnoreCase);
     }
 
     public static string HashSessionToken(string token)

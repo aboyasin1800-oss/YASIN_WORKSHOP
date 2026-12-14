@@ -559,6 +559,15 @@ public static class OperationalFoundationEndpoints
                 return Results.Forbid();
             }
 
+            if (string.Equals(request.EntityType, "customer_piece_batch", StringComparison.OrdinalIgnoreCase))
+            {
+                var actionAuth = await userSecurityService.AuthorizeAsync(httpContext, UserSecurityService.CustomerPieceBatchesCreatePermission, false, cancellationToken);
+                if (!actionAuth.IsAuthorized)
+                {
+                    return Results.Forbid();
+                }
+            }
+
             var syncService = new CustomerSyncService(dbContext);
             var result = await syncService.ApplyCustomerSyncAsync(request);
 

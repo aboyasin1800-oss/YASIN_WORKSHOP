@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using YasinWorkshop.Api.Security;
 
 namespace YasinWorkshop.Api.Data;
 
@@ -840,7 +841,7 @@ public sealed class EmployeeMonthlyCompensation
     public int Month { get; set; }
     public string CompensationType { get; set; } = "Piece";
     public decimal Amount { get; set; }
-    public string Currency { get; set; } = "SAR";
+    public string Currency { get; set; } = YasinWorkshopCurrency.Code;
     public bool IsCurrent { get; set; }
     public string? Notes { get; set; }
     public DateTime CreatedAt { get; set; }
@@ -885,7 +886,7 @@ public sealed class EmployeeSettlement
     public DateTime SettlementDate { get; set; }
     public decimal TotalAmount { get; set; }
     public decimal TotalAllocated { get; set; }
-    public string Currency { get; set; } = "SAR";
+    public string Currency { get; set; } = YasinWorkshopCurrency.Code;
     public string Status { get; set; } = "Created";
     public DateTime CreatedAt { get; set; }
     public DateTime? UpdatedAt { get; set; }
@@ -968,7 +969,7 @@ public sealed class SupplierInvoice
     public Guid SupplierId { get; set; }
     public string InvoiceNumber { get; set; } = string.Empty;
     public DateTime OperationDate { get; set; }
-    public string Currency { get; set; } = "SAR";
+    public string Currency { get; set; } = YasinWorkshopCurrency.Code;
     public decimal TotalAmount { get; set; }
     public string Status { get; set; } = "Posted";
     public DateTime CreatedAt { get; set; }
@@ -1001,7 +1002,7 @@ public sealed class SupplierPayment
     public Guid Id { get; set; }
     public Guid SupplierId { get; set; }
     public DateTime OperationDate { get; set; }
-    public string Currency { get; set; } = "SAR";
+    public string Currency { get; set; } = YasinWorkshopCurrency.Code;
     public decimal Amount { get; set; }
     public string Status { get; set; } = "Posted";
     public DateTime CreatedAt { get; set; }
@@ -1038,7 +1039,7 @@ public sealed class CustomerMonthlyPrice
     public int Year { get; set; }
     public int Month { get; set; }
     public decimal MonthlyRate { get; set; }
-    public string Currency { get; set; } = "SAR";
+    public string Currency { get; set; } = YasinWorkshopCurrency.Code;
     public bool IsCurrent { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime? UpdatedAt { get; set; }
@@ -1054,7 +1055,7 @@ public sealed class CustomerPieceBatch
     public int Month { get; set; }
     public Guid? MonthlyPriceId { get; set; }
     public decimal AppliedUnitPrice { get; set; }
-    public string Currency { get; set; } = "SAR";
+    public string Currency { get; set; } = YasinWorkshopCurrency.Code;
     public int PieceCount { get; set; }
     public decimal TotalAmount { get; set; }
     public string Status { get; set; } = "Posted";
@@ -1077,7 +1078,7 @@ public sealed class CustomerPiece
     public string PieceName { get; set; } = string.Empty;
     public string PageNumber { get; set; } = string.Empty;
     public decimal AppliedUnitPrice { get; set; }
-    public string Currency { get; set; } = "SAR";
+    public string Currency { get; set; } = YasinWorkshopCurrency.Code;
     public string Status { get; set; } = "Posted";
     public bool IsDelivered { get; set; }
     public DateTime? DeliveredAt { get; set; }

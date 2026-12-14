@@ -40,7 +40,7 @@ public sealed class StatementPdfService
         var establishment = await GetEstablishmentNameAsync(cancellationToken);
         var period = $"{year:0000}-{month:00}";
         var balanceText = statement.HasFinancialLedger && statement.DerivedBalance.HasValue
-            ? $"{statement.DerivedBalance.Value:F2} {statement.Currency}"
+            ? $"{statement.DerivedBalance.Value:F2} {YasinWorkshopCurrency.DisplayName}"
             : "الرصيد المالي غير ممثل رسميًا لهذه الفترة";
 
         var lines = new List<string>
@@ -48,36 +48,36 @@ public sealed class StatementPdfService
             $"المنشأة: {establishment}",
             $"اسم العميل: {customer.Name}",
             $"الفترة: {period}",
-            $"إجمالي الاستحقاقات: {statement.TotalDebits:F2} {statement.Currency}",
-            $"إجمالي المدفوعات: {statement.TotalCredits:F2} {statement.Currency}",
-            $"الرصيد المتبقي: {statement.DerivedBalance?.ToString("F2") ?? "غير ممثل رسميًا"} {statement.Currency}",
-            $"عدد دفعات القطع: {statement.PieceBatchCount}",
+            "الملخص:",
+            $"سعر القطعة المعتمد للشهر: {statement.MonthlyRate?.ToString("F2") ?? statement.PieceBatches.FirstOrDefault()?.AppliedUnitPrice.ToString("F2") ?? "-"} {YasinWorkshopCurrency.DisplayName}",
             $"عدد القطع: {statement.PieceCount}",
-            $"قيمة القطع: {statement.PieceBatchTotal:F2} {statement.Currency}",
-            $"الرصيد الختامي: {balanceText}",
-            $"تاريخ إنشاء الكشف: {DateTime.UtcNow:yyyy-MM-dd HH:mm:ss} UTC"
+            $"مجموع قيمة القطع: {statement.PieceBatchTotal:F2} {YasinWorkshopCurrency.DisplayName}",
+            $"مجموع الدفعات: {statement.TotalCredits:F2} {YasinWorkshopCurrency.DisplayName}",
+            $"المتبقي: {statement.DerivedBalance?.ToString("F2") ?? "غير ممثل رسميًا"} {YasinWorkshopCurrency.DisplayName}",
+            "تفاصيل القطع:",
         };
 
         foreach (var batch in statement.PieceBatches)
         {
-            lines.Add($"استحقاق دفعة قطع بتاريخ {batch.OperationDate:yyyy-MM-dd}: عدد القطع {batch.PieceCount}، سعر القطعة {batch.AppliedUnitPrice:F2} {batch.Currency}، الإجمالي {batch.TotalAmount:F2} {batch.Currency}");
+            foreach (var piece in batch.Pieces)
+            {
+                lines.Add($"القطعة: {piece.PieceName} | رقم الصفحة: {piece.PageNumber} | التاريخ: {batch.OperationDate:yyyy-MM-dd}");
+            }
         }
 
+        lines.Add("حركات الدفع:");
         foreach (var posting in statement.Lines)
         {
             if (posting.PostingType == "CustomerPayment")
             {
-                var details = $"دفعة مالية بتاريخ {posting.OperationDate:yyyy-MM-dd}: المبلغ {posting.Amount:F2} {posting.Currency}";
-                if (!string.IsNullOrWhiteSpace(posting.PaymentMethod)) details += $"، وسيلة الدفع {posting.PaymentMethod}";
-                if (!string.IsNullOrWhiteSpace(posting.Reference)) details += $"، المرجع {posting.Reference}";
-                if (!string.IsNullOrWhiteSpace(posting.Notes)) details += $"، الملاحظات {posting.Notes}";
+                var details = $"دفعة بتاريخ {posting.OperationDate:yyyy-MM-dd}: {posting.Amount:F2} {YasinWorkshopCurrency.DisplayName}";
+                if (!string.IsNullOrWhiteSpace(posting.Reference)) details += $" | المرجع: {posting.Reference}";
                 lines.Add(details);
             }
-            else
-            {
-                lines.Add($"استحقاق بتاريخ {posting.OperationDate:yyyy-MM-dd}: المبلغ {posting.Amount:F2} {posting.Currency} - {posting.Direction}");
-            }
         }
+
+        lines.Add($"الرصيد الختامي: {balanceText}");
+        lines.Add($"تاريخ إنشاء الكشف: {DateTime.UtcNow:yyyy-MM-dd HH:mm:ss} UTC");
 
         var fileName = $"customer-statement-{customerId:N}-{year:0000}-{month:00}-{DateTime.UtcNow:yyyyMMddHHmmss}.pdf";
         return CreatePdf(fileName, "كشف العميل", lines);
@@ -101,22 +101,40 @@ public sealed class StatementPdfService
 
         var establishment = await GetEstablishmentNameAsync(cancellationToken);
         var period = $"{year:0000}-{month:00}";
+        var productionQuantity = statement.ProductionEntries.Sum(x => x.Quantity);
         var lines = new List<string>
         {
             $"المنشأة: {establishment}",
             $"اسم الموظف: {employee.Name}",
             $"رمز الموظف: {employee.EmployeeCode}",
             $"الفترة: {period}",
-            $"قيمة الإنتاج: {statement.ProductionEarnings:F2} SAR",
-            $"الراتب أو التعويض المعتمد: {statement.MonthlySalaryEntitlement:F2} SAR",
-            $"المصروف/السحب: {statement.ExpenseTotal:F2} SAR",
-            $"التسويات: {statement.Settlements:F2} SAR",
-            $"الديون المنشأة: {statement.DebtCreated:F2} SAR",
-            $"استرداد الديون: {statement.DebtRecovery:F2} SAR",
-            $"الديون الجارية: {statement.OutstandingDebt:F2} SAR",
-            $"الرصيد النهائي الرسمي: {statement.DerivedBalance:F2} SAR",
-            $"تاريخ إنشاء الكشف: {DateTime.UtcNow:yyyy-MM-dd HH:mm:ss} UTC"
+            "الملخص:",
+            $"مجموع عدد القطع المنتجة: {productionQuantity:F2}",
+            $"مجموع قيمة القطع: {statement.ProductionEarnings:F2} {YasinWorkshopCurrency.DisplayName}",
+            $"مجموع المصروف: {statement.ExpenseTotal:F2} {YasinWorkshopCurrency.DisplayName}",
+            $"الرصيد النهائي: {statement.DerivedBalance:F2} {YasinWorkshopCurrency.DisplayName}",
+            $"الراتب أو التعويض المعتمد: {statement.MonthlySalaryEntitlement:F2} {YasinWorkshopCurrency.DisplayName}",
+            $"التسويات: {statement.Settlements:F2} {YasinWorkshopCurrency.DisplayName}",
+            $"الديون المنشأة: {statement.DebtCreated:F2} {YasinWorkshopCurrency.DisplayName}",
+            $"استرداد الديون: {statement.DebtRecovery:F2} {YasinWorkshopCurrency.DisplayName}",
+            $"الديون الجارية: {statement.OutstandingDebt:F2} {YasinWorkshopCurrency.DisplayName}",
+            "تفاصيل الإنتاج:",
         };
+
+        foreach (var production in statement.ProductionEntries)
+        {
+            lines.Add($"إنتاج بتاريخ {production.OperationDate:yyyy-MM-dd}: {production.Quantity:F2} قطعة | قيمة القطع/الإنتاج: {production.CalculatedAmount:F2} {YasinWorkshopCurrency.DisplayName}");
+        }
+
+        lines.Add("حركات المصروف:");
+        foreach (var expense in statement.ExpenseEntries)
+        {
+            var expenseDetail = $"مصروف بتاريخ {expense.OperationDate:yyyy-MM-dd}: {expense.Amount:F2} {YasinWorkshopCurrency.DisplayName}";
+            if (!string.IsNullOrWhiteSpace(expense.Notes)) expenseDetail += $" | ملاحظات: {expense.Notes}";
+            lines.Add(expenseDetail);
+        }
+
+        lines.Add($"تاريخ إنشاء الكشف: {DateTime.UtcNow:yyyy-MM-dd HH:mm:ss} UTC");
 
         var fileName = $"employee-statement-{employeeId:N}-{year:0000}-{month:00}-{DateTime.UtcNow:yyyyMMddHHmmss}.pdf";
         return CreatePdf(fileName, "كشف الموظف", lines);
@@ -148,24 +166,32 @@ public sealed class StatementPdfService
             $"اسم المورد: {statement.SupplierName}",
             $"رمز المورد: {statement.SupplierCode}",
             $"الفترة: {period}",
-            $"إجمالي الفواتير: {statement.TotalInvoiced:F2} {statement.Currency}",
-            $"إجمالي المدفوعات: {statement.TotalPayments:F2} {statement.Currency}",
-            $"المبلغ المخصص للفواتير: {statement.TotalAllocated:F2} {statement.Currency}",
-            $"الرصيد المتبقي: {statement.OutstandingBalance:F2} {statement.Currency}",
-            $"رصيد دائن للمورد: {statement.SupplierCredit:F2} {statement.Currency}",
-            $"الرصيد النهائي الرسمي: {statement.DerivedBalance:F2} {statement.Currency}",
-            $"تاريخ إنشاء الكشف: {DateTime.UtcNow:yyyy-MM-dd HH:mm:ss} UTC"
+            "الملخص:",
+            $"مجموع الفواتير: {statement.TotalInvoiced:F2} {YasinWorkshopCurrency.DisplayName}",
+            $"مجموع المدفوعات: {statement.TotalPayments:F2} {YasinWorkshopCurrency.DisplayName}",
+            $"المبلغ المخصص للفواتير: {statement.TotalAllocated:F2} {YasinWorkshopCurrency.DisplayName}",
+            $"الرصيد المتبقي: {statement.OutstandingBalance:F2} {YasinWorkshopCurrency.DisplayName}",
+            $"الرصيد المسبق: {statement.SupplierCredit:F2} {YasinWorkshopCurrency.DisplayName}",
+            $"الرصيد النهائي الرسمي: {statement.DerivedBalance:F2} {YasinWorkshopCurrency.DisplayName}",
         };
 
+        lines.Add("تفاصيل الفواتير:");
         foreach (var invoice in statement.Invoices)
         {
-            lines.Add($"فاتورة {invoice.InvoiceNumber} بتاريخ {invoice.OperationDate:yyyy-MM-dd}: {invoice.TotalAmount:F2} {invoice.Currency}");
+            var invoiceDetail = $"فاتورة {invoice.InvoiceNumber} بتاريخ {invoice.OperationDate:yyyy-MM-dd}: {invoice.TotalAmount:F2} {YasinWorkshopCurrency.DisplayName}";
+            if (!string.IsNullOrWhiteSpace(invoice.Reference)) invoiceDetail += $" | المرجع: {invoice.Reference}";
+            lines.Add(invoiceDetail);
         }
 
+        lines.Add("تفاصيل المدفوعات:");
         foreach (var payment in statement.Payments)
         {
-            lines.Add($"دفعة بتاريخ {payment.OperationDate:yyyy-MM-dd}: {payment.Amount:F2} {payment.Currency}");
+            var paymentDetail = $"دفعة بتاريخ {payment.OperationDate:yyyy-MM-dd}: {payment.Amount:F2} {YasinWorkshopCurrency.DisplayName}";
+            if (!string.IsNullOrWhiteSpace(payment.Reference)) paymentDetail += $" | المرجع: {payment.Reference}";
+            lines.Add(paymentDetail);
         }
+
+        lines.Add($"تاريخ إنشاء الكشف: {DateTime.UtcNow:yyyy-MM-dd HH:mm:ss} UTC");
 
         var fileName = $"supplier-statement-{supplierId:N}-{DateTime.UtcNow:yyyyMMddHHmmss}.pdf";
         return CreatePdf(fileName, "كشف المورد", lines);
@@ -205,7 +231,7 @@ public sealed class StatementPdfService
             content.Append(System.Net.WebUtility.HtmlEncode(line));
             content.Append("</div>");
         }
-        content.Append("<div class='footer'>YASIN_WORKSHOP</div></body></html>");
+        content.Append("<div class='footer'></div></body></html>");
         File.WriteAllText(htmlPath, content.ToString(), Encoding.UTF8);
 
         var browser = FindBrowserExecutable();
