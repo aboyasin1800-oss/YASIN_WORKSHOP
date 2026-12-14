@@ -34,8 +34,7 @@ class MessagingModuleViewState extends State<MessagingModuleView> {
   @override
   void initState() {
     super.initState();
-    _load();
-    _loadGatewayStatus();
+    unawaited(_refreshAll());
   }
 
   Future<void> _load() async {
@@ -82,6 +81,10 @@ class MessagingModuleViewState extends State<MessagingModuleView> {
             : 'تعذر تحميل حالة قناة واتساب المحلية.';
       });
     }
+  }
+
+  Future<void> _refreshAll() async {
+    await Future.wait([_load(), _loadGatewayStatus()]);
   }
 
   Future<void> _gatewayAction(String action) async {
@@ -358,6 +361,140 @@ class MessagingModuleViewState extends State<MessagingModuleView> {
     return '-';
   }
 
+  bool _boolValue(Map<String, dynamic> item, List<String> names) {
+    for (final name in names) {
+      final value = item[name];
+      if (value == null) continue;
+      if (value is bool) return value;
+      final normalized = value.toString().trim().toLowerCase();
+      if (normalized == 'true' || normalized == '1' || normalized == 'yes') {
+        return true;
+      }
+      if (normalized == 'false' || normalized == '0' || normalized == 'no') {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  bool _channelIsReady() {
+    final status = _gatewayStatus;
+    if (status == null) return false;
+
+    final state = _value(status, const ['State', 'state']).trim().toLowerCase();
+    final linked = _boolValue(status, const ['Linked', 'linked']);
+    final readyToSend = _boolValue(status, const ['ReadyToSend', 'readyToSend']);
+    final gatewayAvailable = _boolValue(status, const ['GatewayAvailable', 'gatewayAvailable']);
+    final currentNumber = _value(status, const [
+      'currentNumber',
+      'CurrentNumber',
+      'currentNumberMasked',
+      'CurrentNumberMasked',
+    ]);
+
+    return state == 'connected' &&
+        linked &&
+        readyToSend &&
+        gatewayAvailable &&
+        currentNumber != '-' &&
+        currentNumber.trim().isNotEmpty;
+  }
+
+  bool _gatewayAvailable() {
+    final status = _gatewayStatus;
+    if (status == null) return false;
+
+    for (final name in const ['GatewayAvailable', 'gatewayAvailable']) {
+      if (status[name] != null) {
+        return _boolValue(status, [name]);
+      }
+    }
+    return _boolValue(status, const ['gatewayHealthy', 'GatewayHealthy']);
+  }
+
+  bool _hasValidProviderReference(Map<String, dynamic> item) {
+    final providerReference = _value(item, const [
+      'ProviderReference',
+      'providerReference',
+    ]).trim();
+    if (providerReference == '-' || providerReference.isEmpty) return false;
+
+    final normalized = providerReference.toLowerCase();
+    return normalized != 'null' &&
+        normalized != 'undefined' &&
+        !normalized.startsWith('placeholder') &&
+        !normalized.startsWith('fallback') &&
+        !normalized.startsWith('mock') &&
+        !normalized.startsWith('fake') &&
+        !normalized.startsWith('test');
+  }
+
+  int? _historyAckLevel(Map<String, dynamic> item) {
+    final raw = _value(item, const [
+      'AckLevel',
+      'ackLevel',
+      'ProviderAckLevel',
+      'providerAckLevel',
+    ]);
+    if (raw == '-') return null;
+    return int.tryParse(raw);
+  }
+
+  String _historyAckStatus(Map<String, dynamic> item) {
+    return _value(item, const [
+      'AckStatus',
+      'ackStatus',
+      'ProviderAckStatus',
+      'providerAckStatus',
+      'DeliveryStatus',
+      'deliveryStatus',
+    ]).trim().toLowerCase();
+  }
+
+  String _historyDisplayStatus(Map<String, dynamic> item) {
+    final status = _value(item, const ['Status', 'status']).trim().toLowerCase();
+    final failure = _value(item, const ['FailureMessage', 'failureMessage']);
+    final ackLevel = _historyAckLevel(item);
+    final ackStatus = _historyAckStatus(item);
+    final hasProviderReference = _hasValidProviderReference(item);
+
+    if (ackStatus == 'delivered' || ackLevel != null && ackLevel >= 2) {
+      return 'تم التسليم';
+    }
+    if (ackStatus == 'sent' || ackLevel != null && ackLevel >= 1) {
+      return 'تم الإرسال';
+    }
+    if (status == 'sent' ||
+        status == 'outbox_message_sent' ||
+        status == 'succeeded') {
+      return hasProviderReference ? 'تم الإرسال' : _arabicStatus(status);
+    }
+    if (status == 'unconfirmed' ||
+        failure.toUpperCase().startsWith('UNCONFIRMED:')) {
+      return hasProviderReference ? 'تم الإرسال' : 'إرسال غير مؤكد';
+    }
+
+    return _arabicStatus(status);
+  }
+
+  Widget _historyStatusChip(String label) {
+    final normalized = label.toLowerCase();
+    final color = label == 'تم الإرسال' || label == 'تم التسليم'
+        ? Colors.green
+        : normalized == 'failed' ||
+                normalized == 'فشل' ||
+                normalized == 'inactive' ||
+                normalized == 'غير نشط'
+            ? Colors.red
+            : Colors.orange;
+
+    return Chip(
+      label: Text(label),
+      side: BorderSide(color: color.withValues(alpha: 0.5)),
+      backgroundColor: color.withValues(alpha: 0.10),
+    );
+  }
+
   String _arabicStatus(String status) {
     switch (status.toLowerCase()) {
       case 'queued':
@@ -367,7 +504,7 @@ class MessagingModuleViewState extends State<MessagingModuleView> {
       case 'retryscheduled':
         return 'مجدولة لإعادة المحاولة';
       case 'sent':
-        return 'أُرسلت';
+        return 'تم الارسال';
       case 'failed':
         return 'فشلت';
       case 'unconfirmed':
@@ -459,9 +596,11 @@ class MessagingModuleViewState extends State<MessagingModuleView> {
     final status = _gatewayStatus;
     if (status == null) return 'جارٍ فحص حالة القناة.';
 
-    final warning = _value(status, const ['warning', 'Warning']);
-    if (warning != '-') return warning;
+    if (_channelIsReady()) {
+      return 'الحساب متصل وجاهز للإرسال.';
+    }
 
+    final warning = _value(status, const ['warning', 'Warning']);
     final lastError = _value(status, const ['lastError', 'LastError']);
     switch (lastError) {
       case 'SEND_UNCONFIRMED':
@@ -486,8 +625,15 @@ class MessagingModuleViewState extends State<MessagingModuleView> {
     if (state == 'notlinked') return 'الحساب غير مرتبط؛ يلزم ربطه أولًا.';
     if (state == 'error') return 'حدث خطأ في جلسة واتساب المحلية.';
 
-    final linked = status['Linked'] == true || status['linked'] == true;
+    final linked = _boolValue(status, const ['Linked', 'linked']);
     if (!linked) return 'الحساب غير مرتبط حاليًا.';
+    if (!_boolValue(status, const ['GatewayAvailable', 'gatewayAvailable'])) {
+      return 'Gateway غير متاح حاليًا.';
+    }
+    if (!_boolValue(status, const ['ReadyToSend', 'readyToSend'])) {
+      return 'غير جاهز للإرسال حاليًا.';
+    }
+    if (warning != '-') return warning;
     return 'لا تتوفر الجاهزية للإرسال حاليًا.';
   }
 
@@ -537,7 +683,7 @@ class MessagingModuleViewState extends State<MessagingModuleView> {
                             const SizedBox(width: 8),
                             IconButton(
                               tooltip: 'تحديث السجل',
-                              onPressed: _load,
+                              onPressed: _refreshAll,
                               icon: const Icon(Icons.refresh_rounded),
                             ),
                           ],
@@ -592,6 +738,7 @@ class MessagingModuleViewState extends State<MessagingModuleView> {
                                     final sentAt = _formatDateTime(_value(item, const ['SentAt', 'sentAt']));
                                     final renderedContent = _value(item, const ['RenderedContent', 'renderedContent']);
                                     final templateDisplay = _arabicTemplateCode(templateCode);
+                                    final displayStatus = _historyDisplayStatus(item);
                                     return Card(
                                       child: ListTile(
                                         title: Text(templateDisplay),
@@ -606,20 +753,21 @@ class MessagingModuleViewState extends State<MessagingModuleView> {
                                             Text('المحاولات: $attempts'),
                                             Text('وقت الإنشاء: $createdAt'),
                                             Text('آخر محاولة: $lastAttemptAt'),
-                                            if (status.toLowerCase() == 'sent')
+                                            if (displayStatus == 'تم الإرسال' ||
+                                                displayStatus == 'تم التسليم')
                                               Text('وقت الإرسال: $sentAt'),
                                             if (renderedContent != '-')
                                               Text('نص الرسالة: $renderedContent'),
-                                            if (failure != '-')
+                                            if (failure != '-' &&
+                                                displayStatus != 'تم الإرسال' &&
+                                                displayStatus != 'تم التسليم')
                                               Text('تفاصيل الفشل: ${_arabicFailureMessage(failure)}'),
                                           ],
                                         ),
                                         trailing: Row(
                                           mainAxisSize: MainAxisSize.min,
                                           children: [
-                                            OperationalStatusChip(
-                                              label: _arabicStatus(status),
-                                            ),
+                                            _historyStatusChip(displayStatus),
                                             if (status.toLowerCase() == 'failed'
                                                 && !failure.toUpperCase().startsWith('UNCONFIRMED:')
                                                 && !failure.contains('LOCAL_GATEWAY_NOT_READY'))
@@ -723,13 +871,7 @@ class MessagingModuleViewState extends State<MessagingModuleView> {
                                           : 'حالة الجلسة: ${_value(_gatewayStatus!, const ['State', 'state'])}',
                                     ),
                                     trailing: OperationalStatusChip(
-                                      label: ((_gatewayStatus?['gatewayAvailable'] == true ||
-                                                  _gatewayStatus?['GatewayAvailable'] == true ||
-                                                  _gatewayStatus?['gatewayAvailable'] == 'true' ||
-                                                  _gatewayStatus?['GatewayAvailable'] == 'true')
-                                              ? true
-                                              : (_gatewayStatus?['gatewayHealthy'] == true ||
-                                                  _gatewayStatus?['gatewayHealthy'] == 'true'))
+                                      label: _gatewayAvailable()
                                           ? 'Gateway متاح'
                                           : 'Gateway غير متاح',
                                     ),
@@ -746,8 +888,7 @@ class MessagingModuleViewState extends State<MessagingModuleView> {
                                           : 'الرقم: ${_value(_gatewayStatus!, const ['currentNumberMasked', 'CurrentNumberMasked'])}\n${_channelNotReadyReason()}',
                                     ),
                                     trailing: OperationalStatusChip(
-                                      label: (_gatewayStatus?['readyToSend'] == true ||
-                                              _gatewayStatus?['readyToSend'] == 'true')
+                                      label: _channelIsReady()
                                           ? 'جاهز للإرسال'
                                           : 'غير جاهز للإرسال',
                                     ),
