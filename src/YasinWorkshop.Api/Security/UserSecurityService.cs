@@ -107,6 +107,7 @@ public sealed class UserSecurityService
 {
     public const string CustomerPieceBatchesCreatePermission = "customer_piece_batches.create";
     public const string CustomerPaymentsCreatePermission = "customer_payments.create";
+    public const string CustomerFinancialsReadPermission = "customer_financials.read";
 
     public static readonly IReadOnlyList<string> AllScreenKeys = Array.AsReadOnly(new[]
     {
@@ -713,7 +714,8 @@ public sealed class UserSecurityService
         var normalized = screenKey.Trim();
         return AllScreenKeys.Contains(normalized, StringComparer.OrdinalIgnoreCase)
             || string.Equals(normalized, CustomerPieceBatchesCreatePermission, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(normalized, CustomerPaymentsCreatePermission, StringComparison.OrdinalIgnoreCase);
+            || string.Equals(normalized, CustomerPaymentsCreatePermission, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(normalized, CustomerFinancialsReadPermission, StringComparison.OrdinalIgnoreCase);
     }
 
     public static string HashSessionToken(string token)

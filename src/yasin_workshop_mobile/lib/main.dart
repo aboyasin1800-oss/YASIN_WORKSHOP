@@ -423,6 +423,11 @@ class CustomerModuleViewState extends State<CustomerModuleView> {
       widget.apiService.config.allowedScreenKeys
           .contains('customer_payments.create');
 
+  bool get _canViewCustomerFinancials =>
+      widget.apiService.config.isOwner ||
+      widget.apiService.config.allowedScreenKeys
+          .contains('customer_financials.read');
+
   @override
   void initState() {
     super.initState();
@@ -607,6 +612,12 @@ class CustomerModuleViewState extends State<CustomerModuleView> {
   }
 
   Future<void> _showStatementDialog(Customer customer) async {
+    if (!_canViewCustomerFinancials) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('ليس لديك صلاحية عرض كشف حساب العميل.')),
+      );
+      return;
+    }
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -632,6 +643,7 @@ class CustomerModuleViewState extends State<CustomerModuleView> {
           onPieces: () => _openCustomerPieces(customer),
           canAddPieceBatches: _canAddPieceBatches,
           canAddCustomerPayments: _canAddCustomerPayments,
+          canViewCustomerFinancials: _canViewCustomerFinancials,
           onAddPayment: (remaining, currency) =>
               _openAddCustomerPayment(customer, remaining, currency),
           onStatement: () => _showStatementDialog(customer),
@@ -798,19 +810,20 @@ class CustomerModuleViewState extends State<CustomerModuleView> {
                                           break;
                                       }
                                     },
-                                    itemBuilder: (_) => const [
-                                      PopupMenuItem(
+                                    itemBuilder: (_) => [
+                                      const PopupMenuItem(
                                         value: 'monthly',
                                         child: Text('السعر الشهري'),
                                       ),
-                                      PopupMenuItem(
+                                      const PopupMenuItem(
                                         value: 'piece_batches',
                                         child: Text('دفعات القطع'),
                                       ),
-                                      PopupMenuItem(
-                                        value: 'statement',
-                                        child: Text('كشف العميل'),
-                                      ),
+                                      if (_canViewCustomerFinancials)
+                                        const PopupMenuItem(
+                                          value: 'statement',
+                                          child: Text('كشف العميل'),
+                                        ),
                                     ],
                                   ),
                                   Chip(
@@ -2606,6 +2619,7 @@ class CustomerDetailsScreen extends StatefulWidget {
     required this.onStatement,
     this.canAddPieceBatches = true,
     this.canAddCustomerPayments = true,
+    this.canViewCustomerFinancials = true,
   });
 
   final Customer customer;
@@ -2621,6 +2635,7 @@ class CustomerDetailsScreen extends StatefulWidget {
   final VoidCallback onStatement;
   final bool canAddPieceBatches;
   final bool canAddCustomerPayments;
+  final bool canViewCustomerFinancials;
 
   @override
   State<CustomerDetailsScreen> createState() => _CustomerDetailsScreenState();
@@ -2663,11 +2678,13 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
         authToken: widget.apiService.config.authToken,
         userName: widget.apiService.userName,
       );
-      await widget.offlinePaymentService.pushPendingPayments(
-        baseUrl: widget.apiService.config.baseUrl,
-        authToken: widget.apiService.config.authToken,
-        userName: widget.apiService.userName,
-      );
+      if (widget.canAddCustomerPayments || widget.canViewCustomerFinancials) {
+        await widget.offlinePaymentService.pushPendingPayments(
+          baseUrl: widget.apiService.config.baseUrl,
+          authToken: widget.apiService.config.authToken,
+          userName: widget.apiService.userName,
+        );
+      }
 
       final customer = await widget.apiService.fetchCustomer(_customer.id);
       final prices = await widget.apiService.fetchMonthlyPrices(
@@ -2676,30 +2693,31 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
       final batches = await widget.apiService.fetchPieceBatches(
         customerId: _customer.id,
       );
-      final payments = await widget.apiService.fetchPayments(
-        customerId: _customer.id,
-      );
-      final localPayments = await widget.offlinePaymentService.getLocalPayments(_customer.id);
-      final mergedPayments = <Map<String, dynamic>>[
-        ...payments,
-      ];
-      final officialKeys = payments
-          .map((payment) => payment['IdempotencyKey']?.toString() ?? payment['idempotencyKey']?.toString())
-          .whereType<String>()
-          .toSet();
-      for (final local in localPayments) {
-        if (local.syncState == SyncState.synced) continue;
-        if (officialKeys.contains(local.idempotencyKey)) continue;
-        mergedPayments.add(<String, dynamic>{
-          'Id': local.paymentId,
-          'OperationDate': local.operationDate.toIso8601String(),
-          'Amount': local.amount,
-          'PaymentMethod': local.paymentMethod,
-          'Reference': local.reference,
-          'Notes': local.notes,
-          'currency': local.currency,
-          'syncState': local.syncState.name,
-        });
+      final mergedPayments = <Map<String, dynamic>>[];
+      if (widget.canViewCustomerFinancials) {
+        final payments = await widget.apiService.fetchPayments(
+          customerId: _customer.id,
+        );
+        final localPayments = await widget.offlinePaymentService.getLocalPayments(_customer.id);
+        mergedPayments.addAll(payments);
+        final officialKeys = payments
+            .map((payment) => payment['IdempotencyKey']?.toString() ?? payment['idempotencyKey']?.toString())
+            .whereType<String>()
+            .toSet();
+        for (final local in localPayments) {
+          if (local.syncState == SyncState.synced) continue;
+          if (officialKeys.contains(local.idempotencyKey)) continue;
+          mergedPayments.add(<String, dynamic>{
+            'Id': local.paymentId,
+            'OperationDate': local.operationDate.toIso8601String(),
+            'Amount': local.amount,
+            'PaymentMethod': local.paymentMethod,
+            'Reference': local.reference,
+            'Notes': local.notes,
+            'currency': local.currency,
+            'syncState': local.syncState.name,
+          });
+        }
       }
 
       if (!mounted) return;
@@ -2715,8 +2733,9 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
         final localCustomer = await widget.offlineCustomerService.getLocalCustomer(_customer.id);
         final localBatches = await widget.offlinePieceBatchService
             .getLocalPieceBatches(_customer.id);
-        final localPayments = await widget.offlinePaymentService
-            .getLocalPayments(_customer.id);
+        final localPayments = widget.canViewCustomerFinancials
+            ? await widget.offlinePaymentService.getLocalPayments(_customer.id)
+            : const <LocalCustomerPaymentRecord>[];
         if (!mounted) return;
         setState(() {
           if (localCustomer != null) _customer = localCustomer;
@@ -2731,7 +2750,8 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
                     'syncState': batch.syncState.name,
                   })
               .toList(growable: false);
-          _payments = localPayments
+          _payments = widget.canViewCustomerFinancials
+              ? localPayments
               .map((payment) => <String, dynamic>{
                     'Id': payment.paymentId,
                     'OperationDate': payment.operationDate.toIso8601String(),
@@ -2742,7 +2762,8 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
                     'currency': payment.currency,
                     'syncState': payment.syncState.name,
                   })
-              .toList(growable: false);
+              .toList(growable: false)
+              : const <Map<String, dynamic>>[];
           _isLoading = false;
           _errorMessage = 'يعرض الشاشة آخر بيانات محلية موثوقة.';
         });
@@ -2962,14 +2983,15 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
                       ),
                     ),
                     const SizedBox(height: 12),
-                    Card(
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Text(
-                              'الدفعات المالية للعميل',
+                    if (widget.canViewCustomerFinancials)
+                      Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Text(
+                                'الدفعات المالية للعميل',
                               style: Theme.of(context).textTheme.titleMedium,
                             ),
                             const SizedBox(height: 8),
@@ -3021,19 +3043,25 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
                               icon: const Icon(Icons.payments_outlined),
                               label: const Text('إضافة دفعة مالية'),
                             ),
-                          ],
+                            ],
+                          ),
                         ),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Card(
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Text(
-                              'كشف العميل',
+                      )
+                    else
+                      const SizedBox.shrink(),
+                    if (widget.canViewCustomerFinancials)
+                      const SizedBox(height: 12)
+                    else
+                      const SizedBox.shrink(),
+                    if (widget.canViewCustomerFinancials)
+                      Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Text(
+                                'كشف العميل',
                               style: Theme.of(context).textTheme.titleMedium,
                             ),
                             const SizedBox(height: 8),
@@ -3048,7 +3076,9 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
                           ],
                         ),
                       ),
-                    ),
+                    )
+                    else
+                      const SizedBox.shrink(),
                   ];
 
                   return SingleChildScrollView(

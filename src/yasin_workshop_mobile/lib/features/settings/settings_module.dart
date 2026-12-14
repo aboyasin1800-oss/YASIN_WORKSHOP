@@ -374,6 +374,7 @@ class SettingsModuleViewState extends State<SettingsModuleView> {
     Set<String> screenKeys = <String>{};
     const customerPieceBatchesPermission = 'customer_piece_batches.create';
     const customerPaymentsPermission = 'customer_payments.create';
+    const customerFinancialsReadPermission = 'customer_financials.read';
     try {
       screenKeys = (await widget.apiService.fetchUserScreens(userId: userId))
           .toSet();
@@ -428,6 +429,7 @@ class SettingsModuleViewState extends State<SettingsModuleView> {
                                 if (key == 'customers') {
                                   screenKeys.remove(customerPieceBatchesPermission);
                                   screenKeys.remove(customerPaymentsPermission);
+                                  screenKeys.remove(customerFinancialsReadPermission);
                                 }
                               }
                             });
@@ -467,6 +469,23 @@ class SettingsModuleViewState extends State<SettingsModuleView> {
                                 });
                               },
                               title: const Text('إضافة دفعة مالية'),
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsetsDirectional.only(start: 24),
+                            child: CheckboxListTile(
+                              contentPadding: EdgeInsets.zero,
+                              value: screenKeys.contains(customerFinancialsReadPermission),
+                              onChanged: (value) {
+                                setDialogState(() {
+                                  if (value == true) {
+                                    screenKeys.add(customerFinancialsReadPermission);
+                                  } else {
+                                    screenKeys.remove(customerFinancialsReadPermission);
+                                  }
+                                });
+                              },
+                              title: const Text('عرض مالية العميل وكشف الحساب'),
                             ),
                           ),
                         ],

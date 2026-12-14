@@ -492,6 +492,12 @@ public static class CustomerOperationalEndpoints
                 return Results.Forbid();
             }
 
+            var financialAuth = await userSecurityService.AuthorizeAsync(httpContext, UserSecurityService.CustomerFinancialsReadPermission, false, cancellationToken);
+            if (!financialAuth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
             var service = new CustomerPaymentService(dbContext);
             var payments = await service.ListAsync(id, cancellationToken);
             var response = new List<object>(payments.Count);
@@ -739,8 +745,14 @@ public static class CustomerOperationalEndpoints
 
         app.MapGet("/api/customers/{id:guid}/statement", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid id, [FromQuery] int year, [FromQuery] int month, CancellationToken cancellationToken) =>
         {
-            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "statements.read", cancellationToken);
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "customers.read", cancellationToken);
             if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            var financialAuth = await userSecurityService.AuthorizeAsync(httpContext, UserSecurityService.CustomerFinancialsReadPermission, false, cancellationToken);
+            if (!financialAuth.IsAuthorized)
             {
                 return Results.Forbid();
             }
@@ -757,8 +769,14 @@ public static class CustomerOperationalEndpoints
 
         app.MapGet("/api/customers/{id:guid}/statement/pdf", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, StatementPdfService pdfService, Guid id, [FromQuery] int year, [FromQuery] int month, CancellationToken cancellationToken) =>
         {
-            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "statements.read", cancellationToken);
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "customers.read", cancellationToken);
             if (!auth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            var financialAuth = await userSecurityService.AuthorizeAsync(httpContext, UserSecurityService.CustomerFinancialsReadPermission, false, cancellationToken);
+            if (!financialAuth.IsAuthorized)
             {
                 return Results.Forbid();
             }

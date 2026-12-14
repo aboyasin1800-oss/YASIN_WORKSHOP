@@ -48,7 +48,7 @@ public sealed class StatementPdfService
     {
         var employee = await _dbContext.Employees
             .AsNoTracking()
-            .FirstOrDefaultAsync(x => x.Id == employeeId && !x.IsArchived && x.Status == "Active", cancellationToken);
+            .FirstOrDefaultAsync(x => x.Id == employeeId && !x.IsArchived, cancellationToken);
         if (employee is null)
         {
             return null;
@@ -70,7 +70,7 @@ public sealed class StatementPdfService
     {
         var supplier = await _dbContext.Suppliers
             .AsNoTracking()
-            .FirstOrDefaultAsync(x => x.Id == supplierId && !x.IsArchived && x.Status == "Active", cancellationToken);
+            .FirstOrDefaultAsync(x => x.Id == supplierId && !x.IsArchived, cancellationToken);
         if (supplier is null)
         {
             return null;

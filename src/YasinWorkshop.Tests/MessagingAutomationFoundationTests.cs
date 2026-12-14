@@ -668,7 +668,7 @@ public sealed class MessagingAutomationFoundationTests
             EmployeeCode = "EMP-PDF",
             Name = "موظف كشف PDF",
             WhatsApp = "967777123456",
-            Status = "Active",
+            Status = "نشط",
             IsArchived = false,
             CreatedAt = DateTime.UtcNow
         });
@@ -701,7 +701,7 @@ public sealed class MessagingAutomationFoundationTests
             SupplierCode = "SUP-PDF",
             Name = "مورد كشف PDF",
             WhatsApp = "967777123456",
-            Status = "Active",
+            Status = "نشط",
             IsArchived = false,
             CreatedAt = DateTime.UtcNow
         });
