@@ -614,29 +614,138 @@ public sealed class CustomerOperationalFoundationTests
         Assert.False(mismatchedReplay.IsSuccess);
         Assert.Equal("conflict", mismatchedReplay.ResultCode);
 
-        var overpayment = await paymentService.CreateAsync(new CreateCustomerPaymentRequest
+        var advancePayment = await paymentService.CreateAsync(new CreateCustomerPaymentRequest
         {
             CustomerId = customer.Customer.Id,
             OperationDate = new DateTime(2026, 12, 6),
             Amount = 30001m,
             IdempotencyKey = "payment-overproof"
         });
-        Assert.False(overpayment.IsSuccess);
-        Assert.Equal("overpayment", overpayment.ResultCode);
+        Assert.True(advancePayment.IsSuccess, advancePayment.Message);
+
+        var advanceReplay = await paymentService.CreateAsync(new CreateCustomerPaymentRequest
+        {
+            CustomerId = customer.Customer.Id,
+            OperationDate = new DateTime(2026, 12, 6),
+            Amount = 30001m,
+            IdempotencyKey = "payment-overproof"
+        });
+        Assert.True(advanceReplay.IsSuccess);
+        Assert.Equal("idempotent-replay", advanceReplay.ResultCode);
+        Assert.Equal(advancePayment.Payment!.Id, advanceReplay.Payment!.Id);
 
         var payments = await paymentService.ListAsync(customer.Customer.Id);
-        Assert.Single(payments);
+        Assert.Equal(2, payments.Count);
 
         var statement = await new StatementOperationalService(dbContext)
             .GetCustomerStatementAsync(customer.Customer.Id, 2026, 12);
 
         Assert.NotNull(statement);
         Assert.Equal(50000m, statement!.TotalDebits);
-        Assert.Equal(20000m, statement.TotalCredits);
-        Assert.Equal(30000m, statement.DerivedBalance);
-        Assert.Equal(2, statement.EntryCount);
+        Assert.Equal(50001m, statement.TotalCredits);
+        Assert.Equal(-1m, statement.DerivedBalance);
+        Assert.Equal(3, statement.EntryCount);
         Assert.Contains(statement.Lines, line => line.PostingType == "CustomerPayment" && line.Amount == 20000m && line.Direction == "Credit");
         Assert.Equal(50000m, statement.PieceBatchTotal);
+    }
+
+    [Fact]
+    public async Task CustomerPayment_AdvanceExamplesAndNegativeBalanceAreAccepted()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        var paymentService = new CustomerPaymentService(dbContext);
+        var scenarios = new[]
+        {
+            new { InitialBalance = 0m, PaymentAmount = 5000m, ExpectedBalance = -5000m },
+            new { InitialBalance = 3000m, PaymentAmount = 5000m, ExpectedBalance = -2000m },
+            new { InitialBalance = 8000m, PaymentAmount = 5000m, ExpectedBalance = 3000m },
+            new { InitialBalance = -5000m, PaymentAmount = 2000m, ExpectedBalance = -7000m }
+        };
+
+        foreach (var scenario in scenarios)
+        {
+            var customerId = Guid.NewGuid();
+            var operationDate = new DateTime(2026, 12, 17);
+            dbContext.Customers.Add(new Customer
+            {
+                Id = customerId,
+                Name = $"Advance proof {customerId:D}",
+                Status = "نشط",
+                IsArchived = false,
+                CreatedAt = DateTime.UtcNow
+            });
+
+            if (scenario.InitialBalance > 0m)
+            {
+                dbContext.FinancialPostings.Add(new FinancialPosting
+                {
+                    Id = Guid.NewGuid(),
+                    PostingType = "CustomerPieceBatchCharge",
+                    SourceType = "Customer",
+                    SourceReference = customerId.ToString("D"),
+                    OperationDate = operationDate,
+                    Year = operationDate.Year,
+                    Month = operationDate.Month,
+                    Amount = scenario.InitialBalance,
+                    Direction = "Debit",
+                    Status = "Posted",
+                    CreatedAt = DateTime.UtcNow
+                });
+            }
+            else if (scenario.InitialBalance < 0m)
+            {
+                dbContext.FinancialPostings.Add(new FinancialPosting
+                {
+                    Id = Guid.NewGuid(),
+                    PostingType = "CustomerPayment",
+                    SourceType = "Customer",
+                    SourceReference = customerId.ToString("D"),
+                    OperationDate = operationDate,
+                    Year = operationDate.Year,
+                    Month = operationDate.Month,
+                    Amount = Math.Abs(scenario.InitialBalance),
+                    Direction = "Credit",
+                    Status = "Posted",
+                    IdempotencyKey = $"initial-{customerId:D}",
+                    CreatedAt = DateTime.UtcNow
+                });
+            }
+
+            await dbContext.SaveChangesAsync();
+
+            var key = $"advance-{customerId:D}";
+            var request = new CreateCustomerPaymentRequest
+            {
+                CustomerId = customerId,
+                OperationDate = operationDate,
+                Amount = scenario.PaymentAmount,
+                IdempotencyKey = key,
+                CreatedBy = "proof"
+            };
+
+            var first = await paymentService.CreateAsync(request);
+            var replay = await paymentService.CreateAsync(request);
+
+            Assert.True(first.IsSuccess, first.Message);
+            Assert.True(replay.IsSuccess);
+            Assert.Equal("idempotent-replay", replay.ResultCode);
+            Assert.Equal(first.Payment!.Id, replay.Payment!.Id);
+
+            var postings = await dbContext.FinancialPostings
+                .AsNoTracking()
+                .Where(x => x.SourceType == "Customer" && x.SourceReference == customerId.ToString("D") && x.Status == "Posted")
+                .ToListAsync();
+            var debits = postings.Where(x => x.Direction == "Debit").Sum(x => x.Amount);
+            var credits = postings.Where(x => x.Direction == "Credit").Sum(x => x.Amount);
+            var balance = decimal.Round(debits - credits, 4, MidpointRounding.AwayFromZero);
+
+            Assert.Equal(scenario.ExpectedBalance, balance);
+            Assert.Equal(1, postings.Count(x => x.IdempotencyKey == key));
+        }
     }
 
     [Fact]

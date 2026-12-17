@@ -96,27 +96,6 @@ public sealed class CustomerPaymentService
             };
         }
 
-        var postedPostings = await _dbContext.FinancialPostings
-            .AsNoTracking()
-            .Where(x =>
-                x.SourceType == "Customer" &&
-                x.SourceReference == request.CustomerId.ToString("D") &&
-                x.Status == "Posted")
-            .ToListAsync(cancellationToken);
-
-        var debits = postedPostings
-            .Where(x => x.Direction.Equals("Debit", StringComparison.OrdinalIgnoreCase))
-            .Sum(x => x.Amount);
-        var credits = postedPostings
-            .Where(x => x.Direction.Equals("Credit", StringComparison.OrdinalIgnoreCase))
-            .Sum(x => x.Amount);
-        var remaining = decimal.Round(debits - credits, 4, MidpointRounding.AwayFromZero);
-
-        if (amount > remaining)
-        {
-            return Failed("overpayment", $"Customer payment exceeds the remaining balance of {remaining:N2} {YasinWorkshopCurrency.DisplayName}.");
-        }
-
         var now = DateTime.UtcNow;
         var posting = new FinancialPosting
         {

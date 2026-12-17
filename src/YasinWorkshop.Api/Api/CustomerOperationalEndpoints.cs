@@ -428,7 +428,7 @@ public static class CustomerOperationalEndpoints
                 return result.ResultCode switch
                 {
                     "customer-not-found" => Results.NotFound(new { result.ResultCode, result.Message }),
-                    "invalid-request" or "invalid-amount" or "overpayment" or "customer-inactive" => Results.BadRequest(new { result.ResultCode, result.Message }),
+                    "invalid-request" or "invalid-amount" or "customer-inactive" => Results.BadRequest(new { result.ResultCode, result.Message }),
                     "conflict" => Results.Conflict(new { result.ResultCode, result.Message }),
                     _ => Results.BadRequest(new { result.ResultCode, result.Message })
                 };

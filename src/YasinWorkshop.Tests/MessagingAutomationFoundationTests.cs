@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using YasinWorkshop.Api.Data;
 using YasinWorkshop.Api.Security;
@@ -341,6 +342,14 @@ public sealed class MessagingAutomationFoundationTests
         Assert.True(replay?.IsReplay == true);
         Assert.Equal(1, await dbContext.MessageOutbox.CountAsync(x => x.TemplateCode == "customer_payment_recorded"));
 
+        var outboxEntry = await dbContext.MessageOutbox.SingleAsync(x => x.TemplateCode == "customer_payment_recorded");
+        using var payload = JsonDocument.Parse(outboxEntry.MessagePayload);
+        Assert.Equal("65000.00", payload.RootElement.GetProperty("remainingBalance").GetString());
+        Assert.Equal("الرصيد المتبقي عليكم: 65,000 ريال", payload.RootElement.GetProperty("customerBalanceText").GetString());
+        Assert.Equal("دفعة {{paymentAmount}} متبقٍ {{remainingBalance}}", template.BodyTemplate);
+        Assert.Equal("WhatsApp", outboxEntry.Provider);
+        Assert.Equal("WhatsApp", outboxEntry.Channel);
+
         template.IsActive = false;
         await dbContext.SaveChangesAsync();
         var disabledPayment = new FinancialPosting
@@ -364,6 +373,120 @@ public sealed class MessagingAutomationFoundationTests
         var disabled = await automation.QueueCustomerPaymentNotificationAsync(disabledPayment);
         Assert.Null(disabled);
         Assert.Equal(1, await dbContext.MessageOutbox.CountAsync(x => x.TemplateCode == "customer_payment_recorded"));
+    }
+
+    [Fact]
+    public async Task CustomerPaymentBalanceTextHandlesZeroAndNegativeBalances()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        var zeroCustomerId = Guid.NewGuid();
+        var negativeCustomerId = Guid.NewGuid();
+        var now = DateTime.UtcNow;
+
+        dbContext.Customers.AddRange(
+            new Customer
+            {
+                Id = zeroCustomerId,
+                Name = "عميل رصيده صفر",
+                WhatsApp = "967777111111",
+                Status = "نشط",
+                IsArchived = false,
+                CreatedAt = now
+            },
+            new Customer
+            {
+                Id = negativeCustomerId,
+                Name = "عميل رصيده سالب",
+                WhatsApp = "967777222222",
+                Status = "نشط",
+                IsArchived = false,
+                CreatedAt = now
+            });
+        dbContext.MessageTemplates.Add(new MessageTemplate
+        {
+            Id = Guid.NewGuid(),
+            TemplateCode = "customer_payment_recorded",
+            TemplateName = "دفعة العميل",
+            Channel = "WhatsApp",
+            BodyTemplate = "دفعة {{paymentAmount}} متبقٍ {{remainingBalance}}",
+            IsActive = true,
+            CreatedAt = now
+        });
+        dbContext.FinancialPostings.AddRange(
+            new FinancialPosting
+            {
+                Id = Guid.NewGuid(),
+                PostingType = "CustomerPieceBatchCharge",
+                SourceType = "Customer",
+                SourceReference = zeroCustomerId.ToString("D"),
+                OperationDate = now,
+                Year = now.Year,
+                Month = now.Month,
+                Amount = 5000m,
+                Direction = "Debit",
+                Status = "Posted",
+                CreatedAt = now
+            },
+            new FinancialPosting
+            {
+                Id = Guid.NewGuid(),
+                PostingType = "CustomerPayment",
+                SourceType = "Customer",
+                SourceReference = zeroCustomerId.ToString("D"),
+                OperationDate = now,
+                Year = now.Year,
+                Month = now.Month,
+                Amount = 5000m,
+                Direction = "Credit",
+                Status = "Posted",
+                IdempotencyKey = "zero-balance-payment",
+                CreatedAt = now
+            },
+            new FinancialPosting
+            {
+                Id = Guid.NewGuid(),
+                PostingType = "CustomerPayment",
+                SourceType = "Customer",
+                SourceReference = negativeCustomerId.ToString("D"),
+                OperationDate = now,
+                Year = now.Year,
+                Month = now.Month,
+                Amount = 5000m,
+                Direction = "Credit",
+                Status = "Posted",
+                IdempotencyKey = "negative-balance-payment",
+                CreatedAt = now
+            });
+        await dbContext.SaveChangesAsync();
+
+        var automation = CreateAutomation(dbContext);
+        var zeroPayment = await dbContext.FinancialPostings.SingleAsync(x => x.IdempotencyKey == "zero-balance-payment");
+        var negativePayment = await dbContext.FinancialPostings.SingleAsync(x => x.IdempotencyKey == "negative-balance-payment");
+
+        var zeroQueue = await automation.QueueCustomerPaymentNotificationAsync(zeroPayment);
+        var negativeQueue = await automation.QueueCustomerPaymentNotificationAsync(negativePayment);
+
+        Assert.True(zeroQueue?.IsSuccess == true);
+        Assert.True(negativeQueue?.IsSuccess == true);
+
+        var zeroEntry = await dbContext.MessageOutbox.SingleAsync(x => x.RecipientReference == zeroCustomerId.ToString("D"));
+        var negativeEntry = await dbContext.MessageOutbox.SingleAsync(x => x.RecipientReference == negativeCustomerId.ToString("D"));
+
+        using var zeroPayload = JsonDocument.Parse(zeroEntry.MessagePayload);
+        Assert.Equal("0.00", zeroPayload.RootElement.GetProperty("remainingBalance").GetString());
+        Assert.Equal("رصيد حسابكم: صفر ريال", zeroPayload.RootElement.GetProperty("customerBalanceText").GetString());
+
+        using var negativePayload = JsonDocument.Parse(negativeEntry.MessagePayload);
+        Assert.Equal("-5000.00", negativePayload.RootElement.GetProperty("remainingBalance").GetString());
+        Assert.Equal("الرصيد لكم علينا: 5,000 ريال", negativePayload.RootElement.GetProperty("customerBalanceText").GetString());
+
+        var template = await dbContext.MessageTemplates.SingleAsync(x => x.TemplateCode == "customer_payment_recorded");
+        Assert.Equal("دفعة {{paymentAmount}} متبقٍ {{remainingBalance}}", template.BodyTemplate);
+        Assert.Equal("WhatsApp", template.Channel);
     }
 
     [Fact]
@@ -508,7 +631,8 @@ public sealed class MessagingAutomationFoundationTests
         var automation = CreateAutomation(dbContext);
         var result = await automation.QueueSupplierPaymentNotificationAsync(payment.Payment!);
 
-        Assert.True(result.IsSuccess);
+        Assert.NotNull(result);
+        Assert.True(result!.IsSuccess);
         var renderedContent = result.OutboxEntry?.RenderedContent ?? string.Empty;
         Assert.Contains("المستحق الحالي: 0.00", renderedContent);
         Assert.Contains("الرصيد المسبق: 30000.00", renderedContent);

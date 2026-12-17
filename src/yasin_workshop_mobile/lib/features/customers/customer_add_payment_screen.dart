@@ -110,12 +110,6 @@ class _CustomerAddPaymentScreenState
       setState(() => _errorMessage = 'أدخل مبلغًا ماليًا موجبًا صالحًا.');
       return;
     }
-    if (amount > widget.remainingBalance + 0.0001) {
-      setState(() => _errorMessage =
-          'المبلغ يتجاوز الرصيد المستحق حالياً (${widget.remainingBalance.toStringAsFixed(2)}${widget.currency.trim().isEmpty ? '' : ' ${widget.currency.trim()}'}). لا يتم تحويل الزيادة إلى رصيد مقدم.');
-      return;
-    }
-
     setState(() {
       _isSaving = true;
       _errorMessage = null;

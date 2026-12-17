@@ -89,12 +89,20 @@ void main() {
     await service.close();
   });
 
-  test('App config builds backend health and status URLs from the configured base URL', () {
-    const config = AppConfig(baseUrl: 'https://localhost:7262');
+  test('App config uses the official cloud backend and supports local override', () {
+    const override = String.fromEnvironment(
+      'YASIN_WORKSHOP_API_BASE_URL',
+      defaultValue: '',
+    );
+    const config = AppConfig();
 
-    expect(config.healthUrl, equals('https://localhost:7262/health'));
-    expect(config.statusUrl, equals('https://localhost:7262/api/status'));
-    expect(config.baseUrl, isNotEmpty);
+    if (override.isEmpty) {
+      expect(config.baseUrl, equals('https://workshop.yasin-systems.com'));
+      expect(config.healthUrl, equals('https://workshop.yasin-systems.com/health'));
+      expect(config.statusUrl, equals('https://workshop.yasin-systems.com/api/status'));
+    } else {
+      expect(config.baseUrl, equals(override));
+    }
   });
 
   test('Logout clears the restored in-memory and persisted session', () async {
@@ -679,11 +687,10 @@ void main() {
     );
   });
 
-  testWidgets('Customer payment screen posts 20000 and closes safely', (
+  testWidgets('Customer payment screen posts 5000 when balance is zero', (
     tester,
   ) async {
-    final store = LocalSqliteStore(databasePath: await LocalSqliteStore.createTestDatabasePath());
-    final offlineService = CustomerPaymentOfflineService(store: store);
+    final offlineService = _NoOpCustomerPaymentOfflineService();
     final customer = const Customer(
       id: '22222222-2222-2222-2222-222222222222',
       name: 'عميل الدفع',
@@ -700,7 +707,7 @@ void main() {
           'payment': {
             'id': 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
             'OperationDate': '2026-12-07T00:00:00Z',
-            'Amount': 20000,
+            'Amount': 5000,
             'Status': 'Posted',
           },
         }),
@@ -712,19 +719,20 @@ void main() {
         locale: const Locale('ar'),
         home: CustomerAddPaymentScreen(
           customer: customer,
-          remainingBalance: 30000,
+          remainingBalance: 0,
           apiService: service,
           offlineService: offlineService,
         ),
       ),
     );
 
-    await tester.enterText(find.byType(TextFormField).first, '20000');
+    await tester.enterText(find.byType(TextFormField).first, '5000');
     await tester.ensureVisible(find.text('حفظ دفعة العميل'));
     await tester.pump();
     await tester.tap(find.text('حفظ دفعة العميل'));
-    for (var i = 0; i < 10; i++) {
+    for (var i = 0; i < 100; i++) {
       await tester.pump(const Duration(milliseconds: 20));
+      if (!tester.elementList(find.byType(CustomerAddPaymentScreen)).isNotEmpty) break;
     }
 
     expect(find.byType(CustomerAddPaymentScreen), findsNothing);
@@ -1754,6 +1762,39 @@ class _FakeEmployeeApiService implements EmployeeApiServiceContract {
       notes: draft.notes,
     );
   }
+}
+
+class _NoOpCustomerPaymentOfflineService
+    extends CustomerPaymentOfflineService {
+  _NoOpCustomerPaymentOfflineService()
+      : super(store: LocalSqliteStore(databasePath: 'widget_customer_payment_test.db'));
+
+  @override
+  Future<LocalCustomerPaymentRecord> savePaymentOffline({
+    required String customerId,
+    required DateTime operationDate,
+    required double amount,
+    String? paymentMethod,
+    String? reference,
+    String? notes,
+    String? idempotencyKey,
+    String currency = '',
+  }) async {
+    throw UnimplementedError('Widget test uses only the connected save path');
+  }
+
+  @override
+  Future<void> savePaymentSynced({
+    required String paymentId,
+    required String customerId,
+    required String idempotencyKey,
+    required DateTime operationDate,
+    required double amount,
+    String? paymentMethod,
+    String? reference,
+    String? notes,
+    String currency = '',
+  }) async {}
 }
 
 class _FakeClient extends http.BaseClient {

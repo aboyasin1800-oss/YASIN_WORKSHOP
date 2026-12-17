@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using YasinWorkshop.Api.Data;
@@ -377,6 +378,23 @@ public sealed class MessagingAutomationService
         }, cancellationToken);
     }
 
+    private static string BuildCustomerBalanceText(decimal remainingBalance)
+    {
+        if (remainingBalance == 0m)
+        {
+            return "رصيد حسابكم: صفر ريال";
+        }
+
+        var absoluteBalance = decimal.Round(Math.Abs(remainingBalance), 2, MidpointRounding.AwayFromZero);
+        var formattedBalance = absoluteBalance == decimal.Truncate(absoluteBalance)
+            ? absoluteBalance.ToString("N0", CultureInfo.InvariantCulture)
+            : absoluteBalance.ToString("N2", CultureInfo.InvariantCulture);
+
+        return remainingBalance > 0m
+            ? $"الرصيد المتبقي عليكم: {formattedBalance} ريال"
+            : $"الرصيد لكم علينا: {formattedBalance} ريال";
+    }
+
     public async Task<MessageQueueResult?> QueueCustomerPaymentNotificationAsync(FinancialPosting payment, CancellationToken cancellationToken = default)
     {
         if (!Guid.TryParse(payment.SourceReference, out var customerId))
@@ -407,6 +425,7 @@ public sealed class MessagingAutomationService
         var debits = postings.Where(x => x.Direction == "Debit").Sum(x => x.Amount);
         var credits = postings.Where(x => x.Direction == "Credit").Sum(x => x.Amount);
         var remainingBalance = decimal.Round(debits - credits, 4, MidpointRounding.AwayFromZero);
+        var customerBalanceText = BuildCustomerBalanceText(remainingBalance);
         var monthlyPrice = await _dbContext.CustomerMonthlyPrices
             .AsNoTracking()
             .FirstOrDefaultAsync(x =>
@@ -433,6 +452,7 @@ public sealed class MessagingAutomationService
             ["customerName"] = customer.Name,
             ["paymentAmount"] = $"{payment.Amount:F2}",
             ["remainingBalance"] = $"{remainingBalance:F2}",
+            ["customerBalanceText"] = customerBalanceText,
             ["currency"] = YasinWorkshopCurrency.ToDisplay(currency)
         });
 
