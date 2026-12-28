@@ -1,0 +1,59 @@
+YASIN WORKSHOP — ANDROID V2 BUILD RECOVERY REPORT
+التاريخ: 2026-12-17
+
+الهدف
+بناء APK إنتاجي للإصدار 1.0.1+2 وتوقيعه بمفتاح الإنتاج السابق.
+
+السبب الجذري
+استخدمت محاولات البناء السابقة Gradle daemon بعد session قديمة. السجلات أظهرت بدء daemon بإعدادات 8 GiB، ثم إيقافه بـShutdown in progress. لم يظهر نقص مساحة قرص أو ذاكرة ولا خطأ Kotlin في الكود ولا خطأ OOM واضح.
+
+الإصلاح المحدود
+تم تعديل android/gradle.properties فقط بإضافة:
+org.gradle.daemon=false
+kotlin.compiler.execution.strategy=in-process
+لم تُحدث Gradle أو Kotlin أو Flutter أو المكتبات، ولم تتغير هوية التطبيق أو التخزين أو المزامنة أو قواعد الأعمال.
+
+نتيجة البناء
+النسخة: 1.0.1+2
+الحزمة: com.yasinworkshop.yasin_workshop_mobile
+المرحلة: Release / assembleRelease
+الخروج: نجح؛ LASTEXITCODE=0
+الفترة الظاهرة في Flutter: 653.9 ثانية
+
+APK النهائي
+المسار: D:\YASIN_WORKSHOP\RELEASES\2026-12-17-production-v2\android\Yasin_Workshop_1.0.1_ProductionSigned_v2.apk
+الحجم: 63053040 بايت
+SHA-256: 400878AB1B11703241F8C375057BD1D5031746EE79CE190A691EE292534E11F9
+Timestamp: 2026-12-17 21:40:27
+المصدر والتسليم متطابقان تمامًا بالـSHA-256 والحجم.
+
+التوقيع
+apk signer verify: نجح
+APK Signature Scheme v2: true
+APK Signature Scheme v1/v3/v3.1/v4: false
+الشهادة: CN=Yasin Workshop, OU=Production, O=Yasin Workshop, L=Riyadh, C=SA
+Certificate SHA-256: 7E44CBED652A3BA90A195C2220455DD17B6EAD1595EEB0DA6A2D3E3BA3440B16
+RSA 4096
+Exit: 0
+
+AAPT
+Version Name: 1.0.1
+Version Code: 2
+Application ID: com.yasinworkshop.yasin_workshop_mobile
+Min SDK: 24
+Target/Compile SDK: 36
+الأيقونة الرسمية موجودة في موارد 160 و240 و320 و480 و640 dpi.
+
+النطاق والأسرار
+النطاق https://workshop.yasin-systems.com موجود في libapp.so لجميع ABI.
+لم يظهر 127.0.0.1 ولا http://127 ولا http://localhost ولا عنوان منفذ :5200 نشطًا.
+ظهور كلمة localhost وحدها يعود إلى framework النصي، ولا يُعد عنوان endpoint نشطًا.
+لا توجد قاعدة بيانات أو أسرار أو مفاتيح أو appsettings أو ملفات signing في APK.
+
+حالة التثبيت
+لا تم تثبيت APK تلقائيًا على الهاتف.
+لا تم حذف التطبيق الحالي أو بياناته.
+Live install يظل بانتظار المالك.
+
+الحكم
+A — YASIN WORKSHOP ANDROID V2 PRODUCTION APK BUILT AND VERIFIED — LIVE INSTALL PENDING

@@ -229,6 +229,183 @@ public sealed class SupplierFinancialFoundationTests
     }
 
     [Fact]
+    public async Task CorrectInvoice_PreservesHistoryAndReleasesExcessAllocation()
+    {
+        await using var dbContext = CreateDbContext();
+        var supplier = await CreateSupplierAsync(dbContext, "SUP-INVOICE-CORRECT", "Invoice correction supplier");
+        var service = new SupplierFinancialService(dbContext);
+        var invoice = await service.CreateInvoiceAsync(new CreateSupplierInvoiceRequest
+        {
+            SupplierId = supplier.Id, InvoiceNumber = "INV-ORIGINAL", OperationDate = new DateTime(2026, 1, 1),
+            Lines = new List<SupplierInvoiceLineRequest>
+            {
+                new() { Description = "First line", Quantity = 1m, UnitPrice = 50m },
+                new() { Description = "Second line", Quantity = 1m, UnitPrice = 50m }
+            },
+            IdempotencyKey = "invoice-before-correction"
+        });
+        var payment = await service.CreatePaymentAsync(new CreateSupplierPaymentRequest
+        {
+            SupplierId = supplier.Id, Amount = 80m, OperationDate = new DateTime(2026, 1, 2), IdempotencyKey = "invoice-payment-before-correction"
+        });
+        var invoiceId = invoice.Invoice!.Id;
+        var originalLineId = invoice.Invoice.Lines.OrderBy(item => item.LineNumber).First().Id;
+        var allocation = await dbContext.SupplierPaymentAllocations.SingleAsync(item => item.InvoiceId == invoiceId);
+        var allocationId = allocation.Id;
+        var request = new CorrectSupplierInvoiceRequest
+        {
+            SupplierId = supplier.Id, InvoiceId = invoiceId, ExpectedVersion = SupplierFinancialService.InvoiceVersion(invoice.Invoice),
+            InvoiceNumber = "INV-CORRECTED", Lines = new List<SupplierInvoiceLineRequest>
+            {
+                new() { Description = "Corrected line", Quantity = 1m, UnitPrice = 50m }
+            },
+            Reason = "wrong line", ActorUserName = "manager", IdempotencyKey = "invoice-correction"
+        };
+        var corrected = await service.CorrectInvoiceAsync(request);
+        var replay = await service.CorrectInvoiceAsync(request);
+        var changed = await service.CorrectInvoiceAsync(request with { InvoiceNumber = "OTHER" });
+        var stale = await service.CorrectInvoiceAsync(request with { IdempotencyKey = "invoice-correction-stale" });
+        Assert.True(corrected.IsSuccess);
+        Assert.True(replay.IsSuccess);
+        Assert.Equal("replay", replay.Message);
+        Assert.Equal("conflict", changed.Message);
+        Assert.Equal("conflict", stale.Message);
+        Assert.Equal(invoiceId, corrected.Invoice!.Id);
+        Assert.Equal(originalLineId, corrected.Invoice.Lines.Single().Id);
+        Assert.Equal(1, await dbContext.SupplierInvoices.CountAsync());
+        Assert.Equal(1, await dbContext.SupplierPayments.CountAsync(item => item.Id == payment.Payment!.Id));
+        var correctedAllocation = await dbContext.SupplierPaymentAllocations.SingleAsync(item => item.InvoiceId == invoiceId);
+        Assert.Equal(allocationId, correctedAllocation.Id);
+        Assert.Equal(50m, correctedAllocation.Amount);
+        var audit = await dbContext.AuditLogs.SingleAsync(item => item.EntityName == "supplier_invoices" && item.Action == "correct");
+        Assert.Contains("Second line", audit.BeforeJson);
+        Assert.Contains("Corrected line", audit.AfterJson);
+        Assert.Equal("manager", audit.ActorUserName);
+        Assert.Equal("wrong line", audit.Reason);
+        var statement = await service.GetSupplierStatementAsync(supplier.Id);
+        Assert.Equal(-30m, statement!.DerivedBalance);
+        Assert.Equal(30m, statement.SupplierCredit);
+        Assert.Equal(-30m, statement.Lines.Last().RunningBalance);
+        Assert.Contains(statement.Lines, line => line.EntryType == "Invoice" && line.EntryId == invoiceId && line.Amount == 100m);
+        Assert.Contains(statement.Lines, line => line.EntryType == "InvoiceCorrection" && line.EntryId == invoiceId && line.Amount == -50m);
+        var increased = await service.CorrectInvoiceAsync(request with
+        {
+            ExpectedVersion = SupplierFinancialService.InvoiceVersion(replay.Invoice!),
+            Lines = new List<SupplierInvoiceLineRequest> { new() { Description = "Corrected again", Quantity = 1m, UnitPrice = 90m } },
+            IdempotencyKey = "invoice-correction-increase"
+        });
+        Assert.True(increased.IsSuccess);
+        var increasedAllocation = await dbContext.SupplierPaymentAllocations.SingleAsync(item => item.InvoiceId == invoiceId);
+        Assert.Equal(allocationId, increasedAllocation.Id);
+        Assert.Equal(80m, increasedAllocation.Amount);
+    }
+
+    [Fact]
+    public async Task CorrectInvoice_AllocatesPreviouslyUnrelatedSupplierCredit()
+    {
+        await using var dbContext = CreateDbContext();
+        var supplier = await CreateSupplierAsync(dbContext, "SUP-INVOICE-CREDIT", "Credit supplier");
+        var service = new SupplierFinancialService(dbContext);
+        var payment = await service.CreatePaymentAsync(new CreateSupplierPaymentRequest
+        {
+            SupplierId = supplier.Id, Amount = 80m, OperationDate = new DateTime(2026, 1, 1), IdempotencyKey = "credit-before-invoice"
+        });
+        var invoice = await service.CreateInvoiceAsync(new CreateSupplierInvoiceRequest
+        {
+            SupplierId = supplier.Id, InvoiceNumber = "INV-CREDIT", OperationDate = new DateTime(2026, 1, 2),
+            Lines = new List<SupplierInvoiceLineRequest> { new() { Description = "Item", Quantity = 1m, UnitPrice = 50m } },
+            IdempotencyKey = "invoice-after-credit"
+        });
+        var corrected = await service.CorrectInvoiceAsync(new CorrectSupplierInvoiceRequest
+        {
+            SupplierId = supplier.Id, InvoiceId = invoice.Invoice!.Id,
+            ExpectedVersion = SupplierFinancialService.InvoiceVersion(invoice.Invoice), InvoiceNumber = "INV-CREDIT",
+            Lines = new List<SupplierInvoiceLineRequest> { new() { Description = "Item", Quantity = 1m, UnitPrice = 90m } },
+            Reason = "wrong total", ActorUserName = "manager", IdempotencyKey = "increase-credit-invoice"
+        });
+        Assert.True(corrected.IsSuccess);
+        var allocation = await dbContext.SupplierPaymentAllocations.SingleAsync();
+        Assert.Equal(payment.Payment!.Id, allocation.PaymentId);
+        Assert.Equal(invoice.Invoice.Id, allocation.InvoiceId);
+        Assert.Equal(80m, allocation.Amount);
+    }
+
+    [Fact]
+    public async Task CorrectPayment_PreservesAllocationHistoryAndReplaysOnce()
+    {
+        await using var dbContext = CreateDbContext();
+        var supplier = await CreateSupplierAsync(dbContext, "SUP-CORRECT-01", "Correction supplier");
+        var service = new SupplierFinancialService(dbContext);
+        var invoice = await service.CreateInvoiceAsync(new CreateSupplierInvoiceRequest
+        {
+            SupplierId = supplier.Id, InvoiceNumber = "CORRECT-INV-01", OperationDate = new DateTime(2026, 1, 1),
+            Lines = new List<SupplierInvoiceLineRequest> { new() { Description = "Material", Quantity = 1m, UnitPrice = 100m } },
+            IdempotencyKey = "correct-invoice-01"
+        });
+        var payment = await service.CreatePaymentAsync(new CreateSupplierPaymentRequest
+        {
+            SupplierId = supplier.Id, Amount = 60m, OperationDate = new DateTime(2026, 1, 2), IdempotencyKey = "correct-payment-01"
+        });
+        var paymentId = payment.Payment!.Id;
+        var allocation = await dbContext.SupplierPaymentAllocations.SingleAsync(item => item.PaymentId == paymentId);
+        var allocationId = allocation.Id;
+        var request = new CorrectSupplierPaymentRequest
+        {
+            SupplierId = supplier.Id, PaymentId = paymentId, ExpectedVersion = SupplierFinancialService.PaymentVersion(payment.Payment),
+            Amount = 30m, Reference = "corrected", Reason = "wrong amount", ActorUserName = "manager", IdempotencyKey = "supplier-correction-01"
+        };
+
+        var corrected = await service.CorrectPaymentAsync(request);
+        var replay = await service.CorrectPaymentAsync(request);
+        var changedReplay = await service.CorrectPaymentAsync(request with { Amount = 20m });
+        var stale = await service.CorrectPaymentAsync(request with { IdempotencyKey = "supplier-correction-stale" });
+
+        Assert.True(invoice.IsSuccess);
+        Assert.True(corrected.IsSuccess);
+        Assert.True(replay.IsSuccess);
+        Assert.Equal("replay", replay.Message);
+        Assert.Equal("conflict", changedReplay.Message);
+        Assert.Equal("conflict", stale.Message);
+        Assert.Equal(1, await dbContext.SupplierPayments.CountAsync());
+        var updatedAllocation = await dbContext.SupplierPaymentAllocations.SingleAsync(item => item.PaymentId == paymentId);
+        Assert.Equal(allocationId, updatedAllocation.Id);
+        Assert.Equal(30m, updatedAllocation.Amount);
+        var audit = await dbContext.AuditLogs.SingleAsync(item => item.EntityName == "supplier_payments" && item.Action == "correct");
+        Assert.Contains("\"Amount\":60", audit.BeforeJson);
+        Assert.Contains("\"Amount\":30", audit.AfterJson);
+        Assert.Equal("manager", audit.ActorUserName);
+        Assert.Equal("wrong amount", audit.Reason);
+        var statement = await service.GetSupplierStatementAsync(supplier.Id);
+        Assert.Equal(70m, statement!.DerivedBalance);
+        Assert.Equal(70m, statement.Lines.Last().RunningBalance);
+        Assert.Contains(statement.Lines, line => line.EntryType == "Payment" && line.EntryId == paymentId && line.Amount == -60m);
+        Assert.Contains(statement.Lines, line => line.EntryType == "PaymentCorrection" && line.EntryId == paymentId && line.Amount == 30m);
+        var pdfHtml = (string)typeof(StatementPdfService)
+            .GetMethod("BuildSupplierStatementHtml", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+            .Invoke(null, new object[] { statement.SupplierName, statement.SupplierCode, "period", statement })!;
+        Assert.Contains(System.Net.WebUtility.HtmlEncode("تصحيح دفعة"), pdfHtml);
+        Assert.Contains("-30.00 ", pdfHtml);
+        var increased = await service.CorrectPaymentAsync(request with
+        {
+            ExpectedVersion = SupplierFinancialService.PaymentVersion(replay.Payment!),
+            Amount = 80m, IdempotencyKey = "supplier-correction-02"
+        });
+        Assert.True(increased.IsSuccess);
+        var increasedAllocation = await dbContext.SupplierPaymentAllocations.SingleAsync(item => item.PaymentId == paymentId);
+        Assert.Equal(allocationId, increasedAllocation.Id);
+        Assert.Equal(80m, increasedAllocation.Amount);
+        var increasedStatement = await service.GetSupplierStatementAsync(supplier.Id);
+        Assert.Equal(20m, increasedStatement!.DerivedBalance);
+        Assert.Equal(20m, increasedStatement.Lines.Last().RunningBalance);
+        Assert.Equal(2, increasedStatement.Lines.Count(line => line.EntryType == "PaymentCorrection"));
+        var beforeCorrection = await service.GetSupplierStatementAsync(supplier.Id, null, DateTime.UtcNow.Date.AddDays(-1));
+        Assert.Equal(40m, beforeCorrection!.DerivedBalance);
+        Assert.Equal(40m, beforeCorrection.OutstandingBalance);
+        Assert.False((await service.CorrectPaymentAsync(request with { Amount = 0m, IdempotencyKey = "supplier-correction-zero" })).IsSuccess);
+        Assert.False((await service.CorrectPaymentAsync(request with { Reason = "", IdempotencyKey = "supplier-correction-no-reason" })).IsSuccess);
+    }
+
+    [Fact]
     public async Task ReverseInvoiceAndPayment_PreserveOriginalHistory()
     {
         await using var dbContext = CreateDbContext();
@@ -267,9 +444,16 @@ public sealed class SupplierFinancialFoundationTests
         Assert.True(reversedPayment.IsSuccess);
         Assert.Equal("Reversed", reversedPayment.Payment!.Status);
         Assert.Equal(1, await dbContext.SupplierPayments.CountAsync(x => x.Id == payment.Payment.Id));
+        reversedPayment.Payment.ReversedAt = new DateTime(2026, 11, 1, 12, 0, 0, DateTimeKind.Utc);
+        await dbContext.SaveChangesAsync();
 
         var afterPaymentReversal = await service.GetSupplierStatementAsync(supplier.Id);
         Assert.Equal(100m, afterPaymentReversal!.DerivedBalance);
+        Assert.Equal(afterPaymentReversal.DerivedBalance, afterPaymentReversal.Lines.Last().RunningBalance);
+        var beforeReversal = await service.GetSupplierStatementAsync(supplier.Id, null, new DateTime(2026, 10, 31));
+        Assert.Equal(60m, beforeReversal!.DerivedBalance);
+        Assert.Equal(60m, beforeReversal.Lines.Last().RunningBalance);
+        Assert.Equal(60m, beforeReversal.OutstandingBalance);
 
         var reversedInvoice = await service.ReverseInvoiceAsync(new ReverseSupplierInvoiceRequest
         {
@@ -283,10 +467,19 @@ public sealed class SupplierFinancialFoundationTests
         Assert.True(reversedInvoice.IsSuccess);
         Assert.Equal("Reversed", reversedInvoice.Invoice!.Status);
         Assert.Equal(1, await dbContext.SupplierInvoices.CountAsync(x => x.Id == invoice.Invoice.Id));
+        reversedInvoice.Invoice.ReversedAt = new DateTime(2026, 11, 1, 13, 0, 0, DateTimeKind.Utc);
+        await dbContext.SaveChangesAsync();
 
         var finalStatement = await service.GetSupplierStatementAsync(supplier.Id);
         Assert.Equal(0m, finalStatement!.DerivedBalance);
         Assert.Equal(0m, finalStatement.OutstandingBalance);
+        Assert.Equal(finalStatement.DerivedBalance, finalStatement.Lines.Last().RunningBalance);
+        Assert.Contains(finalStatement.Lines, line => line.EntryType == "Invoice" && line.EntryId == invoice.Invoice.Id);
+        Assert.Contains(finalStatement.Lines, line => line.EntryType == "Payment" && line.EntryId == payment.Payment.Id);
+        var reversalPeriod = await service.GetSupplierStatementAsync(supplier.Id, new DateTime(2026, 11, 1), new DateTime(2026, 11, 1));
+        Assert.Equal(-60m, reversalPeriod!.DerivedBalance);
+        Assert.Equal(-60m, reversalPeriod.Lines.Last().RunningBalance);
+        Assert.Equal(0m, reversalPeriod.OutstandingBalance);
     }
 
     [Fact]

@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using YasinWorkshop.Api.Data;
@@ -24,6 +26,29 @@ public sealed record CustomerPaymentResult
     public FinancialPosting? Payment { get; init; }
 }
 
+public sealed record CorrectCustomerPaymentRequest
+{
+    public Guid CustomerId { get; init; }
+    public Guid PaymentId { get; init; }
+    public string ExpectedVersion { get; init; } = string.Empty;
+    public decimal Amount { get; init; }
+    public string? PaymentMethod { get; init; }
+    public string? Reference { get; init; }
+    public string? Notes { get; init; }
+    public string Reason { get; init; } = string.Empty;
+    public string ActorUserName { get; init; } = string.Empty;
+    public string IdempotencyKey { get; init; } = string.Empty;
+}
+
+public sealed record CustomerPaymentCorrectionState
+{
+    public decimal Amount { get; init; }
+    public string? PaymentMethod { get; init; }
+    public string? Reference { get; init; }
+    public string? Notes { get; init; }
+    public string Version { get; init; } = string.Empty;
+}
+
 public sealed class CustomerPaymentService
 {
     public const string OperationScope = "customer-payment";
@@ -33,6 +58,106 @@ public sealed class CustomerPaymentService
     public CustomerPaymentService(YasinWorkshopDbContext dbContext)
     {
         _dbContext = dbContext;
+    }
+
+    public async Task<CustomerPaymentCorrectionState> ReadCorrectionStateAsync(FinancialPosting payment, CancellationToken cancellationToken = default)
+    {
+        var entityId = payment.Id.ToString("D");
+        var latest = await _dbContext.AuditLogs.AsNoTracking()
+            .Where(item => item.EntityName == "customer_payments" && item.Action == "correct" && item.EntityId == entityId)
+            .OrderByDescending(item => item.OperationTime).ThenByDescending(item => item.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (latest is null)
+        {
+            return new CustomerPaymentCorrectionState
+            {
+                Amount = payment.Amount, PaymentMethod = payment.PaymentMethod, Reference = payment.Reference,
+                Notes = payment.Notes, Version = payment.Id.ToString("D")
+            };
+        }
+        using var snapshot = JsonDocument.Parse(latest.AfterJson!);
+        return new CustomerPaymentCorrectionState
+        {
+            Amount = snapshot.RootElement.GetProperty("Amount").GetDecimal(),
+            PaymentMethod = snapshot.RootElement.GetProperty("PaymentMethod").GetString(),
+            Reference = snapshot.RootElement.GetProperty("Reference").GetString(),
+            Notes = snapshot.RootElement.GetProperty("Notes").GetString(), Version = latest.Id.ToString("D")
+        };
+    }
+
+    public async Task<CustomerPaymentResult> CorrectAsync(CorrectCustomerPaymentRequest request, CancellationToken cancellationToken = default)
+    {
+        const string scope = "customer-payment-correction";
+        var key = request.IdempotencyKey?.Trim() ?? string.Empty;
+        var actor = request.ActorUserName?.Trim() ?? string.Empty;
+        var reason = request.Reason?.Trim() ?? string.Empty;
+        var paymentMethod = NormalizeOptional(request.PaymentMethod);
+        var reference = NormalizeOptional(request.Reference);
+        var notes = NormalizeOptional(request.Notes);
+        var amount = decimal.Round(request.Amount, 4, MidpointRounding.AwayFromZero);
+        if (key.Length is 0 or > 128 || actor.Length is 0 or > 128 || reason.Length is 0 or > 512 ||
+            paymentMethod?.Length > 64 || reference?.Length > 128 || string.IsNullOrWhiteSpace(request.ExpectedVersion) ||
+            amount <= 0m || amount > 99999999999999.9999m)
+            return Failed("invalid-request", "Invalid correction request.");
+        var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+        {
+            request.CustomerId, request.PaymentId, request.ExpectedVersion, amount, paymentMethod, reference, notes, reason, actor
+        }))));
+        var strategy = _dbContext.Database.CreateExecutionStrategy();
+        return await strategy.ExecuteAsync(async () =>
+        {
+            _dbContext.ChangeTracker.Clear();
+            await using var transaction = _dbContext.Database.IsRelational()
+                ? await _dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken)
+                : null;
+            var replay = await _dbContext.IdempotencyKeys.FirstOrDefaultAsync(item => item.OperationScope == scope && item.IdempotencyKeyValue == key, cancellationToken);
+            if (replay is not null)
+            {
+                if (!string.Equals(replay.RequestHash, fingerprint, StringComparison.Ordinal)) return Failed("conflict", "Idempotency key conflict.");
+                var existing = await _dbContext.FinancialPostings.AsNoTracking().FirstOrDefaultAsync(item =>
+                    item.Id == request.PaymentId && item.SourceType == "Customer" && item.SourceReference == request.CustomerId.ToString("D") && item.PostingType == "CustomerPayment", cancellationToken);
+                return existing is null ? Failed("not-found", "Payment not found.") : new CustomerPaymentResult { IsSuccess = true, ResultCode = "idempotent-replay", Payment = existing };
+            }
+            var customerId = request.CustomerId.ToString("D");
+            var payment = await _dbContext.FinancialPostings.AsNoTracking().FirstOrDefaultAsync(item =>
+                item.Id == request.PaymentId && item.SourceType == "Customer" && item.SourceReference == customerId &&
+                item.PostingType == "CustomerPayment" && item.Status == "Posted", cancellationToken);
+            if (payment is null) return Failed("not-found", "Payment not found.");
+            var current = await ReadCorrectionStateAsync(payment, cancellationToken);
+            if (!string.Equals(current.Version, request.ExpectedVersion, StringComparison.Ordinal)) return Failed("conflict", "Payment has changed.");
+            var now = DateTime.UtcNow;
+            var lastOperation = await _dbContext.AuditLogs.AsNoTracking().Where(item => item.EntityName == "customer_payments" && item.Action == "correct" && item.EntityId == payment.Id.ToString("D"))
+                .OrderByDescending(item => item.OperationTime).Select(item => (DateTime?)item.OperationTime).FirstOrDefaultAsync(cancellationToken);
+            if (lastOperation.HasValue && now <= lastOperation.Value) now = lastOperation.Value.AddTicks(1);
+            var difference = decimal.Round(amount - current.Amount, 4, MidpointRounding.AwayFromZero);
+            if (difference != 0m)
+            {
+                _dbContext.FinancialPostings.Add(new FinancialPosting
+                {
+                    Id = Guid.NewGuid(), PostingType = "CustomerPaymentCorrection", SourceType = "Customer", SourceReference = customerId,
+                    OperationDate = now.Date, Year = now.Year, Month = now.Month, Amount = Math.Abs(difference),
+                    Direction = difference > 0m ? "Credit" : "Debit", Status = "Posted", ReversalReference = payment.Id.ToString("D"),
+                    PaymentMethod = paymentMethod, Reference = reference, Notes = reason, CreatedBy = actor,
+                    IdempotencyKey = key, CreatedAt = now
+                });
+            }
+            var auditId = Guid.NewGuid();
+            _dbContext.AuditLogs.Add(new AuditLog
+            {
+                Id = auditId, EntityName = "customer_payments", EntityId = payment.Id.ToString("D"), Action = "correct",
+                ActorUserName = actor, Reason = reason, BeforeJson = JsonSerializer.Serialize(current),
+                AfterJson = JsonSerializer.Serialize(new { Amount = amount, PaymentMethod = paymentMethod, Reference = reference, Notes = notes }),
+                OperationTime = now
+            });
+            _dbContext.IdempotencyKeys.Add(new IdempotencyKey
+            {
+                Id = Guid.NewGuid(), OperationScope = scope, IdempotencyKeyValue = key, RequestHash = fingerprint,
+                Status = "Completed", ResponsePayload = payment.Id.ToString("D"), CreatedAt = now
+            });
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+            return new CustomerPaymentResult { IsSuccess = true, ResultCode = "corrected", Payment = payment };
+        });
     }
 
     public async Task<CustomerPaymentResult> CreateAsync(

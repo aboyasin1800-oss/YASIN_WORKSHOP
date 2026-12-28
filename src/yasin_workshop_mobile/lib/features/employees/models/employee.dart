@@ -1,3 +1,8 @@
+String? employeeDateOnly(DateTime? date) {
+  if (date == null) return null;
+  return '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+}
+
 class Employee {
   const Employee({
     required this.id,
@@ -117,8 +122,8 @@ class EmployeeDraft {
       'EmployeeType': employeeType,
       'Status': status,
       'IsArchived': isArchived,
-      'StartDate': startDate?.toUtc().toIso8601String(),
-      'EndDate': endDate?.toUtc().toIso8601String(),
+      'StartDate': employeeDateOnly(startDate),
+      'EndDate': employeeDateOnly(endDate),
       'Notes': notes,
       'PieceUnitRate': pieceUnitRate,
     };

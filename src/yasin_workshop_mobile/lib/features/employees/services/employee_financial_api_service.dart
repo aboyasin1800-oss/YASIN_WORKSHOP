@@ -46,6 +46,18 @@ class EmployeeFinancialApiService {
     return _decodedMap(response.body, 'استجابة تسجيل الإنتاج غير صالحة.');
   }
 
+  Future<List<Map<String, dynamic>>> fetchProduction({
+    required String employeeId, required int year, required int month,
+  }) async {
+    final uri = Uri.parse('${config.baseUrl}/api/employees/$employeeId/production')
+        .replace(queryParameters: {'year': '$year', 'month': '$month'});
+    final response = await client.get(uri, headers: _headers).timeout(const Duration(seconds: 8));
+    _ensureSuccess(response);
+    final decoded = jsonDecode(response.body);
+    if (decoded is! List) throw const FormatException('قائمة الإنتاج غير صالحة.');
+    return decoded.whereType<Map<String, dynamic>>().toList();
+  }
+
   Future<Map<String, dynamic>> fetchEffectivePieceRate({
     required String employeeId,
     required int year,
@@ -145,21 +157,31 @@ class EmployeeFinancialApiService {
     required String employeeId,
     required DateTime settlementDate,
     required double amount,
+    required String idempotencyKey,
     String? notes,
   }) async {
     final response = await client
         .post(
           Uri.parse('${config.baseUrl}/api/employees/$employeeId/settlements'),
-          headers: _headers,
+          headers: {..._headers, 'Idempotency-Key': idempotencyKey},
           body: jsonEncode({
             'SettlementDate': settlementDate.toUtc().toIso8601String(),
             'Amount': amount,
             'Notes': notes,
+            'IdempotencyKey': idempotencyKey,
           }),
         )
         .timeout(const Duration(seconds: 8));
     _ensureSuccess(response);
     return _decodedMap(response.body, 'استجابة تسوية الموظف غير صالحة.');
+  }
+
+  Future<void> cancelPendingSettlement({required String employeeId, required String idempotencyKey}) async {
+    final response = await client.post(
+      Uri.parse('${config.baseUrl}/api/employees/$employeeId/settlements/cancel-pending'),
+      headers: {..._headers, 'Idempotency-Key': idempotencyKey},
+    ).timeout(const Duration(seconds: 8));
+    _ensureSuccess(response);
   }
 
   Future<Map<String, dynamic>> fetchStatement({

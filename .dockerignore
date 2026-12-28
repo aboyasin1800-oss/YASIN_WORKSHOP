@@ -1,0 +1,14 @@
+**/.git
+**/.gitignore
+**/.env*
+**/.idea
+**/.vscode
+**/.verification
+**/bin
+**/obj
+**/build
+**/.dart_tool
+**/node_modules
+**/*.bak
+**/*.log
+**/buildlog.txt

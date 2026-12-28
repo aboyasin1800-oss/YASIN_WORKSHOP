@@ -195,6 +195,7 @@ public sealed class CustomerPieceDeliveryService
     {
         return await _dbContext.CustomerPieces
             .AsNoTracking()
+            .Include(x => x.Batch)
             .Where(x => x.CustomerId == customerId)
             .OrderBy(x => x.IsDelivered)
             .ThenByDescending(x => x.OperationDate)

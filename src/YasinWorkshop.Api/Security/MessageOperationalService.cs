@@ -1422,10 +1422,7 @@ WHERE (
         try
         {
             var fullPath = Path.GetFullPath(attachment.AttachmentReference);
-            var localAppData = Environment.GetEnvironmentVariable("LOCALAPPDATA")?.Trim();
-            var root = string.IsNullOrWhiteSpace(localAppData)
-                ? Path.Combine(Path.GetTempPath(), "YASIN_WORKSHOP", "Statements")
-                : Path.Combine(localAppData, "YASIN_WORKSHOP", "Statements");
+            var root = StatementPdfRuntime.ResolveStatementsDirectory();
             var fullRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             if (!fullPath.StartsWith(fullRoot + Path.DirectorySeparatorChar, comparison)

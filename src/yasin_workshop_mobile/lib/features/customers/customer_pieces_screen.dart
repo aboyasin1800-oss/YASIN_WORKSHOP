@@ -99,6 +99,9 @@ class _CustomerPiecesScreenState extends State<CustomerPiecesScreen> {
       final online = await widget.apiService.fetchPieces(
         customerId: widget.customer.id,
       );
+      try {
+        await widget.offlineService.cachePieceVersions(online);
+      } catch (_) {}
       if (!mounted) return;
       setState(() {
         _pieces = online;
@@ -106,22 +109,26 @@ class _CustomerPiecesScreenState extends State<CustomerPiecesScreen> {
       });
     } catch (_) {
       final local = await widget.offlineService.getLocalPieces(widget.customer.id);
+      final versions = await Future.wait(local.map(
+        (piece) => widget.offlineService.getPieceVersion(piece.pieceId),
+      ));
       if (!mounted) return;
       setState(() {
-        _pieces = local
-            .map((piece) => <String, dynamic>{
-                  'Id': piece.pieceId,
-                  'BatchId': piece.batchId,
-                  'CustomerId': piece.customerId,
-                  'OperationDate': piece.operationDate.toIso8601String(),
-                  'PieceName': piece.pieceName,
-                  'PageNumber': piece.pageNumber,
-                  'Status': piece.status,
-                  'IsDelivered': piece.isDelivered,
-                  'DeliveredAt': piece.deliveredAt?.toIso8601String(),
-                  'DeliveredBy': piece.deliveredBy,
-                  'DeliverySyncState': piece.deliverySyncState.name,
-                  'CreatedAt': piece.createdAt.toIso8601String(),
+        _pieces = local.asMap().entries
+            .map((entry) => <String, dynamic>{
+                  'Version': versions[entry.key],
+                  'Id': entry.value.pieceId,
+                  'BatchId': entry.value.batchId,
+                  'CustomerId': entry.value.customerId,
+                  'OperationDate': entry.value.operationDate.toIso8601String(),
+                  'PieceName': entry.value.pieceName,
+                  'PageNumber': entry.value.pageNumber,
+                  'Status': entry.value.status,
+                  'IsDelivered': entry.value.isDelivered,
+                  'DeliveredAt': entry.value.deliveredAt?.toIso8601String(),
+                  'DeliveredBy': entry.value.deliveredBy,
+                  'DeliverySyncState': entry.value.deliverySyncState.name,
+                  'CreatedAt': entry.value.createdAt.toIso8601String(),
                 })
             .toList(growable: false);
         _isLoading = false;
@@ -254,14 +261,64 @@ class _CustomerPiecesScreenState extends State<CustomerPiecesScreen> {
     if (_isSyncing) return;
     setState(() => _isSyncing = true);
     try {
+      await widget.offlineService.pushPendingPieceCorrections(
+        customerId: widget.customer.id,
+        baseUrl: widget.apiService.config.baseUrl,
+        authToken: widget.apiService.config.authToken,
+        userName: widget.apiService.userName,
+        client: widget.apiService.client,
+      );
       await widget.offlineService.pushPendingPieceDeliveries(
         baseUrl: widget.apiService.config.baseUrl,
         authToken: widget.apiService.config.authToken,
         userName: widget.apiService.userName,
       );
       await _load();
+    } catch (error) {
+      if (mounted) setState(() => _errorMessage = 'تعذرت المزامنة: $error');
     } finally {
       if (mounted) setState(() => _isSyncing = false);
+    }
+  }
+
+  Future<void> _correctPiece(Map<String, dynamic> piece) async {
+    final originalName = (piece['PieceName'] ?? piece['pieceName'] ?? '').toString();
+    final originalPage = (piece['PageNumber'] ?? piece['pageNumber'] ?? '').toString();
+    final pieceId = (piece['Id'] ?? piece['id'] ?? '').toString();
+    final version = (piece['Version'] ?? piece['version'] ?? '').toString();
+    if (version.isEmpty) {
+      setState(() => _errorMessage = 'يلزم تحديث القطعة من الخادم قبل تصحيحها.');
+      return;
+    }
+    final values = await showDialog<List<String>>(
+      context: context,
+      builder: (_) => _PieceCorrectionDialog(name: originalName, page: originalPage),
+    );
+    if (!mounted || values == null || pieceId.isEmpty) return;
+    try {
+      await widget.offlineService.queuePieceCorrection(
+        customerId: widget.customer.id, pieceId: pieceId,
+        originalPieceName: originalName, originalPageNumber: originalPage,
+        expectedVersion: version,
+        pieceName: values[0], pageNumber: values[1], reason: values[2],
+        userName: widget.apiService.userName,
+      );
+      try {
+        await widget.offlineService.pushPendingPieceCorrections(
+          customerId: widget.customer.id,
+          baseUrl: widget.apiService.config.baseUrl,
+          authToken: widget.apiService.config.authToken,
+          userName: widget.apiService.userName,
+          client: widget.apiService.client,
+        );
+        if (mounted) await _load();
+      } on StateError catch (error) {
+        if (mounted) setState(() => _errorMessage = error.message.toString());
+      } catch (_) {
+        if (mounted) setState(() => _errorMessage = 'حُفظ التصحيح محليًا وبانتظار اعتماد الخادم.');
+      }
+    } catch (error) {
+      if (mounted) setState(() => _errorMessage = 'تعذر حفظ التصحيح: $error');
     }
   }
 
@@ -405,6 +462,11 @@ class _CustomerPiecesScreenState extends State<CustomerPiecesScreen> {
                                           ),
                                         ),
                                       ),
+                                      IconButton(
+                                        tooltip: 'تصحيح القطعة',
+                                        onPressed: () => _correctPiece(piece),
+                                        icon: const Icon(Icons.edit_outlined),
+                                      ),
                                     ],
                                   ),
                                 ),
@@ -416,6 +478,56 @@ class _CustomerPiecesScreenState extends State<CustomerPiecesScreen> {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _PieceCorrectionDialog extends StatefulWidget {
+  const _PieceCorrectionDialog({required this.name, required this.page});
+
+  final String name;
+  final String page;
+
+  @override
+  State<_PieceCorrectionDialog> createState() => _PieceCorrectionDialogState();
+}
+
+class _PieceCorrectionDialogState extends State<_PieceCorrectionDialog> {
+  final _formKey = GlobalKey<FormState>();
+  late final _name = TextEditingController(text: widget.name);
+  late final _page = TextEditingController(text: widget.page);
+  final _reason = TextEditingController();
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _page.dispose();
+    _reason.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('تصحيح القطعة'),
+      content: Form(
+        key: _formKey,
+        child: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            TextFormField(controller: _name, maxLength: 512, decoration: const InputDecoration(labelText: 'اسم القطعة'), validator: (value) => value?.trim().isNotEmpty == true ? null : 'الاسم مطلوب'),
+            TextFormField(controller: _page, maxLength: 128, decoration: const InputDecoration(labelText: 'رقم الصفحة'), validator: (value) => value?.trim().isNotEmpty == true ? null : 'رقم الصفحة مطلوب'),
+            TextFormField(controller: _reason, maxLength: 512, decoration: const InputDecoration(labelText: 'سبب التصحيح'), validator: (value) => value?.trim().isNotEmpty == true ? null : 'السبب مطلوب'),
+          ]),
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('إلغاء')),
+        FilledButton(onPressed: () {
+          if (_formKey.currentState!.validate()) {
+            Navigator.pop(context, [_name.text.trim(), _page.text.trim(), _reason.text.trim()]);
+          }
+        }, child: const Text('حفظ')),
+      ],
     );
   }
 }

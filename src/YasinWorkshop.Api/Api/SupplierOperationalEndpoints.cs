@@ -301,6 +301,7 @@ public static class SupplierOperationalEndpoints
                 invoice.Status,
                 invoice.CreatedAt,
                 invoice.CreatedBy,
+                Version = SupplierFinancialService.InvoiceVersion(invoice),
                 invoice.Reference,
                 invoice.Notes,
                 invoice.ReversalReference,
@@ -326,6 +327,35 @@ public static class SupplierOperationalEndpoints
                     allocation.CreatedBy
                 })
             }));
+        });
+
+        app.MapPatch("/api/suppliers/{supplierId:guid}/invoices/{invoiceId:guid}", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid supplierId, Guid invoiceId, CorrectSupplierInvoiceApiRequest apiRequest, CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "supplier_invoices.create", cancellationToken);
+            if (!auth.IsAuthorized) return Results.Forbid();
+            var result = await new SupplierFinancialService(dbContext).CorrectInvoiceAsync(new CorrectSupplierInvoiceRequest
+            {
+                SupplierId = supplierId, InvoiceId = invoiceId, ExpectedVersion = apiRequest.ExpectedVersion,
+                InvoiceNumber = apiRequest.InvoiceNumber,
+                Lines = apiRequest.Lines.Select(item => new SupplierInvoiceLineRequest { Description = item.Description, Quantity = item.Quantity, UnitPrice = item.UnitPrice }).ToList(),
+                Reference = apiRequest.Reference, Notes = apiRequest.Notes, Reason = apiRequest.Reason,
+                ActorUserName = auth.UserName, IdempotencyKey = apiRequest.IdempotencyKey
+            });
+            if (!result.IsSuccess)
+            {
+                return result.Message switch
+                {
+                    "not-found" => Results.NotFound(new { result.Message }),
+                    "conflict" => Results.Conflict(new { result.Message }),
+                    _ => Results.BadRequest(new { result.Message })
+                };
+            }
+            return Results.Ok(new
+            {
+                result.Message, result.Invoice!.Id, result.Invoice.InvoiceNumber, result.Invoice.TotalAmount,
+                result.Invoice.Reference, result.Invoice.Notes, Version = SupplierFinancialService.InvoiceVersion(result.Invoice),
+                Lines = result.Invoice.Lines.OrderBy(item => item.LineNumber).Select(item => new { item.Id, item.LineNumber, item.Description, item.Quantity, item.UnitPrice, item.LineTotal })
+            });
         });
 
         app.MapPost("/api/suppliers/{supplierId:guid}/invoices/{invoiceId:guid}/reverse", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid supplierId, Guid invoiceId, ReverseSupplierInvoiceApiRequest apiRequest, CancellationToken cancellationToken) =>
@@ -501,6 +531,7 @@ public static class SupplierOperationalEndpoints
                 payment.Status,
                 payment.CreatedAt,
                 payment.CreatedBy,
+                Version = SupplierFinancialService.PaymentVersion(payment),
                 payment.Reference,
                 payment.Notes,
                 payment.ReversalReference,
@@ -517,6 +548,32 @@ public static class SupplierOperationalEndpoints
                     allocation.CreatedBy
                 })
             }));
+        });
+
+        app.MapPatch("/api/suppliers/{supplierId:guid}/payments/{paymentId:guid}", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid supplierId, Guid paymentId, CorrectSupplierPaymentApiRequest apiRequest, CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "supplier_payments.create", cancellationToken);
+            if (!auth.IsAuthorized) return Results.Forbid();
+            var result = await new SupplierFinancialService(dbContext).CorrectPaymentAsync(new CorrectSupplierPaymentRequest
+            {
+                SupplierId = supplierId, PaymentId = paymentId, ExpectedVersion = apiRequest.ExpectedVersion,
+                Amount = apiRequest.Amount, Reference = apiRequest.Reference, Notes = apiRequest.Notes,
+                Reason = apiRequest.Reason, ActorUserName = auth.UserName, IdempotencyKey = apiRequest.IdempotencyKey
+            });
+            if (!result.IsSuccess)
+            {
+                return result.Message switch
+                {
+                    "not-found" => Results.NotFound(new { result.Message }),
+                    "conflict" => Results.Conflict(new { result.Message }),
+                    _ => Results.BadRequest(new { result.Message })
+                };
+            }
+            return Results.Ok(new
+            {
+                result.Message, result.Payment!.Id, result.Payment.Amount, result.Payment.Reference, result.Payment.Notes,
+                Version = SupplierFinancialService.PaymentVersion(result.Payment)
+            });
         });
 
         app.MapPost("/api/suppliers/{supplierId:guid}/payments/{paymentId:guid}/reverse", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid supplierId, Guid paymentId, ReverseSupplierPaymentApiRequest apiRequest, CancellationToken cancellationToken) =>
@@ -721,6 +778,18 @@ public static class SupplierOperationalEndpoints
         public string? IdempotencyKey { get; init; }
     }
 
+    /// <summary>Request to correct a supplier invoice and its lines.</summary>
+    public sealed record CorrectSupplierInvoiceApiRequest
+    {
+        public string ExpectedVersion { get; init; } = string.Empty;
+        public string InvoiceNumber { get; init; } = string.Empty;
+        public List<SupplierInvoiceLineApiRequest> Lines { get; init; } = new();
+        public string? Reference { get; init; }
+        public string? Notes { get; init; }
+        public string Reason { get; init; } = string.Empty;
+        public string IdempotencyKey { get; init; } = string.Empty;
+    }
+
     /// <summary>Request to create a supplier payment.</summary>
     public sealed record CreateSupplierPaymentApiRequest
     {
@@ -730,6 +799,17 @@ public static class SupplierOperationalEndpoints
         public string? Reference { get; init; }
         public string? Notes { get; init; }
         public string? IdempotencyKey { get; init; }
+    }
+
+    /// <summary>Request to correct a supplier payment.</summary>
+    public sealed record CorrectSupplierPaymentApiRequest
+    {
+        public string ExpectedVersion { get; init; } = string.Empty;
+        public decimal Amount { get; init; }
+        public string? Reference { get; init; }
+        public string? Notes { get; init; }
+        public string Reason { get; init; } = string.Empty;
+        public string IdempotencyKey { get; init; } = string.Empty;
     }
 
     /// <summary>Request to reverse a supplier purchase invoice.</summary>

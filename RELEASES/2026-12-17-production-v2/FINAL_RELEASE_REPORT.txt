@@ -1,0 +1,98 @@
+YASIN WORKSHOP — FINAL RELEASE REPORT V2
+التاريخ: 2026-12-17
+المجلد: D:\YASIN_WORKSHOP\RELEASES\2026-12-17-production-v2
+
+الحكم النهائي
+A — YASIN WORKSHOP ANDROID V2 PRODUCTION APK BUILT AND VERIFIED — LIVE INSTALL PENDING
+
+سبب الإصدار
+نجح إصلاح Gradle/Kotlin للـdaemon القديم، ونجح بناء Android Release للإصدار 1.0.1+2 باستخدام مفتاح الإنتاج السابق. Windows Release وبناء المثبت اكتمل سابقًا، لكن Windows لم يُوقع بمؤسسة موثوقة ولا توجد شهادة متوفرة صالحة.
+
+الإصدار
+Version Name: 1.0.1
+Version Code: 2
+Package/Application ID: com.yasinworkshop.yasin_workshop_mobile
+pubspec: 1.0.1+2
+android/local.properties: flutter.versionName=1.0.1، flutter.versionCode=2
+النطاق السحابي: https://workshop.yasin-systems.com
+
+ملفات التسليم
+Windows EXE:
+D:\YASIN_WORKSHOP\RELEASES\2026-12-17-production-v2\windows\Yasin_Workshop_Windows_1.0.1.exe
+الحجم: 239104 بايت
+SHA-256: 473EF02AB1D029FCA11A2EEF4B69038EA06385040E924037477730FB5893663A
+ProductVersion: 1.0.1+2
+
+Windows Setup:
+D:\YASIN_WORKSHOP\RELEASES\2026-12-17-production-v2\windows\Yasin_Workshop_Windows_1.0.1_Setup.exe
+الحجم: 12513814 بايت
+SHA-256: 729CC885D7251BBB2E3D1D21EA2137006F0ADC775D088CE98536BCAEAB9126B9
+Setup ProductVersion: 1.0.1
+سكربت Inno:
+D:\YASIN_WORKSHOP\RELEASES\2026-12-17-production-v2\windows\Yasin_Workshop_Windows_1.0.1_Setup.iss
+
+Android:
+D:\YASIN_WORKSHOP\RELEASES\2026-12-17-production-v2\android\Yasin_Workshop_1.0.1_ProductionSigned_v2.apk
+الحجم: 63053040 بايت
+SHA-256: 400878AB1B11703241F8C375057BD1D5031746EE79CE190A691EE292534E11F9
+الإصدار المدمج: 1.0.1+2
+Application ID: com.yasinworkshop.yasin_workshop_mobile
+تاريخ Artifact: 2026-12-17 21:40:27
+
+سبب تعطل Gradle الجذري
+استخدمت محاولات البناء السابقة daemon قديمًا واجه إيقافًا أثناء تنفيذ عملية Gradle/Kotlin. السجلات أظهرت بدء daemon بإخراج 8 GiB، ثم إنهاء المستخدم/الجلسة لـdaemon وShutdown in progress؛ لم يظهر heap OOM أو نقص مساحة/ذاكرة أو خطأ Kotlin في الكود.
+
+الإصلاح المحدود
+أُضيف إلى android/gradle.properties:
+org.gradle.daemon=false
+kotlin.compiler.execution.strategy=in-process
+لم تُحدث Gradle أو Kotlin أو Flutter أو المكتبات، ولم تتغير هوية التطبيق أو التخزين أو المزامنة أو قواعد الأعمال.
+
+توقيع Android
+Keystore الإنتاجي: D:\YASIN_WORKSHOP_SIGNING\android\yasin-workshop-release.keystore
+Alias: yasin_workshop_release
+بصمة الشهادة المستهدفة: 7E44CBED652A3BA90A195C2220455DD17B6EAD1595EEB0DA6A2D3E3BA3440B16
+بصمة الشهادة في APK: 7E44CBED652A3BA90A195C2220455DD17B6EAD1595EEB0DA6A2D3E3BA3440B16
+الحالة: apk signer verify نجح بـ APK Signature Scheme v2، ورمز الخروج 0؛ لا توجد شهادة Debug في APK الجديد.
+Android لن يسمح بالترقية المباشرة فوق نسخة مثبّتة بشهادة Debug مختلفة؛ لا تحذف التطبيق أو البيانات لتجربة APK يدويًا.
+
+توقيع Windows
+EXE Status: NotSigned
+Setup Status: NotSigned
+لم تتوفر شهادة Code Signing موثوقة بها مفتاح خاص للمالك في مستودعات Windows.
+لم تُنشأ شهادة بديلة ولم يُستخدم توقيع تطوير ولم يُعطل SmartScreen.
+
+نتائج البناء
+Windows Flutter build: نجح، Exit Code 0.
+Windows EXE: نجح وتم نسخه للمجلد النهائي.
+Inno Setup compile: نجح، 45.750 ثانية، Exit Code 0.
+Android Flutter build: نجح بعد إصلاح Gradle in-process، والـterminal أظهر Built بعد 653.9 ثانية. LASTEXITCODE المتاح بعد الجلسة: 0.
+
+نتائج الاختبارات
+.NET tests: 3 من 3 نجحت في InMemory.
+Flutter App config cloud test: نجح.
+Flutter Auth login/session test: نجح.
+Flutter 401/network session test: نجح عبر VS Code test runner.
+Flutter payment 5000 with zero balance: نجح.
+Flutter offline replay-safe payment sync: نجح.
+Flutter Analyze للملفات المعدلة: لا أخطاء ولا تحذيرات جديدة؛ ظهرت ملاحظتان معلومات فقط على material.dart القديم.
+
+حماية البيانات والنطاق
+لم تُنفذ عمليات تثبيت أو تشغيل Android/Windows.
+لم تُنفذ عمليات كتابة إنتاجية أو Migration أو حذف أو مسح بيانات.
+لا توجد قاعدة بيانات أو APK مستخدمين في مجلد التسليم.
+تم العثور على قاعدة sqflite متولدة في build/windows/.dart_tool فقط؛ سكربت Inno لا يضم .dart_tool ولا أي ملف DB، بل يضم EXE/DLL/data وplugins التشغيلية فقط.
+لم تتغير مسارات التخزين أو مفاتيح التشفير أو بيانات Offline First أو المزامنة.
+فحص libapp.so: النطاق https://workshop.yasin-systems.com موجود في جميع ABI، ولم يظهر 127.0.0.1 ولا http://127 ولا http://localhost ولا عنوان منفذ :5200 نشطًا. ظهور كلمة localhost وحدها في framework ليس endpoint فعليًا.
+
+حالة التثبيت الحي
+Android: Live install pending؛ APK V2 جاهز للتسليم، ولم يُنفذ تثبيت عليه ولا حذف للنسخة السابقة أو بياناتها.
+Windows: Live install pending؛ Setup جاهز بدون توقيع موثوق ويمكن ظهور تحذير ناشر غير معروف.
+لم يجرَ تثبيت لأي من النسختين ولم يُشغل التطبيق المثبت.
+
+المخاطر المتبقية
+- لا توجد شهادة Windows موثوقة، لذلك سيصدر SmartScreen تحذير ناشر غير معروف حتى توفير واعتماد شهادة من المالك.
+- Android المثبت مسبقًا بشهادة Debug قد لا يترقى مباشرةً فوق الشهادة الإنتاجية؛ يجب تأكيد مسار الترقية الآمن دون حذف البيانات أو التطبيق حتى موافقة المالك.
+- لا يزال التثبيت الحي بانتظار اختبار المالك على الهاتف والكمبيوتر.
+
+كتب هذا التقرير المطور سعد — مدة تنفيذ هذا الأمر غير قابلة للقياس بشكل موثوق في الجلسة الحالية

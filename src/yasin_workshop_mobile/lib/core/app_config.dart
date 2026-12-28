@@ -1,7 +1,7 @@
 class AppConfig {
   static const String defaultBackendUrl = String.fromEnvironment(
     'YASIN_WORKSHOP_API_BASE_URL',
-    defaultValue: 'http://127.0.0.1:5200',
+    defaultValue: 'https://workshop.yasin-systems.com',
   );
 
   const AppConfig({

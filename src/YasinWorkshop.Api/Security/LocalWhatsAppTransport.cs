@@ -49,18 +49,15 @@ public sealed class LocalWhatsAppGatewayClient
     {
         _httpClientFactory = httpClientFactory;
         _processHost = processHost;
-        var baseUrl = configuration["Messaging:LocalWhatsApp:BaseUrl"]?.Trim()
-            ?? "http://127.0.0.1:5201";
-
-        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var baseUri)
-            || baseUri.Scheme != Uri.UriSchemeHttp
-            || baseUri.Host != "127.0.0.1")
-        {
-            throw new InvalidOperationException("Local WhatsApp Gateway must use loopback HTTP only.");
-        }
-
-        _baseUri = new Uri(baseUri.ToString().TrimEnd('/') + '/');
-        _enabled = configuration.GetValue<bool>("Messaging:LocalWhatsApp:Enabled");
+        var options = configuration
+            .GetSection(LocalWhatsAppGatewayOptions.SectionName)
+            .Get<LocalWhatsAppGatewayOptions>() ?? new LocalWhatsAppGatewayOptions();
+        var mode = options.ResolveMode();
+        _baseUri = mode == LocalWhatsAppGatewayMode.Disabled
+            ? new Uri("http://127.0.0.1:5201/")
+            : options.ResolveBaseUri();
+        _enabled = mode != LocalWhatsAppGatewayMode.Disabled
+            && options.Enabled;
         _activeProvider = configuration["Messaging:ActiveWhatsAppProvider"]?.Trim() ?? "Local";
     }
 

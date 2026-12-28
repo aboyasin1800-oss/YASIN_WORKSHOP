@@ -184,13 +184,34 @@ public static class EmployeeOperationalEndpoints
                 return Results.Forbid();
             }
 
-            var employee = await dbContext.Employees.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
+            var retryUpdate = false;
+            return await dbContext.Database.CreateExecutionStrategy().ExecuteAsync<IResult>(async () =>
+            {
+            if (retryUpdate) dbContext.ChangeTracker.Clear();
+            retryUpdate = true;
+            await using var transaction = dbContext.Database.IsRelational() && dbContext.Database.CurrentTransaction is null
+                ? await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken)
+                : null;
+            var employee = dbContext.Database.IsSqlServer()
+                ? await dbContext.Employees.FromSqlInterpolated($"SELECT * FROM [employees] WITH (UPDLOCK, HOLDLOCK) WHERE [Id] = {id}").SingleOrDefaultAsync(cancellationToken)
+                : await dbContext.Employees.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
             if (employee is null)
             {
                 return Results.NotFound();
             }
 
             var beforeJson = $"{{\"employeeCode\":\"{employee.EmployeeCode}\",\"name\":\"{employee.Name}\",\"status\":\"{employee.Status}\"}}";
+
+            if (request.StartDate.HasValue && employee.EndDate.HasValue && request.StartDate.Value.Date != employee.StartDate?.Date &&
+                !string.IsNullOrWhiteSpace(request.EmployeeCode) && !string.Equals(request.EmployeeCode.Trim(), employee.EmployeeCode, StringComparison.Ordinal))
+            {
+                return Results.Conflict(new { Message = "Employee code cannot change during rehire." });
+            }
+            var datesResult = await new EmployeeOperationalService(dbContext).ApplyEmploymentDatesAsync(employee, request.StartDate, request.EndDate);
+            if (!datesResult.IsSuccess)
+            {
+                return Results.Conflict(new { datesResult.Message });
+            }
 
             employee.EmployeeCode = string.IsNullOrWhiteSpace(request.EmployeeCode) ? employee.EmployeeCode : request.EmployeeCode.Trim();
             employee.Name = string.IsNullOrWhiteSpace(request.Name) ? employee.Name : request.Name.Trim();
@@ -200,8 +221,6 @@ public static class EmployeeOperationalEndpoints
             employee.EmployeeType = string.IsNullOrWhiteSpace(request.EmployeeType) ? employee.EmployeeType : request.EmployeeType.Trim();
             employee.Status = string.IsNullOrWhiteSpace(request.Status) ? employee.Status : request.Status.Trim();
             employee.IsArchived = request.IsArchived ?? employee.IsArchived;
-            employee.StartDate = request.StartDate ?? employee.StartDate;
-            employee.EndDate = request.EndDate ?? employee.EndDate;
             employee.Notes = request.Notes is null ? employee.Notes : string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim();
             employee.UpdatedAt = DateTime.UtcNow;
 
@@ -241,6 +260,8 @@ public static class EmployeeOperationalEndpoints
                 pieceUnitRate = contract is not null ? contract.Amount : null;
             }
 
+            if (transaction is not null)
+                await transaction.CommitAsync(cancellationToken);
             return Results.Ok(new
             {
                 employee.Id,
@@ -259,6 +280,7 @@ public static class EmployeeOperationalEndpoints
                 employee.CreatedAt,
                 employee.UpdatedAt,
                 Message = "Employee updated successfully."
+            });
             });
         });
 
@@ -404,6 +426,46 @@ public static class EmployeeOperationalEndpoints
                 },
                 CreatedAt = result.Production?.CreatedAt,
                 FirstSavedAt = result.Production?.FirstSavedAt
+            });
+        });
+
+        app.MapGet("/api/employees/{employeeId:guid}/production", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid employeeId, [FromQuery] int year, [FromQuery] int month, CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "employees.read", cancellationToken);
+            if (!auth.IsAuthorized) return Results.Forbid();
+            if (year < 1900 || month is < 1 or > 12) return Results.BadRequest();
+            var statement = await new EmployeeFinancialService(dbContext).GetStatementAsync(employeeId, year, month);
+            return statement is null ? Results.NotFound() : Results.Ok(statement.ProductionEntries);
+        });
+
+        app.MapPatch("/api/employees/{employeeId:guid}/production/{productionId:guid}", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid employeeId, Guid productionId, CorrectEmployeeProductionApiRequest request, CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "employees.write", cancellationToken);
+            if (!auth.IsAuthorized) return Results.Forbid();
+            if (!request.Quantity.HasValue) return Results.BadRequest(new { Message = "invalid-request" });
+            var privileged = await CanOverrideProductionWindowAsync(httpContext, dbContext, userSecurityService, cancellationToken);
+            var result = await new EmployeeFinancialService(dbContext).CorrectProductionAsync(new CorrectEmployeeProductionRequest
+            {
+                EmployeeId = employeeId, ProductionId = productionId, ExpectedVersion = request.ExpectedVersion,
+                Quantity = request.Quantity.Value, Notes = request.Notes, Reason = request.Reason,
+                ActorUserName = auth.UserName, IsPrivileged = privileged, IdempotencyKey = request.IdempotencyKey
+            });
+            if (!result.IsSuccess)
+            {
+                return result.Message switch
+                {
+                    "not-found" => Results.NotFound(new { result.Message }),
+                    "conflict" or "financial-reconciliation-required" or "already-corrected" => Results.Conflict(new { result.Message }),
+                    "privilege-or-reason-required" => Results.Json(new { result.Message }, statusCode: StatusCodes.Status403Forbidden),
+                    _ => Results.BadRequest(new { result.Message })
+                };
+            }
+            var entry = result.Production!;
+            return Results.Ok(new
+            {
+                result.Message, entry.Id, entry.EmployeeId, entry.OperationDate, entry.Quantity,
+                entry.ResolvedUnitRate, entry.CalculatedAmount, entry.FirstSavedAt, entry.Notes,
+                Version = EmployeeFinancialService.ProductionVersion(entry), IsCorrected = true
             });
         });
 
@@ -563,6 +625,12 @@ public static class EmployeeOperationalEndpoints
                 return Results.Forbid();
             }
 
+            var idempotencyKey = string.IsNullOrWhiteSpace(request.IdempotencyKey)
+                ? httpContext.Request.Headers["Idempotency-Key"].FirstOrDefault()
+                : request.IdempotencyKey;
+            if (string.IsNullOrWhiteSpace(idempotencyKey))
+                return Results.BadRequest(new { Message = "IdempotencyKey is required." });
+
             var service = new EmployeeFinancialService(dbContext);
             var result = await service.CreateSettlementAsync(new CreateEmployeeSettlementRequest
             {
@@ -570,7 +638,8 @@ public static class EmployeeOperationalEndpoints
                 SettlementDate = request.SettlementDate,
                 Amount = request.Amount,
                 CreatedBy = string.IsNullOrWhiteSpace(request.CreatedBy) ? auth.UserName : request.CreatedBy,
-                Notes = request.Notes
+                Notes = request.Notes,
+                IdempotencyKey = idempotencyKey
             });
 
             if (!result.IsSuccess)
@@ -593,6 +662,18 @@ public static class EmployeeOperationalEndpoints
                     result.Settlement.Notes
                 }
             });
+        });
+
+        app.MapPost("/api/employees/{employeeId:guid}/settlements/cancel-pending", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid employeeId, CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "employees.write", cancellationToken);
+            if (!auth.IsAuthorized) return Results.Forbid();
+            var key = httpContext.Request.Headers["Idempotency-Key"].FirstOrDefault();
+            var result = await new EmployeeFinancialService(dbContext).CancelPendingSettlementAsync(employeeId, key);
+            if (result.IsSuccess) return Results.Ok(new { result.Message });
+            return result.Message == "settlement-already-recorded-or-key-conflict"
+                ? Results.Conflict(new { result.Message })
+                : Results.BadRequest(new { result.Message });
         });
 
         app.MapGet("/api/employees/{employeeId:guid}/statement", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid employeeId, [FromQuery] int year, [FromQuery] int month, CancellationToken cancellationToken) =>
@@ -634,6 +715,18 @@ public static class EmployeeOperationalEndpoints
         return app;
     }
 
+    private static async Task<bool> CanOverrideProductionWindowAsync(HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, CancellationToken cancellationToken)
+    {
+        var access = await userSecurityService.AuthorizeAsync(httpContext, "employees", false, cancellationToken);
+        if (!access.IsAuthorized) return false;
+        var owner = await userSecurityService.AuthorizeAsync(httpContext, null, true, cancellationToken);
+        if (owner.IsAuthorized) return true;
+        var value = httpContext.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+        return Guid.TryParse(value, out var userId) && await dbContext.UserRoles.AnyAsync(userRole =>
+            userRole.UserId == userId && userRole.Role.IsActive && userRole.Role.RolePermissions.Any(rolePermission =>
+                rolePermission.Permission.IsActive && rolePermission.Permission.Code == "employees.production.correct.after24h"), cancellationToken);
+    }
+
     private static async Task<(bool IsAuthorized, string UserName)> AuthorizeAsync(
         HttpContext httpContext,
         YasinWorkshopDbContext dbContext,
@@ -669,12 +762,22 @@ public static class EmployeeOperationalEndpoints
         public string? Notes { get; init; }
     }
 
+    public sealed record CorrectEmployeeProductionApiRequest
+    {
+        public string ExpectedVersion { get; init; } = string.Empty;
+        public decimal? Quantity { get; init; }
+        public string? Notes { get; init; }
+        public string? Reason { get; init; }
+        public string IdempotencyKey { get; init; } = string.Empty;
+    }
+
     public sealed record CreateEmployeeSettlementApiRequest
     {
         public DateTime SettlementDate { get; init; }
         public decimal Amount { get; init; }
         public string? CreatedBy { get; init; }
         public string? Notes { get; init; }
+        public string? IdempotencyKey { get; init; }
     }
 
     public sealed record UpdateEmployeeRequest

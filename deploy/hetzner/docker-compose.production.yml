@@ -1,0 +1,135 @@
+name: yasin-workshop
+
+services:
+  reverse-proxy:
+    image: caddy:2.10.2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      PUBLIC_DOMAIN: "${PUBLIC_DOMAIN:-localhost}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      - frontend
+      - private
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:80 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  api:
+    build:
+      context: ../..
+      dockerfile: deploy/hetzner/backend.Dockerfile
+    restart: unless-stopped
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://0.0.0.0:5200
+      LOCALAPPDATA: /var/lib/yasin-workshop/app-data
+      YASIN_WORKSHOP_STATEMENTS_DIRECTORY: /var/lib/yasin-workshop/statements
+      YASIN_WORKSHOP_PDF_BROWSER: /usr/bin/chromium
+      ConnectionStrings__DevelopmentDatabase: "Server=sqlserver,1433;Database=YASIN_WORKSHOP_ES_VALIDATION;User ID=yasin_app;Password=${SQL_APP_PASSWORD:-};Encrypt=True;TrustServerCertificate=True;MultipleActiveResultSets=True"
+      DatabaseStartup__ApplyMigrations: "false"
+      DatabaseStartup__EnsureMessageTemplates: "false"
+      Messaging__ActiveWhatsAppProvider: Local
+      Messaging__LocalWhatsApp__Enabled: "true"
+      Messaging__LocalWhatsApp__Mode: External
+      Messaging__LocalWhatsApp__BaseUrl: http://whatsapp-gateway:5201
+      Messaging__LocalWhatsApp__TimeoutSeconds: "30"
+      Messaging__LocalWhatsApp__PrivateHostNames__0: whatsapp-gateway
+      Messaging__Scheduler__Enabled: "false"
+      YASIN_WORKSHOP_LOCAL_WHATSAPP_GATEWAY_TOKEN: "${WHATSAPP_GATEWAY_TOKEN:-}"
+      GEMINI_MODEL: "${GEMINI_MODEL:-gemini-3.8-flash}"
+      ForwardedHeaders__KnownNetworks__0: 172.28.0.0/16
+    volumes:
+      - app-data:/var/lib/yasin-workshop/app-data
+      - statements:/var/lib/yasin-workshop/statements
+    networks:
+      private:
+        ipv4_address: 172.28.0.10
+    expose:
+      - "5200"
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail --silent http://127.0.0.1:5200/health >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+      whatsapp-gateway:
+        condition: service_healthy
+
+  whatsapp-gateway:
+    build:
+      context: ../..
+      dockerfile: deploy/hetzner/gateway.Dockerfile
+    restart: unless-stopped
+    environment:
+      YASIN_WORKSHOP_LOCAL_GATEWAY_PORT: "5201"
+      YASIN_WORKSHOP_LOCAL_WHATSAPP_DATA_DIRECTORY: /var/lib/yasin-workshop/whatsapp
+      YASIN_WORKSHOP_LOCAL_BROWSER_CACHE_DIRECTORY: /var/lib/yasin-workshop/whatsapp-browser-cache
+      YASIN_WORKSHOP_LOCAL_CHROMIUM_EXECUTABLE_PATH: /usr/bin/chromium
+      YASIN_WORKSHOP_LOCAL_WHATSAPP_GATEWAY_TOKEN: "${WHATSAPP_GATEWAY_TOKEN:-}"
+    volumes:
+      - whatsapp-data:/var/lib/yasin-workshop/whatsapp
+      - whatsapp-browser-cache:/var/lib/yasin-workshop/whatsapp-browser-cache
+    networks:
+      private:
+        ipv4_address: 172.28.0.11
+    expose:
+      - "5201"
+    healthcheck:
+      test:
+        ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:5201/health',{headers:{Authorization:'Bearer '+process.env.YASIN_WORKSHOP_LOCAL_WHATSAPP_GATEWAY_TOKEN}}).then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))\""]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-CU19-ubuntu-22.04
+    restart: unless-stopped
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Express
+      MSSQL_SA_PASSWORD: "${SQL_SA_PASSWORD:-}"
+    volumes:
+      - sql-data:/var/opt/mssql
+      - sql-backups:/var/opt/mssql/backups
+    networks:
+      private:
+        ipv4_address: 172.28.0.12
+    expose:
+      - "1433"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q 'SELECT 1' >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+
+networks:
+  frontend:
+  private:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16
+
+volumes:
+  sql-data:
+  sql-backups:
+  whatsapp-data:
+  whatsapp-browser-cache:
+  app-data:
+  statements:
+  caddy-data:
+  caddy-config:

@@ -62,14 +62,52 @@ class SupplierModuleViewState extends State<SupplierModuleView> {
         authToken: widget.apiService.config.authToken,
         userName: widget.apiService.userName,
       );
+      String? correctionError;
+      try {
+        await _offlineService.pushPendingPaymentCorrections(
+          baseUrl: widget.apiService.config.baseUrl,
+          authToken: widget.apiService.config.authToken,
+          userName: widget.apiService.userName,
+          client: widget.apiService.client,
+        );
+      } catch (error) {
+        correctionError = error is StateError ? error.message.toString() : 'تصحيح الدفعة بانتظار المزامنة.';
+      }
+      try {
+        await _offlineService.pushPendingInvoiceCorrections(
+          baseUrl: widget.apiService.config.baseUrl,
+          authToken: widget.apiService.config.authToken,
+          userName: widget.apiService.userName,
+          client: widget.apiService.client,
+        );
+      } catch (error) {
+        correctionError ??= error is StateError ? error.message.toString() : 'تصحيح الفاتورة بانتظار المزامنة.';
+      }
       final suppliers = await widget.apiService.fetchSuppliers(search: search);
+      if (search == null || search.trim().isEmpty) {
+        await _offlineService.cacheSuppliers(widget.apiService.userName, suppliers);
+      }
       if (!mounted) return;
       setState(() {
         _suppliers = suppliers;
         _isLoading = false;
       });
+      if (correctionError != null) _showMessage(correctionError);
     } catch (error) {
       if (!mounted) return;
+      if (error is! OperationalApiException) {
+        final cached = await _offlineService.getCachedSuppliers(widget.apiService.userName);
+        if (!mounted) return;
+        if (cached.isNotEmpty) {
+          final query = search?.trim().toLowerCase() ?? '';
+          setState(() {
+            _suppliers = cached.where((item) => item.name.toLowerCase().contains(query) || item.supplierCode.toLowerCase().contains(query)).toList();
+            _isLoading = false;
+          });
+          _showMessage('تُعرض بيانات الموردين المحفوظة دون اتصال.');
+          return;
+        }
+      }
       setState(() {
         _isLoading = false;
         _errorMessage = error is OperationalApiException
@@ -164,6 +202,24 @@ class SupplierModuleViewState extends State<SupplierModuleView> {
     );
     if (result == null) return;
     _showMessage('تم حفظ دفعة المورد.');
+  }
+
+  Future<void> _showPaymentCorrections(Supplier supplier) async {
+    await showDialog<void>(
+      context: context,
+      builder: (_) => _SupplierPaymentCorrectionsDialog(
+        supplier: supplier, apiService: widget.apiService, offlineService: _offlineService,
+      ),
+    );
+  }
+
+  Future<void> _showInvoiceCorrections(Supplier supplier) async {
+    await showDialog<void>(
+      context: context,
+      builder: (_) => _SupplierInvoiceCorrectionsDialog(
+        supplier: supplier, apiService: widget.apiService, offlineService: _offlineService,
+      ),
+    );
   }
 
   Future<void> _showDetailsDialog(Supplier supplier) async {
@@ -300,8 +356,14 @@ class SupplierModuleViewState extends State<SupplierModuleView> {
                                               case 'invoice':
                                                 _showInvoiceDialog(supplier);
                                                 break;
+                                              case 'invoice-correction':
+                                                _showInvoiceCorrections(supplier);
+                                                break;
                                               case 'payment':
                                                 _showPaymentDialog(supplier);
+                                                break;
+                                              case 'payment-correction':
+                                                _showPaymentCorrections(supplier);
                                                 break;
                                               case 'statement':
                                                 _showStatementDialog(supplier);
@@ -318,8 +380,16 @@ class SupplierModuleViewState extends State<SupplierModuleView> {
                                               child: Text('فاتورة شراء'),
                                             ),
                                             PopupMenuItem(
+                                              value: 'invoice-correction',
+                                              child: Text('تعديل فاتورة المورد'),
+                                            ),
+                                            PopupMenuItem(
                                               value: 'payment',
                                               child: Text('دفعة للمورد'),
+                                            ),
+                                            PopupMenuItem(
+                                              value: 'payment-correction',
+                                              child: Text('تصحيح دفعة المورد'),
                                             ),
                                             PopupMenuItem(
                                               value: 'statement',
@@ -1138,6 +1208,332 @@ class _SupplierPaymentDialogState extends State<_SupplierPaymentDialog> {
       ],
     );
   }
+}
+
+class _SupplierInvoiceCorrectionsDialog extends StatefulWidget {
+  const _SupplierInvoiceCorrectionsDialog({required this.supplier, required this.apiService, required this.offlineService});
+
+  final Supplier supplier;
+  final SupplierApiService apiService;
+  final SupplierOfflineService offlineService;
+
+  @override
+  State<_SupplierInvoiceCorrectionsDialog> createState() => _SupplierInvoiceCorrectionsDialogState();
+}
+
+class _SupplierInvoiceCorrectionsDialogState extends State<_SupplierInvoiceCorrectionsDialog> {
+  List<Map<String, dynamic>> _invoices = [];
+  bool _loading = true;
+  String? _message;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() => _loading = true);
+    try {
+      final invoices = await widget.apiService.fetchInvoices(widget.supplier.id);
+      await widget.offlineService.cacheInvoiceRecords(widget.supplier.id, invoices, userName: widget.apiService.userName);
+      if (mounted) setState(() { _invoices = invoices; _loading = false; });
+    } on OperationalApiException catch (error) {
+      if (mounted) setState(() { _invoices = []; _loading = false; _message = error.message; });
+    } catch (_) {
+      final invoices = await widget.offlineService.getCachedInvoiceRecords(widget.supplier.id, userName: widget.apiService.userName);
+      if (mounted) setState(() { _invoices = invoices; _loading = false; _message ??= 'تُعرض آخر بيانات محفوظة؛ التعديل يحتاج اعتماد الخادم.'; });
+    }
+  }
+
+  Future<void> _correct(Map<String, dynamic> invoice) async {
+    final id = (invoice['id'] ?? invoice['Id'] ?? '').toString();
+    final version = (invoice['version'] ?? invoice['Version'] ?? '').toString();
+    if (id.isEmpty || version.isEmpty) {
+      setState(() => _message = 'يلزم تحديث الفاتورة من الخادم قبل تعديلها.');
+      return;
+    }
+    final values = await showDialog<Map<String, dynamic>>(
+      context: context, builder: (_) => _SupplierInvoiceCorrectionForm(invoice: invoice),
+    );
+    if (!mounted || values == null) return;
+    try {
+      await widget.offlineService.queueInvoiceCorrection(
+        supplierId: widget.supplier.id, invoiceId: id, expectedVersion: version,
+        invoiceNumber: values['invoiceNumber'] as String,
+        lines: values['lines'] as List<Map<String, dynamic>>,
+        reference: values['reference'] as String?, notes: values['notes'] as String?,
+        reason: values['reason'] as String, userName: widget.apiService.userName,
+      );
+      final pushed = await widget.offlineService.pushPendingInvoiceCorrections(
+        supplierId: widget.supplier.id, baseUrl: widget.apiService.config.baseUrl,
+        authToken: widget.apiService.config.authToken, userName: widget.apiService.userName,
+        client: widget.apiService.client,
+      );
+      if (mounted) setState(() => _message = pushed > 0 ? 'اعتُمد تعديل الفاتورة.' : 'التعديل بانتظار المزامنة.');
+    } on StateError catch (error) {
+      if (mounted) setState(() => _message = error.message.toString());
+    } catch (_) {
+      if (mounted) setState(() => _message = 'حُفظ التعديل وبانتظار اعتماد الخادم.');
+    }
+    if (mounted) await _load();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text('فواتير ${widget.supplier.name}'),
+    content: SizedBox(width: 540, height: 360, child: Column(children: [
+      if (_message != null) Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(_message!)),
+      Expanded(child: _loading ? const Center(child: CircularProgressIndicator()) : _invoices.isEmpty
+        ? const Center(child: Text('لا توجد فواتير محفوظة.'))
+        : ListView.builder(itemCount: _invoices.length, itemBuilder: (_, index) {
+            final invoice = _invoices[index];
+            final status = (invoice['status'] ?? invoice['Status'] ?? '').toString();
+            return ListTile(
+              title: Text('${invoice['invoiceNumber'] ?? invoice['InvoiceNumber'] ?? '-'}'),
+              subtitle: Text('${invoice['totalAmount'] ?? invoice['TotalAmount'] ?? '-'} ${yasinWorkshopCurrencyDisplay((invoice['currency'] ?? invoice['Currency'])?.toString())}'),
+              trailing: IconButton(tooltip: 'تعديل الفاتورة', icon: const Icon(Icons.edit_outlined),
+                onPressed: status.toLowerCase() == 'posted' ? () => _correct(invoice) : null),
+            );
+          })),
+    ])),
+    actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('إغلاق'))],
+  );
+}
+
+class _SupplierInvoiceCorrectionForm extends StatefulWidget {
+  const _SupplierInvoiceCorrectionForm({required this.invoice});
+  final Map<String, dynamic> invoice;
+
+  @override
+  State<_SupplierInvoiceCorrectionForm> createState() => _SupplierInvoiceCorrectionFormState();
+}
+
+class _SupplierInvoiceCorrectionFormState extends State<_SupplierInvoiceCorrectionForm> {
+  final _form = GlobalKey<FormState>();
+  late final _number = TextEditingController(text: '${widget.invoice['invoiceNumber'] ?? widget.invoice['InvoiceNumber'] ?? ''}');
+  late final _reference = TextEditingController(text: '${widget.invoice['reference'] ?? widget.invoice['Reference'] ?? ''}');
+  late final _notes = TextEditingController(text: '${widget.invoice['notes'] ?? widget.invoice['Notes'] ?? ''}');
+  final _reason = TextEditingController();
+  final _lines = <_SupplierInvoiceLineDraft>[];
+  final _removed = <_SupplierInvoiceLineDraft>[];
+
+  @override
+  void initState() {
+    super.initState();
+    final lines = widget.invoice['lines'] ?? widget.invoice['Lines'];
+    if (lines is List) {
+      for (final item in lines.whereType<Map<String, dynamic>>()) {
+        final line = _SupplierInvoiceLineDraft();
+        line.descriptionController.text = '${item['description'] ?? item['Description'] ?? ''}';
+        line.quantityController.text = '${item['quantity'] ?? item['Quantity'] ?? ''}';
+        line.unitPriceController.text = '${item['unitPrice'] ?? item['UnitPrice'] ?? ''}';
+        _lines.add(line);
+      }
+    }
+    if (_lines.isEmpty) _lines.add(_SupplierInvoiceLineDraft());
+  }
+
+  @override
+  void dispose() {
+    _number.dispose();
+    _reference.dispose();
+    _notes.dispose();
+    _reason.dispose();
+    for (final line in [..._lines, ..._removed]) { line.dispose(); }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('تعديل فاتورة المورد'),
+    content: SizedBox(width: 540, child: Form(key: _form, child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+      TextFormField(controller: _number, maxLength: 64, decoration: const InputDecoration(labelText: 'رقم الفاتورة'),
+        validator: (value) => value?.trim().isNotEmpty == true ? null : 'رقم الفاتورة مطلوب'),
+      for (var index = 0; index < _lines.length; index++) ...[
+        Row(children: [Expanded(child: Text('البند ${index + 1}')), IconButton(
+          tooltip: 'حذف البند', icon: const Icon(Icons.delete_outline), onPressed: _lines.length > 1 ? () {
+            setState(() => _removed.add(_lines.removeAt(index)));
+          } : null)],),
+        TextFormField(controller: _lines[index].descriptionController, maxLength: 512,
+          decoration: const InputDecoration(labelText: 'الوصف'), validator: (value) => value?.trim().isNotEmpty == true ? null : 'الوصف مطلوب'),
+        Row(children: [
+          Expanded(child: TextFormField(controller: _lines[index].quantityController,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'الكمية'),
+            validator: (value) { final number = double.tryParse(value ?? ''); return number != null && number.isFinite && number > 0 ? null : 'كمية غير صالحة'; })),
+          const SizedBox(width: 8),
+          Expanded(child: TextFormField(controller: _lines[index].unitPriceController,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'السعر'),
+            validator: (value) { final number = double.tryParse(value ?? ''); return number != null && number.isFinite && number > 0 ? null : 'سعر غير صالح'; })),
+        ]),
+      ],
+      TextButton.icon(onPressed: () => setState(() => _lines.add(_SupplierInvoiceLineDraft())), icon: const Icon(Icons.add), label: const Text('إضافة بند')),
+      TextFormField(controller: _reference, maxLength: 128, decoration: const InputDecoration(labelText: 'المرجع')),
+      TextFormField(controller: _notes, decoration: const InputDecoration(labelText: 'الملاحظات')),
+      TextFormField(controller: _reason, maxLength: 512, decoration: const InputDecoration(labelText: 'سبب التعديل'),
+        validator: (value) => value?.trim().isNotEmpty == true ? null : 'السبب مطلوب'),
+    ])))),
+    actions: [
+      TextButton(onPressed: () => Navigator.pop(context), child: const Text('إلغاء')),
+      FilledButton(onPressed: () {
+        if (_form.currentState!.validate()) {
+          Navigator.pop(context, {
+            'invoiceNumber': _number.text.trim(), 'reference': _reference.text.trim(), 'notes': _notes.text.trim(),
+            'reason': _reason.text.trim(),
+            'lines': _lines.map((line) => <String, dynamic>{'description': line.descriptionController.text.trim(),
+              'quantity': double.parse(line.quantityController.text), 'unitPrice': double.parse(line.unitPriceController.text)}).toList(),
+          });
+        }
+      }, child: const Text('حفظ')),
+    ],
+  );
+}
+
+class _SupplierPaymentCorrectionsDialog extends StatefulWidget {
+  const _SupplierPaymentCorrectionsDialog({required this.supplier, required this.apiService, required this.offlineService});
+
+  final Supplier supplier;
+  final SupplierApiService apiService;
+  final SupplierOfflineService offlineService;
+
+  @override
+  State<_SupplierPaymentCorrectionsDialog> createState() => _SupplierPaymentCorrectionsDialogState();
+}
+
+class _SupplierPaymentCorrectionsDialogState extends State<_SupplierPaymentCorrectionsDialog> {
+  List<Map<String, dynamic>> _payments = [];
+  bool _loading = true;
+  String? _message;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() => _loading = true);
+    try {
+      final payments = await widget.apiService.fetchPayments(widget.supplier.id);
+      await widget.offlineService.cachePaymentRecords(widget.supplier.id, payments, userName: widget.apiService.userName);
+      if (mounted) setState(() { _payments = payments; _loading = false; });
+    } on OperationalApiException catch (error) {
+      if (mounted) setState(() { _payments = []; _loading = false; _message = error.message; });
+    } catch (_) {
+      final payments = await widget.offlineService.getCachedPaymentRecords(widget.supplier.id, userName: widget.apiService.userName);
+      if (mounted) setState(() { _payments = payments; _loading = false; _message ??= 'تُعرض آخر بيانات محفوظة؛ التصحيح يحتاج اعتماد الخادم.'; });
+    }
+  }
+
+  Future<void> _correct(Map<String, dynamic> payment) async {
+    final id = (payment['id'] ?? payment['Id'] ?? '').toString();
+    final version = (payment['version'] ?? payment['Version'] ?? '').toString();
+    if (id.isEmpty || version.isEmpty) {
+      setState(() => _message = 'يلزم تحديث الدفعة من الخادم قبل تصحيحها.');
+      return;
+    }
+    final values = await showDialog<Map<String, dynamic>>(
+      context: context, builder: (_) => _SupplierPaymentCorrectionForm(payment: payment),
+    );
+    if (!mounted || values == null) return;
+    try {
+      await widget.offlineService.queuePaymentCorrection(
+        supplierId: widget.supplier.id, paymentId: id, expectedVersion: version,
+        amount: values['amount'] as double, reference: values['reference'] as String?,
+        notes: values['notes'] as String?, reason: values['reason'] as String,
+        userName: widget.apiService.userName,
+      );
+      final pushed = await widget.offlineService.pushPendingPaymentCorrections(
+        supplierId: widget.supplier.id, baseUrl: widget.apiService.config.baseUrl,
+        authToken: widget.apiService.config.authToken, userName: widget.apiService.userName,
+        client: widget.apiService.client,
+      );
+      if (mounted) setState(() => _message = pushed > 0 ? 'اعتُمد تصحيح الدفعة.' : 'التصحيح بانتظار المزامنة.');
+    } on StateError catch (error) {
+      if (mounted) setState(() => _message = error.message.toString());
+    } catch (_) {
+      if (mounted) setState(() => _message = 'حُفظ التصحيح وبانتظار اعتماد الخادم.');
+    }
+    if (mounted) await _load();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text('دفعات ${widget.supplier.name}'),
+    content: SizedBox(
+      width: 540, height: 360,
+      child: Column(children: [
+        if (_message != null) Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(_message!)),
+        Expanded(child: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _payments.isEmpty
+            ? const Center(child: Text('لا توجد دفعات محفوظة.'))
+            : ListView.builder(itemCount: _payments.length, itemBuilder: (_, index) {
+                final payment = _payments[index];
+                final status = (payment['status'] ?? payment['Status'] ?? '').toString();
+                return ListTile(
+                  title: Text('${payment['amount'] ?? payment['Amount'] ?? '-'} ${yasinWorkshopCurrencyDisplay((payment['currency'] ?? payment['Currency'])?.toString())}'),
+                  subtitle: Text('${payment['operationDate'] ?? payment['OperationDate'] ?? ''}'),
+                  trailing: IconButton(
+                    tooltip: 'تصحيح الدفعة', icon: const Icon(Icons.edit_outlined),
+                    onPressed: status.toLowerCase() == 'posted' ? () => _correct(payment) : null,
+                  ),
+                );
+              })),
+      ]),
+    ),
+    actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('إغلاق'))],
+  );
+}
+
+class _SupplierPaymentCorrectionForm extends StatefulWidget {
+  const _SupplierPaymentCorrectionForm({required this.payment});
+  final Map<String, dynamic> payment;
+
+  @override
+  State<_SupplierPaymentCorrectionForm> createState() => _SupplierPaymentCorrectionFormState();
+}
+
+class _SupplierPaymentCorrectionFormState extends State<_SupplierPaymentCorrectionForm> {
+  final _form = GlobalKey<FormState>();
+  late final _amount = TextEditingController(text: '${widget.payment['amount'] ?? widget.payment['Amount'] ?? ''}');
+  late final _reference = TextEditingController(text: '${widget.payment['reference'] ?? widget.payment['Reference'] ?? ''}');
+  late final _notes = TextEditingController(text: '${widget.payment['notes'] ?? widget.payment['Notes'] ?? ''}');
+  final _reason = TextEditingController();
+
+  @override
+  void dispose() {
+    _amount.dispose();
+    _reference.dispose();
+    _notes.dispose();
+    _reason.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('تصحيح دفعة المورد'),
+    content: Form(key: _form, child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+      TextFormField(controller: _amount, keyboardType: const TextInputType.numberWithOptions(decimal: true),
+        decoration: const InputDecoration(labelText: 'المبلغ'), validator: (value) {
+          final amount = double.tryParse(value ?? '');
+          return amount != null && amount.isFinite && amount > 0 ? null : 'أدخل مبلغًا صحيحًا';
+        }),
+      TextFormField(controller: _reference, maxLength: 128, decoration: const InputDecoration(labelText: 'المرجع')),
+      TextFormField(controller: _notes, decoration: const InputDecoration(labelText: 'الملاحظات')),
+      TextFormField(controller: _reason, maxLength: 512, decoration: const InputDecoration(labelText: 'سبب التصحيح'),
+        validator: (value) => value?.trim().isNotEmpty == true ? null : 'السبب مطلوب'),
+    ]))),
+    actions: [
+      TextButton(onPressed: () => Navigator.pop(context), child: const Text('إلغاء')),
+      FilledButton(onPressed: () {
+        if (_form.currentState!.validate()) {
+          Navigator.pop(context, {'amount': double.parse(_amount.text), 'reference': _reference.text.trim(),
+            'notes': _notes.text.trim(), 'reason': _reason.text.trim()});
+        }
+      }, child: const Text('حفظ')),
+    ],
+  );
 }
 
 class _SupplierStatementDialog extends StatefulWidget {

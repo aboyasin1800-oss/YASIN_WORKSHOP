@@ -50,7 +50,29 @@ public sealed class EmployeeSyncService
         _dbContext = dbContext;
     }
 
-    public async Task<EmployeeSyncResult> ApplyEmployeeSyncAsync(EmployeeSyncRequest request)
+    public Task<EmployeeSyncResult> ApplyEmployeeSyncAsync(EmployeeSyncRequest request)
+    {
+        var retry = false;
+        return _dbContext.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            if (retry) _dbContext.ChangeTracker.Clear();
+            retry = true;
+            await using var transaction = _dbContext.Database.IsRelational() && _dbContext.Database.CurrentTransaction is null
+                ? await _dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable)
+                : null;
+            if (_dbContext.Database.IsSqlServer() && !string.IsNullOrWhiteSpace(request.IdempotencyKey))
+            {
+                await _dbContext.IdempotencyKeys.FromSqlInterpolated($"SELECT * FROM [idempotency_keys] WITH (UPDLOCK, HOLDLOCK) WHERE [OperationScope] = {OperationScope} AND [IdempotencyKeyValue] = {request.IdempotencyKey}")
+                    .AsNoTracking().ToListAsync();
+            }
+            var result = await ApplyEmployeeSyncCoreAsync(request);
+            if (transaction is not null && result.IsSuccess)
+                await transaction.CommitAsync();
+            return result;
+        });
+    }
+
+    private async Task<EmployeeSyncResult> ApplyEmployeeSyncCoreAsync(EmployeeSyncRequest request)
     {
         if (string.IsNullOrWhiteSpace(request.IdempotencyKey))
         {
@@ -165,7 +187,19 @@ public sealed class EmployeeSyncService
                 UpdatedAt = DateTime.UtcNow
             };
 
+            if (employee.StartDate.HasValue && employee.EndDate.HasValue && employee.EndDate.Value.Date < employee.StartDate.Value.Date)
+            {
+                return new EmployeeSyncResult { IsSuccess = false, ResultCode = "validation-failure", Message = "Employment end date cannot precede start date." };
+            }
             _dbContext.Employees.Add(employee);
+            if (employee.StartDate.HasValue)
+            {
+                _dbContext.EmployeeEmploymentPeriods.Add(new EmployeeEmploymentPeriod
+                {
+                    Id = Guid.NewGuid(), EmployeeId = employee.Id,
+                    StartDate = employee.StartDate.Value.Date, EndDate = employee.EndDate?.Date
+                });
+            }
             await _dbContext.SaveChangesAsync();
 
             if (string.Equals(employee.EmployeeType, "Piece", StringComparison.OrdinalIgnoreCase) && pieceUnitRate.HasValue && pieceUnitRate.Value > 0m)
@@ -210,6 +244,18 @@ public sealed class EmployeeSyncService
                 };
             }
 
+            var requestedStart = ParseOptionalDate(startDate);
+            if (requestedStart.HasValue && employee.EndDate.HasValue && requestedStart.Value.Date != employee.StartDate?.Date &&
+                !string.Equals(employeeCode, employee.EmployeeCode, StringComparison.Ordinal))
+            {
+                return new EmployeeSyncResult { IsSuccess = false, ResultCode = "conflict", Message = "Employee code cannot change during rehire.", ServerVersion = currentVersion, Employee = employee };
+            }
+            var datesResult = await new EmployeeOperationalService(_dbContext).ApplyEmploymentDatesAsync(employee, requestedStart, ParseOptionalDate(endDate));
+            if (!datesResult.IsSuccess)
+            {
+                return new EmployeeSyncResult { IsSuccess = false, ResultCode = "conflict", Message = datesResult.Message, ServerVersion = currentVersion, Employee = employee };
+            }
+
             employee.EmployeeCode = employeeCode;
             employee.Name = name;
             employee.Phone = string.IsNullOrWhiteSpace(phone) ? null : phone.Trim();
@@ -218,8 +264,6 @@ public sealed class EmployeeSyncService
             employee.EmployeeType = string.IsNullOrWhiteSpace(employeeType) ? "Piece" : employeeType.Trim();
             employee.Status = string.IsNullOrWhiteSpace(status) ? "Active" : status.Trim();
             employee.IsArchived = isArchived;
-            employee.StartDate = ParseOptionalDate(startDate) ?? employee.StartDate;
-            employee.EndDate = ParseOptionalDate(endDate) ?? employee.EndDate;
             employee.Notes = string.IsNullOrWhiteSpace(notes) ? null : notes.Trim();
             employee.UpdatedAt = DateTime.UtcNow;
 

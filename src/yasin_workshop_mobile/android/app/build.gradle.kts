@@ -29,11 +29,30 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        create("release") {
+            System.getenv("YASIN_ANDROID_STORE_FILE")?.takeIf { it.isNotBlank() }?.let {
+                storeFile = file(it)
+            }
+            System.getenv("YASIN_ANDROID_STORE_PASSWORD")?.takeIf { it.isNotBlank() }?.let {
+                storePassword = it
+            }
+            System.getenv("YASIN_ANDROID_KEY_ALIAS")?.takeIf { it.isNotBlank() }?.let {
+                keyAlias = it
+            }
+            System.getenv("YASIN_ANDROID_KEY_PASSWORD")?.takeIf { it.isNotBlank() }?.let {
+                keyPassword = it
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (System.getenv("YASIN_REQUIRE_PRODUCTION_SIGNING") == "true") {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 }

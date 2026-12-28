@@ -98,11 +98,12 @@ public sealed class StatementPdfService
 
         content.Append("<section class='summary-section'><h2>الملخص المالي</h2>");
         var unitRate = statement.MonthlyRate ?? statement.PieceBatches.FirstOrDefault()?.AppliedUnitPrice;
+        var correctionDebits = statement.Lines.Where(line => string.Equals(line.PostingType, "CustomerPaymentCorrection", StringComparison.OrdinalIgnoreCase) && string.Equals(line.Direction, "Debit", StringComparison.OrdinalIgnoreCase)).Sum(line => line.Amount);
         AppendSummaryTable(content,
             ("عدد القطع", statement.PieceCount.ToString()),
             ("سعر القطعة", unitRate.HasValue ? FormatMoney(unitRate.Value) : "—"),
             ("إجمالي قيمة القطع", FormatMoney(statement.PieceBatchTotal)),
-            ("إجمالي الدفعات المالية", FormatMoney(statement.TotalCredits)),
+            ("إجمالي الدفعات المالية", FormatMoney(statement.TotalCredits - correctionDebits)),
             ("المتبقي", statement.DerivedBalance.HasValue ? FormatMoney(statement.DerivedBalance.Value) : "غير ممثل رسميًا"));
         content.Append("</section>");
 
@@ -139,16 +140,18 @@ public sealed class StatementPdfService
 
         var paymentSerial = 1;
         var hasPayments = false;
-        foreach (var posting in statement.Lines.Where(x => string.Equals(x.PostingType, "CustomerPayment", StringComparison.OrdinalIgnoreCase)).OrderBy(x => x.OperationDate))
+        foreach (var posting in statement.Lines.Where(x => string.Equals(x.PostingType, "CustomerPayment", StringComparison.OrdinalIgnoreCase) || string.Equals(x.PostingType, "CustomerPaymentCorrection", StringComparison.OrdinalIgnoreCase)).OrderBy(x => x.OperationDate))
         {
             hasPayments = true;
+            var isCorrection = string.Equals(posting.PostingType, "CustomerPaymentCorrection", StringComparison.OrdinalIgnoreCase);
+            var displayedAmount = isCorrection && string.Equals(posting.Direction, "Debit", StringComparison.OrdinalIgnoreCase) ? -posting.Amount : posting.Amount;
             content.Append("<tr>");
             content.Append($"<td class='serial'>{paymentSerial++}</td>");
             content.Append($"<td>{posting.OperationDate:yyyy-MM-dd}</td>");
             content.Append($"<td>{HtmlEncode(posting.Reference)}</td>");
             content.Append($"<td>{HtmlEncode(posting.PaymentMethod)}</td>");
-            content.Append($"<td>{FormatMoney(posting.Amount)}</td>");
-            content.Append($"<td>{HtmlEncode(posting.Notes)}</td>");
+            content.Append($"<td>{FormatMoney(displayedAmount)}</td>");
+            content.Append($"<td>{(isCorrection ? "تصحيح دفعة: " : string.Empty)}{HtmlEncode(posting.Notes)}</td>");
             content.Append("</tr>");
         }
 
@@ -175,10 +178,12 @@ public sealed class StatementPdfService
             .Select(x => x.ResolvedUnitRate)
             .FirstOrDefault();
         AppendSummaryTable(content,
-            ("إجمالي الإنتاج", FormatMoney(statement.ProductionEarnings)),
-            ("إجمالي المصروف", FormatMoney(statement.ExpenseTotal)),
+            ("عدد قطع الشهر", statement.ProductionQuantity.ToString("0.##")),
+            ("إنتاج الشهر", FormatMoney(statement.ProductionEarnings)),
+            ("مصروفات الشهر", FormatMoney(statement.ExpenseTotal)),
+            ("صافي الشهر", FormatMoney(statement.MonthlyNet)),
             ("قيمة/سعر القطعة", unitRate != 0m ? FormatMoney(unitRate) : "—"),
-            ("المتبقي", FormatMoney(statement.DerivedBalance)));
+            ("الرصيد التراكمي حتى نهاية الشهر", FormatMoney(statement.DerivedBalance)));
         content.Append("</section>");
 
         content.Append("<section><h2>جدول العمليات</h2><table class='employee-operations-table'><colgroup>");
@@ -284,7 +289,7 @@ public sealed class StatementPdfService
                 content.Append($"<td class='serial'>{serial++}</td>");
                 content.Append($"<td>{HtmlEncode(string.IsNullOrWhiteSpace(line.Reference) ? "—" : line.Reference)}</td>");
                 content.Append($"<td>{(isInvoice ? FormatMoney(line.Amount) : "—")}</td>");
-                content.Append($"<td>{(isPayment ? FormatMoney(Math.Abs(line.Amount)) : "—")}</td>");
+                content.Append($"<td>{(isPayment ? FormatMoney(-line.Amount) : "—")}</td>");
                 content.Append($"<td>{line.OperationDate:yyyy-MM-dd}</td>");
                 content.Append($"<td>{HtmlEncode(GetSupplierLineLabel(line.EntryType))} — {FormatMoney(line.RunningBalance)}</td>");
                 content.Append("</tr>");
@@ -398,8 +403,10 @@ public sealed class StatementPdfService
     private static string GetSupplierLineLabel(string entryType)
     {
         if (entryType.Contains("InvoiceReversal", StringComparison.OrdinalIgnoreCase)) return "عكس فاتورة";
+        if (entryType.Contains("InvoiceCorrection", StringComparison.OrdinalIgnoreCase)) return "تصحيح فاتورة";
         if (entryType.Contains("Invoice", StringComparison.OrdinalIgnoreCase)) return "فاتورة";
         if (entryType.Contains("PaymentReversal", StringComparison.OrdinalIgnoreCase)) return "عكس دفعة";
+        if (entryType.Contains("PaymentCorrection", StringComparison.OrdinalIgnoreCase)) return "تصحيح دفعة";
         if (entryType.Contains("Payment", StringComparison.OrdinalIgnoreCase)) return "دفعة";
         return string.IsNullOrWhiteSpace(entryType) ? "—" : entryType;
     }
@@ -465,20 +472,23 @@ public sealed class StatementPdfService
 
     private static StatementPdfFile? CreatePdf(string fileName, string htmlDocument)
     {
-        var localAppData = Environment.GetEnvironmentVariable("LOCALAPPDATA")?.Trim();
-        var root = string.IsNullOrWhiteSpace(localAppData)
-            ? Path.Combine(Path.GetTempPath(), "YASIN_WORKSHOP", "Statements")
-            : Path.Combine(localAppData, "YASIN_WORKSHOP", "Statements");
+        var root = StatementPdfRuntime.ResolveStatementsDirectory();
         Directory.CreateDirectory(root);
 
         var filePath = Path.Combine(root, fileName);
         var htmlPath = Path.Combine(root, fileName + ".html");
         File.WriteAllText(htmlPath, htmlDocument, Encoding.UTF8);
 
-        var browser = FindBrowserExecutable();
+        var browser = StatementPdfRuntime.ResolveBrowserExecutable();
         if (browser is null)
         {
             TryDeleteFile(htmlPath);
+            if (OperatingSystem.IsLinux())
+            {
+                throw new InvalidOperationException(
+                    "YASIN_WORKSHOP_PDF_BROWSER is required for statement PDF generation on Linux.");
+            }
+
             return null;
         }
 
@@ -528,25 +538,6 @@ public sealed class StatementPdfService
             TryDeleteFile(filePath);
             return null;
         }
-    }
-
-    private static string? FindBrowserExecutable()
-    {
-        var configured = Environment.GetEnvironmentVariable("YASIN_WORKSHOP_PDF_BROWSER")?.Trim();
-        if (!string.IsNullOrWhiteSpace(configured) && File.Exists(configured))
-        {
-            return configured;
-        }
-
-        var candidates = new[]
-        {
-            @"C:\Program Files\Google\Chrome\Application\chrome.exe",
-            @"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-            @"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-            @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
-        };
-
-        return candidates.FirstOrDefault(File.Exists);
     }
 
     private static void TryDeleteFile(string path)

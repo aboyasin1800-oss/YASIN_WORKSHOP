@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:yasin_workshop_mobile/core/app_config.dart';
 import 'package:yasin_workshop_mobile/core/auth/auth_session.dart';
@@ -23,6 +24,7 @@ import 'package:yasin_workshop_mobile/features/employees/models/employee.dart';
 import 'package:yasin_workshop_mobile/features/employees/services/employee_api_service.dart';
 import 'package:yasin_workshop_mobile/features/employees/services/employee_offline_service.dart';
 import 'package:yasin_workshop_mobile/features/employees/services/employee_financial_api_service.dart';
+import 'package:yasin_workshop_mobile/features/employees/services/employee_financial_offline_service.dart';
 import 'package:yasin_workshop_mobile/features/employees/employee_financial_dialogs.dart';
 import 'package:yasin_workshop_mobile/features/messaging/messaging_api_service.dart';
 import 'package:yasin_workshop_mobile/features/messaging/messaging_module.dart';
@@ -32,6 +34,8 @@ import 'package:yasin_workshop_mobile/features/settings/settings_module.dart';
 import 'package:yasin_workshop_mobile/features/statements/statements_api_service.dart';
 import 'package:yasin_workshop_mobile/features/statements/statement_module.dart';
 import 'package:yasin_workshop_mobile/features/suppliers/services/supplier_api_service.dart';
+import 'package:yasin_workshop_mobile/features/suppliers/services/supplier_offline_service.dart';
+import 'package:yasin_workshop_mobile/features/suppliers/models/supplier.dart';
 import 'package:yasin_workshop_mobile/features/suppliers/supplier_module.dart';
 import 'package:yasin_workshop_mobile/main.dart';
 
@@ -564,6 +568,78 @@ void main() {
     expect(find.text('الملاحظات: مورد موثوق'), findsOneWidget);
   });
 
+  testWidgets('Supplier invoice correction passes saved lines and version', (tester) async {
+    final service = SupplierApiService(
+      config: const AppConfig(baseUrl: 'https://localhost:7262', defaultUserName: 'admin'),
+      client: _FakeClient({
+        'https://localhost:7262/api/suppliers': jsonEncode([
+          {'id': 'supplier-1', 'supplierCode': 'SUP-1', 'name': 'مورد النور', 'status': 'Active'}
+        ]),
+        'https://localhost:7262/api/suppliers/supplier-1/invoices': jsonEncode([
+          {'id': 'invoice-1', 'invoiceNumber': 'INV-1', 'totalAmount': 60, 'version': 'version-1', 'status': 'Posted',
+            'lines': [{'description': 'قماش', 'quantity': 1, 'unitPrice': 60}]}
+        ]),
+      }),
+    );
+    final offline = _CorrectionSupplierOfflineService();
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('ar'),
+      home: Scaffold(body: SupplierModuleView(apiService: service, offlineService: offline)),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('عمليات المورد'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('تعديل فاتورة المورد'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('تعديل الفاتورة'));
+    await tester.pumpAndSettle();
+    expect(find.text('قماش'), findsOneWidget);
+    await tester.enterText(find.widgetWithText(TextFormField, 'السعر'), '30');
+    await tester.ensureVisible(find.widgetWithText(TextFormField, 'سبب التعديل'));
+    await tester.enterText(find.widgetWithText(TextFormField, 'سبب التعديل'), 'سعر غير صحيح');
+    await tester.tap(find.text('حفظ'));
+    await tester.pumpAndSettle();
+    expect(offline.invoiceVersion, 'version-1');
+    expect(offline.invoiceReason, 'سعر غير صحيح');
+    expect(offline.invoiceLines!.single['unitPrice'], 30);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Supplier payment correction passes saved version and reason', (tester) async {
+    final service = SupplierApiService(
+      config: const AppConfig(baseUrl: 'https://localhost:7262', defaultUserName: 'admin'),
+      client: _FakeClient({
+        'https://localhost:7262/api/suppliers': jsonEncode([
+          {'id': 'supplier-1', 'supplierCode': 'SUP-1', 'name': 'مورد النور', 'status': 'Active'}
+        ]),
+        'https://localhost:7262/api/suppliers/supplier-1/payments': jsonEncode([
+          {'id': 'payment-1', 'amount': 60, 'version': 'version-1', 'status': 'Posted', 'currency': 'SAR'}
+        ]),
+      }),
+    );
+    final offline = _CorrectionSupplierOfflineService();
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('ar'),
+      home: Scaffold(body: SupplierModuleView(apiService: service, offlineService: offline)),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('عمليات المورد'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('تصحيح دفعة المورد'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('تصحيح الدفعة'));
+    await tester.pumpAndSettle();
+    expect(find.text('60'), findsOneWidget);
+    await tester.enterText(find.widgetWithText(TextFormField, 'المبلغ'), '30');
+    await tester.enterText(find.widgetWithText(TextFormField, 'سبب التصحيح'), 'مبلغ غير صحيح');
+    await tester.tap(find.text('حفظ'));
+    await tester.pumpAndSettle();
+    expect(offline.amount, 30);
+    expect(offline.version, 'version-1');
+    expect(offline.reason, 'مبلغ غير صحيح');
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Supplier invoice dialog exposes multiple invoice lines', (
     tester,
   ) async {
@@ -785,6 +861,37 @@ void main() {
     expect(find.byType(CustomerAddPaymentScreen), findsOneWidget);
     final localPayments = await offlineService.getLocalPayments(customer.id);
     expect(localPayments, isEmpty);
+  });
+
+  testWidgets('Delivered customer piece correction opens with saved values', (tester) async {
+    const customer = Customer(
+      id: 'customer-1', name: 'عميل', relationshipType: 'Wholesale', status: 'Active',
+    );
+    final offline = _CorrectionPieceOfflineService();
+    final apiService = CustomerApiService(
+      config: const AppConfig(baseUrl: 'http://localhost:5200', defaultUserName: 'owner'),
+      client: _FakeClient({
+        'http://localhost:5200/api/customers/customer-1/pieces': jsonEncode([
+          {'id': 'piece-1', 'pieceName': 'قديم', 'pageNumber': '1',
+            'isDelivered': true, 'version': 'version-1'},
+        ]),
+      }),
+    );
+    await tester.pumpWidget(MaterialApp(
+      home: CustomerPiecesScreen(customer: customer, apiService: apiService, offlineService: offline),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('تصحيح القطعة'));
+    await tester.pumpAndSettle();
+    expect(find.text('قديم'), findsWidgets);
+    expect(find.text('1'), findsWidgets);
+    await tester.enterText(find.byType(TextFormField).at(0), 'جديد');
+    await tester.enterText(find.byType(TextFormField).at(2), 'تصحيح الاسم');
+    await tester.tap(find.text('حفظ'));
+    await tester.pumpAndSettle();
+    expect(offline.pieceName, 'جديد');
+    expect(offline.expectedVersion, 'version-1');
+    expect(offline.reason, 'تصحيح الاسم');
   });
 
   testWidgets('Independent customer piece batch screen renders Scaffold', (
@@ -1104,6 +1211,62 @@ void main() {
     expect(draft.toJson()['PieceUnitRate'], 500);
   });
 
+  test('Employee employment dates serialize as calendar dates', () {
+    final draft = EmployeeDraft(
+      employeeCode: 'EMP-DATE', name: 'موظف',
+      startDate: DateTime(2026, 5, 10), endDate: DateTime(2026, 6, 10),
+    );
+    expect(draft.toJson()['StartDate'], '2026-05-10');
+    expect(draft.toJson()['EndDate'], '2026-06-10');
+    expect(const EmployeeDraft(employeeCode: 'EMP-OPEN', name: 'موظف').toJson()['EndDate'], isNull);
+  });
+
+  test('Employee API conflict is not treated as an offline save', () async {
+    final config = const AppConfig(baseUrl: 'https://localhost:7262', defaultUserName: 'admin');
+    final api = EmployeeApiService(config: config, client: _StatusFakeClient({
+      config.employeeUrl('employee-1'): http.Response(jsonEncode({'message': 'Employment periods cannot overlap.'}), 409),
+    }));
+    await expectLater(
+      api.updateEmployee('employee-1', const EmployeeDraft(employeeCode: 'EMP-1', name: 'موظف')),
+      throwsA(predicate((error) => error is OperationalApiException && error.isConflict && !isNetworkSaveError(error))),
+    );
+  });
+
+  testWidgets('Employee editor accepts an existing employment date before 2020', (tester) async {
+    final employee = Employee(
+      id: 'employee-old-date', employeeCode: 'EMP-OLD', name: 'موظف',
+      employeeType: 'Salary', startDate: DateTime(2010, 5, 10),
+    );
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: EmployeeEditorDialog(
+      apiService: _FakeEmployeeApiService(const []), mode: EmployeeEditorMode.edit, employee: employee,
+    ))));
+    await tester.pumpAndSettle();
+    final startButton = find.text('10/5/2010');
+    await tester.ensureVisible(startButton);
+    await tester.tap(startButton);
+    await tester.pumpAndSettle();
+    expect(find.byType(DatePickerDialog), findsOneWidget);
+  });
+
+  testWidgets('Employee editor opens rehire period without carrying old end date', (tester) async {
+    final employee = Employee(
+      id: 'employee-rehire', employeeCode: 'EMP-REHIRE', name: 'موظف',
+      employeeType: 'Salary', startDate: DateTime(2026, 5, 1), endDate: DateTime(2026, 5, 10),
+    );
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: EmployeeEditorDialog(
+      apiService: _FakeEmployeeApiService(const []), mode: EmployeeEditorMode.edit, employee: employee,
+    ))));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('1/5/2026'));
+    await tester.tap(find.text('1/5/2026'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('20').last);
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(find.text('20/5/2026'), findsOneWidget);
+    expect(find.text('تاريخ النهاية'), findsOneWidget);
+  });
+
   testWidgets('Statement module renders source and period controls', (
     tester,
   ) async {
@@ -1403,6 +1566,243 @@ void main() {
     expect(find.textContaining('YASIN_WORKSHOP_ES_VALIDATION'), findsWidgets);
   });
 
+  testWidgets('Employee production correction uses official version and reason', (tester) async {
+    final employee = const Employee(id: 'employee-1', employeeCode: 'EMP-01', name: 'موظف', employeeType: 'Piece', status: 'Active');
+    final api = _CorrectionEmployeeFinancialApiService();
+    final offline = _CorrectionEmployeeFinancialOfflineService();
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: EmployeeProductionDialog(employee: employee, apiService: api, offlineService: offline)),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('تصحيح الإنتاج').first);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('الكمية: 1'), findsOneWidget);
+    await tester.tap(find.byTooltip('تصحيح الإنتاج'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('سعر القطعة الأصلي: 100'), findsOneWidget);
+    final form = find.byType(AlertDialog).last;
+    final fields = find.descendant(of: form, matching: find.byType(TextField));
+    await tester.enterText(fields.at(0), '2');
+    await tester.enterText(fields.at(2), 'تعديل الكمية');
+    await tester.tap(find.descendant(of: form, matching: find.text('حفظ')));
+    await tester.pumpAndSettle();
+    expect(offline.productionId, 'production-1');
+    expect(offline.expectedVersion, 'version-1');
+    expect(offline.quantity, 2);
+    expect(offline.reason, 'تعديل الكمية');
+  });
+
+  testWidgets('Corrected production cannot be edited again', (tester) async {
+    final employee = const Employee(id: 'employee-1', employeeCode: 'EMP-01', name: 'موظف', employeeType: 'Piece', status: 'Active');
+    final api = _CorrectionEmployeeFinancialApiService(isCorrected: true);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: EmployeeProductionDialog(employee: employee, apiService: api, offlineService: _CorrectionEmployeeFinancialOfflineService())),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('تصحيح الإنتاج').first);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('تم تصحيحه سابقًا'), findsOneWidget);
+    expect(find.byTooltip('تصحيح الإنتاج'), findsNothing);
+  });
+
+  testWidgets('Employee account summary shows signed balance and refreshes after operation', (tester) async {
+    final employee = const Employee(id: 'employee-1', employeeCode: 'EMP-01', name: 'موظف', employeeType: 'Piece', status: 'Active');
+    final financial = _AccountSummaryFinancialApiService();
+    await tester.pumpWidget(MaterialApp(
+      home: EmployeeDetailsScreen(
+        employee: employee,
+        apiService: _FakeEmployeeApiService(const []),
+        financialApiService: financial,
+        onEdit: () {},
+        onProduction: () async { financial.balance = -20; },
+        onExpense: () {},
+        onCompensation: () {},
+        onCorrection: () {},
+        onSettlement: () {},
+        onStatement: () {},
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('قطع فترة التوظيف: 15'), findsOneWidget);
+    expect(find.textContaining('إنتاج فترة التوظيف: 150'), findsOneWidget);
+    expect(find.textContaining('مصروفات فترة التوظيف: 100'), findsOneWidget);
+    expect(find.textContaining('2026-05-10 - مستمر'), findsOneWidget);
+    expect(find.textContaining('صافي الحركات خارج فترة التوظيف: 0'), findsOneWidget);
+    expect(find.textContaining('أثر التسويات والتعويضات: -20'), findsOneWidget);
+    expect(find.textContaining('دائن (لصالح الموظف)'), findsOneWidget);
+    final action = find.text('الإنتاج اليومي');
+    await tester.ensureVisible(action);
+    await tester.tap(action);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('مدين (على الموظف)'), findsOneWidget);
+    expect(find.textContaining('الرصيد الإجمالي للحساب: 20'), findsOneWidget);
+  });
+
+  testWidgets('Employee account summary uses cached official snapshot only on network failure', (tester) async {
+    final employee = const Employee(id: 'employee-1', employeeCode: 'EMP-01', name: 'موظف', employeeType: 'Piece', status: 'Active');
+    final financial = _AccountSummaryFinancialApiService();
+    final offline = _AccountSummaryOfflineService();
+    Future<void> showSummary(int revision) async {
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: EmployeeAccountSummary(
+        key: ValueKey(revision), employee: employee, apiService: financial, offlineService: offline,
+      ))));
+      await tester.pumpAndSettle();
+    }
+    await showSummary(1);
+    expect(find.textContaining('دائن (لصالح الموظف)'), findsOneWidget);
+    financial.offline = true;
+    await showSummary(2);
+    expect(find.textContaining('آخر نسخة معتمدة دون اتصال'), findsOneWidget);
+    expect(find.textContaining('قد لا تشمل الحركات المعلقة'), findsOneWidget);
+    financial.offline = false;
+    financial.balance = -20;
+    await tester.pump(const Duration(seconds: 30));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('مدين (على الموظف)'), findsOneWidget);
+    expect(find.textContaining('آخر نسخة معتمدة دون اتصال'), findsNothing);
+    expect((offline.snapshot!['summary'] as Map<String, dynamic>)['accountBalance'], -20);
+    financial.forbidden = true;
+    await tester.tap(find.byTooltip('تحديث ملخص الحساب'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('تعذر تحميل ملخص الحساب المعتمد'), findsOneWidget);
+    expect(find.textContaining('دائن (لصالح الموظف)'), findsNothing);
+  });
+
+  testWidgets('Employee account summary displays periods and unassigned movements offline', (tester) async {
+    final employee = const Employee(id: 'employee-1', employeeCode: 'EMP-01', name: 'موظف');
+    final financial = _AccountSummaryFinancialApiService()..periods = [
+      {'startDate': '2026-05-01', 'endDate': '2026-05-10', 'productionQuantity': 2, 'productionEarnings': 20, 'expenses': 5, 'productionExpenseNet': 15,
+       'productionEntries': [{'operationDate': '2026-05-10', 'amount': 20}], 'expenseEntries': []},
+      {'startDate': '2026-05-20', 'endDate': null, 'productionQuantity': 4, 'productionEarnings': 40, 'expenses': 10, 'productionExpenseNet': 30,
+       'productionEntries': [], 'expenseEntries': [{'operationDate': '2026-05-21', 'amount': 10}]},
+    ];
+    final offline = _AccountSummaryOfflineService();
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: SingleChildScrollView(child: EmployeeAccountSummary(
+      employee: employee, apiService: financial, offlineService: offline,
+    )))));
+    await tester.pumpAndSettle();
+    expect(find.text('2026-05-01 - 2026-05-10'), findsOneWidget);
+    expect(find.text('2026-05-20 - مستمر'), findsOneWidget);
+    expect(find.textContaining('حركات غير منسوبة لفترة: إنتاج 1'), findsOneWidget);
+    expect(find.textContaining('إجمالي الإنتاج: 90'), findsOneWidget);
+    await tester.tap(find.text('2026-05-01 - 2026-05-10'));
+    await tester.pumpAndSettle();
+    expect(find.text('إنتاج 2026-05-10'), findsOneWidget);
+    financial.offline = true;
+    await tester.tap(find.byTooltip('تحديث ملخص الحساب'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('آخر نسخة معتمدة دون اتصال'), findsOneWidget);
+    expect(find.text('2026-05-20 - مستمر'), findsOneWidget);
+  });
+
+  testWidgets('Legacy offline employee summary is shown without claiming an employment period', (tester) async {
+    final employee = const Employee(id: 'employee-1', employeeCode: 'EMP-01', name: 'موظف', employeeType: 'Piece', status: 'Active');
+    final financial = _AccountSummaryFinancialApiService()..offline = true;
+    final offline = _AccountSummaryOfflineService()..snapshot = {
+      'savedAt': '2026-12-23',
+      'summary': {'accountProductionQuantity': 2, 'accountProductionEarnings': 100, 'accountExpenseTotal': 20, 'accountBalance': 80},
+    };
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: EmployeeAccountSummary(
+      employee: employee, apiService: financial, offlineService: offline,
+    ))));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('فترة التوظيف غير متاحة'), findsOneWidget);
+    expect(find.textContaining('إجمالي الإنتاج: 100'), findsOneWidget);
+    expect(find.textContaining('الرصيد الإجمالي للحساب: 80'), findsOneWidget);
+  });
+
+  testWidgets('Disposed employee summary cannot overwrite a newer cached snapshot', (tester) async {
+    final employee = const Employee(id: 'employee-1', employeeCode: 'EMP-01', name: 'موظف', employeeType: 'Piece', status: 'Active');
+    final financial = _RacingAccountSummaryFinancialApiService();
+    final offline = _AccountSummaryOfflineService();
+    Future<void> showSummary(int revision) => tester.pumpWidget(MaterialApp(home: Scaffold(body: EmployeeAccountSummary(
+      key: ValueKey(revision), employee: employee, apiService: financial, offlineService: offline,
+    ))));
+    await showSummary(1);
+    await showSummary(2);
+    await tester.pumpAndSettle();
+    expect((offline.snapshot!['summary'] as Map<String, dynamic>)['accountBalance'], 30);
+    financial.firstResponse.complete({
+      'accountProductionQuantity': 1, 'accountProductionEarnings': 999,
+      'accountExpenseTotal': 0, 'accountBalance': 999,
+    });
+    await tester.pumpAndSettle();
+    expect((offline.snapshot!['summary'] as Map<String, dynamic>)['accountBalance'], 30);
+  });
+
+  testWidgets('Employee settlement retry keeps the original idempotency key', (tester) async {
+    final service = _RetrySettlementFinancialApiService();
+    final offline = _PendingSettlementOfflineService();
+    const employee = Employee(
+      id: '22222222-2222-2222-2222-222222222222',
+      employeeCode: 'EMP-001',
+      name: 'Employee',
+      employeeType: 'Piece',
+      status: 'Active',
+    );
+    await tester.pumpWidget(MaterialApp(home: Scaffold(
+      body: EmployeeSettlementDialog(employee: employee, apiService: service, offlineService: offline),
+    )));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField).first, '70');
+    await tester.tap(find.text('حفظ التسوية'));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(MaterialApp(home: Scaffold(
+      body: EmployeeSettlementDialog(employee: employee, apiService: service, offlineService: offline),
+    )));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('حفظ التسوية'));
+    await tester.pumpAndSettle();
+    expect(service.keys, hasLength(2));
+    expect(service.keys.first, service.keys.last);
+  });
+
+  test('Employee settlement cancellation sends its key and preserves conflicts', () async {
+    final requests = <http.Request>[];
+    final service = EmployeeFinancialApiService(
+      config: const AppConfig(baseUrl: 'http://localhost', defaultUserName: 'owner'),
+      client: MockClient((request) async {
+        requests.add(request);
+        return http.Response(requests.length == 1 ? '{}' : '{"message":"conflict"}', requests.length == 1 ? 200 : 409);
+      }),
+    );
+    await service.cancelPendingSettlement(employeeId: 'employee-1', idempotencyKey: 'settlement-key');
+    expect(requests.single.url.path, '/api/employees/employee-1/settlements/cancel-pending');
+    expect(requests.single.headers['Idempotency-Key'], 'settlement-key');
+    await expectLater(
+      service.cancelPendingSettlement(employeeId: 'employee-1', idempotencyKey: 'settlement-key'),
+      throwsA(isA<OperationalApiException>().having((error) => error.isConflict, 'conflict', isTrue)),
+    );
+  });
+
+  testWidgets('Employee pending settlement only unlocks after confirmed cancellation', (tester) async {
+    final service = _RetrySettlementFinancialApiService();
+    final offline = _PendingSettlementOfflineService();
+    const employee = Employee(id: 'employee-cancel', employeeCode: 'EMP-001', name: 'Employee', employeeType: 'Piece', status: 'Active');
+    await tester.pumpWidget(MaterialApp(home: Scaffold(
+      body: EmployeeSettlementDialog(employee: employee, apiService: service, offlineService: offline),
+    )));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField).first, '70');
+    await tester.tap(find.text('حفظ التسوية'));
+    await tester.pumpAndSettle();
+    service.cancelConflict = true;
+    await tester.tap(find.text('إلغاء الطلب المعلّق'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextFormField>(find.byType(TextFormField).first).enabled, isFalse);
+    expect(offline.pending, isNotNull);
+    service.cancelConflict = false;
+    await tester.tap(find.text('إلغاء الطلب المعلّق'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextFormField>(find.byType(TextFormField).first).enabled, isTrue);
+    expect(offline.pending, isNull);
+    await tester.tap(find.text('حفظ التسوية'));
+    await tester.pumpAndSettle();
+    expect(service.keys, hasLength(2));
+    expect(service.keys.first, isNot(service.keys.last));
+  });
+
   testWidgets('Employee production dialog validates and submits the official contract', (
     tester,
   ) async {
@@ -1413,24 +1813,8 @@ void main() {
       employeeType: 'Piece',
       status: 'Active',
     );
-    final service = EmployeeFinancialApiService(
-      config: const AppConfig(
-        baseUrl: 'https://localhost:7262',
-        defaultUserName: 'admin',
-      ),
-      client: _FakeClient({
-        'https://localhost:7262/api/employees/22222222-2222-2222-2222-222222222222/production': jsonEncode({
-          'Message': 'Production created',
-          'Production': {
-            'Id': '55555555-5555-5555-5555-555555555555',
-            'EmployeeId': '22222222-2222-2222-2222-222222222222',
-            'Quantity': 12,
-            'ResolvedUnitRate': 8,
-            'CalculatedAmount': 96,
-          },
-        }),
-      }),
-    );
+    final service = _RejectedProductionFinancialApiService();
+    final offline = _RejectedProductionOfflineService();
 
     await tester.pumpWidget(
       MaterialApp(
@@ -1439,28 +1823,33 @@ void main() {
           body: EmployeeProductionDialog(
             employee: employee,
             apiService: service,
+            offlineService: offline,
           ),
         ),
       ),
     );
 
+    await tester.pumpAndSettle();
     await tester.tap(find.text('حفظ الإنتاج'));
-    await tester.pump();
+    await tester.pumpAndSettle();
 
     expect(find.text('كمية صالحة مطلوبة'), findsOneWidget);
-    expect(find.text('سعر وحدة صالح مطلوب'), findsOneWidget);
+    expect(find.text('سعر القطعة الرسمي: 8.00 ر.س'), findsOneWidget);
 
     await tester.enterText(find.byType(TextFormField).at(0), '12');
-    await tester.enterText(find.byType(TextFormField).at(1), '8');
     await tester.tap(find.text('حفظ الإنتاج'));
-    await tester.pump();
+    await tester.pumpAndSettle();
 
-    expect(find.text('جارٍ الحفظ...'), findsOneWidget);
+    expect(service.quantity, 12);
+    expect(find.text('الموظف غير نشط'), findsOneWidget);
+    expect(offline.saveCalls, 0);
   });
 
   testWidgets('Employee statement displays official production and expense movements', (
     tester,
   ) async {
+    final now = DateTime.now();
+    final otherMonth = now.month == 12 ? 11 : now.month + 1;
     final employee = const Employee(
       id: '22222222-2222-2222-2222-222222222222',
       employeeCode: 'EMP-001',
@@ -1474,13 +1863,15 @@ void main() {
         defaultUserName: 'admin',
       ),
       client: _FakeClient({
-        'https://localhost:7262/api/employees/22222222-2222-2222-2222-222222222222/statement?year=2026&month=12': jsonEncode({
+        'https://localhost:7262/api/employees/22222222-2222-2222-2222-222222222222/statement?year=${now.year}&month=${now.month}': jsonEncode({
           'EmployeeId': '22222222-2222-2222-2222-222222222222',
           'Year': 2026,
           'Month': 12,
+          'ProductionQuantity': 10,
+          'MonthlyNet': 90,
           'ProductionEarnings': 120,
           'ExpenseTotal': 30,
-          'DerivedBalance': 90,
+          'DerivedBalance': 120,
           'OutstandingDebt': 0,
           'ProductionEntries': [
             {
@@ -1500,6 +1891,13 @@ void main() {
             },
           ],
         }),
+        'https://localhost:7262/api/employees/22222222-2222-2222-2222-222222222222/statement?year=${now.year}&month=$otherMonth': jsonEncode({
+          'ProductionQuantity': 5,
+          'ProductionEarnings': 50,
+          'ExpenseTotal': 70,
+          'MonthlyNet': -20,
+          'DerivedBalance': 30,
+        }),
       }),
     );
 
@@ -1512,17 +1910,33 @@ void main() {
       ),
     );
 
+    final yearDropdown = tester.widget<DropdownButton<int>>(find.byType(DropdownButton<int>).first);
+    expect(yearDropdown.items!.map((item) => item.value), contains(1900));
+
     await tester.tap(find.text('عرض الكشف'));
     await tester.pumpAndSettle();
 
     expect(find.textContaining('إنتاج الشهر: 120'), findsOneWidget);
-    expect(find.textContaining('المصروفات: 30'), findsOneWidget);
+    expect(find.textContaining('عدد قطع الشهر: 10'), findsOneWidget);
+    expect(find.textContaining('مصروفات الشهر: 30'), findsOneWidget);
+    expect(find.textContaining('صافي الشهر: 90'), findsOneWidget);
+    expect(find.textContaining('الرصيد التراكمي حتى نهاية الشهر: 120'), findsOneWidget);
 
     await tester.drag(find.byType(ListView).last, const Offset(0, -280));
     await tester.pumpAndSettle();
 
     expect(find.textContaining('كمية 10'), findsOneWidget);
     expect(find.textContaining('مبلغ 30'), findsOneWidget);
+
+    await tester.tap(find.byType(DropdownButtonFormField<int>).last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('$otherMonth').last);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('صافي الشهر: 90'), findsNothing);
+    await tester.tap(find.text('عرض الكشف'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('صافي الشهر: -20'), findsOneWidget);
+    expect(find.textContaining('الرصيد التراكمي حتى نهاية الشهر: 30'), findsOneWidget);
   });
 
   testWidgets(
@@ -1597,6 +2011,7 @@ void main() {
 
       await tester.enterText(find.byType(TextFormField).at(0), 'EMP-100');
       await tester.enterText(find.byType(TextFormField).at(1), 'علي السالم');
+      await tester.enterText(find.widgetWithText(TextFormField, 'سعر القطعة'), '10');
       await tester.tap(find.text('حفظ'));
       await tester.pumpAndSettle();
 
@@ -1764,6 +2179,165 @@ class _FakeEmployeeApiService implements EmployeeApiServiceContract {
   }
 }
 
+class _AccountSummaryFinancialApiService extends EmployeeFinancialApiService {
+  _AccountSummaryFinancialApiService() : super(config: const AppConfig(baseUrl: 'http://localhost', defaultUserName: 'owner'));
+
+  num balance = 30;
+  bool offline = false;
+  bool forbidden = false;
+  List<Map<String, dynamic>>? periods;
+
+  @override
+  Future<Map<String, dynamic>> fetchStatement({required String employeeId, required int year, required int month}) async {
+    if (offline) throw http.ClientException('offline');
+    if (forbidden) throw const OperationalApiException(403, 'forbidden');
+    return {
+      'accountProductionQuantity': 15,
+      'accountProductionEarnings': 150,
+      'accountExpenseTotal': 100,
+      'accountAdjustments': -20,
+      'accountOutsidePeriodNet': 0,
+      'accountHasOutsidePeriodMovements': true,
+      'accountPeriodValid': true,
+      'accountPeriodStart': '2026-05-10T00:00:00',
+      'accountPeriodEnd': null,
+      'accountBalance': balance,
+      if (periods != null) ...{
+        'employmentPeriods': periods,
+        'unassignedProductionCount': 1,
+        'unassignedExpenseCount': 1,
+        'unassignedProductionExpenseNet': 23,
+        'accountTotalProductionQuantity': 9,
+        'accountTotalProductionEarnings': 90,
+        'accountTotalExpenses': 22,
+      },
+    };
+  }
+}
+
+class _AccountSummaryOfflineService extends EmployeeFinancialOfflineService {
+  Map<String, dynamic>? snapshot;
+
+  @override
+  Future<void> cacheOfficialAccountSummary(String baseUrl, String userName, String employeeId, Map<String, dynamic> summary) async {
+    snapshot = {'savedAt': '2026-12-23', 'summary': summary};
+  }
+
+  @override
+  Future<Map<String, dynamic>?> getCachedOfficialAccountSummary(String baseUrl, String userName, String employeeId) async => snapshot;
+}
+
+class _RacingAccountSummaryFinancialApiService extends _AccountSummaryFinancialApiService {
+  final firstResponse = Completer<Map<String, dynamic>>();
+  int requests = 0;
+
+  @override
+  Future<Map<String, dynamic>> fetchStatement({required String employeeId, required int year, required int month}) {
+    if (requests++ == 0) return firstResponse.future;
+    return super.fetchStatement(employeeId: employeeId, year: year, month: month);
+  }
+}
+
+class _RejectedProductionFinancialApiService extends EmployeeFinancialApiService {
+  _RejectedProductionFinancialApiService() : super(config: const AppConfig(baseUrl: 'http://localhost', defaultUserName: 'owner'));
+  double? quantity;
+
+  @override
+  Future<Map<String, dynamic>> fetchEffectivePieceRate({required String employeeId, required int year, required int month}) async => {'unitRate': 8};
+
+  @override
+  Future<Map<String, dynamic>> createProduction({required String employeeId, required DateTime operationDate, required double quantity, String? notes, String? idempotencyKey}) async {
+    this.quantity = quantity;
+    throw const OperationalApiException(400, 'الموظف غير نشط');
+  }
+}
+
+class _RejectedProductionOfflineService extends EmployeeFinancialOfflineService {
+  int saveCalls = 0;
+
+  @override
+  Future<void> cacheEffectivePieceRate({required String employeeId, required int year, required int month, required double unitRate}) async {}
+
+  @override
+  Future<EmployeeProductionLocalRecord> saveProductionOffline({required String employeeId, required DateTime operationDate, required double quantity, required double resolvedUnitRate, required String createdBy, String? notes, DateTime? firstSavedAt, String? idempotencyKey}) async {
+    saveCalls++;
+    throw StateError('Server rejection must not be queued');
+  }
+}
+
+class _PendingSettlementOfflineService extends EmployeeFinancialOfflineService {
+  Map<String, dynamic>? pending;
+
+  @override
+  Future<Map<String, dynamic>?> getPendingSettlement(String baseUrl, String userName, String employeeId) async => pending;
+
+  @override
+  Future<void> savePendingSettlement(String baseUrl, String userName, String employeeId, Map<String, dynamic> request) async {
+    pending = Map<String, dynamic>.from(request);
+  }
+
+  @override
+  Future<void> clearPendingSettlement(String baseUrl, String userName, String employeeId, {required String expectedIdempotencyKey}) async {
+    pending = null;
+  }
+}
+
+class _RetrySettlementFinancialApiService extends EmployeeFinancialApiService {
+  _RetrySettlementFinancialApiService() : super(config: const AppConfig(baseUrl: 'http://localhost', defaultUserName: 'owner'));
+
+  final List<String> keys = [];
+  bool cancelConflict = false;
+
+  @override
+  Future<void> cancelPendingSettlement({required String employeeId, required String idempotencyKey}) async {
+    if (cancelConflict) throw const OperationalApiException(409, 'conflict');
+  }
+
+  @override
+  Future<Map<String, dynamic>> createSettlement({required String employeeId, required DateTime settlementDate, required double amount, required String idempotencyKey, String? notes}) async {
+    keys.add(idempotencyKey);
+    throw Exception('Connection lost');
+  }
+}
+
+class _CorrectionEmployeeFinancialApiService extends EmployeeFinancialApiService {
+  _CorrectionEmployeeFinancialApiService({this.isCorrected = false}) : super(config: const AppConfig(baseUrl: 'http://localhost', defaultUserName: 'owner', authToken: 'token'));
+
+  final bool isCorrected;
+
+  @override
+  Future<Map<String, dynamic>> fetchEffectivePieceRate({required String employeeId, required int year, required int month}) async => {'unitRate': 100};
+
+  @override
+  Future<List<Map<String, dynamic>>> fetchProduction({required String employeeId, required int year, required int month}) async => [
+    {'id': 'production-1', 'operationDate': '2026-12-01', 'quantity': 1, 'resolvedUnitRate': 100, 'calculatedAmount': 100, 'version': 'version-1', 'isCorrected': isCorrected},
+  ];
+}
+
+class _CorrectionEmployeeFinancialOfflineService extends EmployeeFinancialOfflineService {
+  String? productionId;
+  String? expectedVersion;
+  double? quantity;
+  String? reason;
+
+  @override
+  Future<void> cacheEffectivePieceRate({required String employeeId, required int year, required int month, required double unitRate}) async {}
+
+  @override
+  Future<void> cacheOfficialProduction(String userName, String employeeId, int year, int month, List<Map<String, dynamic>> entries) async {}
+
+  @override
+  Future<int> pushPendingProductionCorrections({String? employeeId, required String baseUrl, required String authToken, required String userName, required http.Client client}) async => 0;
+
+  @override
+  Future<void> queueProductionCorrection({required String employeeId, required String productionId, required String expectedVersion, required int year, required int month, required double quantity, required String userName, String? notes, String? reason}) async {
+    this.productionId = productionId;
+    this.expectedVersion = expectedVersion;
+    this.quantity = quantity;
+    this.reason = reason;
+  }
+}
+
 class _NoOpCustomerPaymentOfflineService
     extends CustomerPaymentOfflineService {
   _NoOpCustomerPaymentOfflineService()
@@ -1795,6 +2369,80 @@ class _NoOpCustomerPaymentOfflineService
     String? notes,
     String currency = '',
   }) async {}
+}
+
+class _CorrectionPieceOfflineService extends CustomerPieceBatchOfflineService {
+  String? pieceName;
+  String? expectedVersion;
+  String? reason;
+
+  @override
+  Future<void> cachePieceVersions(List<Map<String, dynamic>> pieces) async {}
+
+  @override
+  Future<void> queuePieceCorrection({
+    required String customerId, required String pieceId,
+    required String originalPieceName, required String originalPageNumber,
+    required String expectedVersion, required String pieceName,
+    required String pageNumber, required String reason, required String userName,
+  }) async {
+    this.pieceName = pieceName;
+    this.expectedVersion = expectedVersion;
+    this.reason = reason;
+  }
+
+  @override
+  Future<int> pushPendingPieceCorrections({
+    required String customerId, required String baseUrl, required String authToken,
+    required String userName, required http.Client client,
+  }) async => 1;
+}
+
+class _CorrectionSupplierOfflineService extends SupplierOfflineService {
+  double? amount;
+  String? version;
+  String? reason;
+  String? invoiceVersion;
+  String? invoiceReason;
+  List<Map<String, dynamic>>? invoiceLines;
+
+  @override
+  Future<int> pushPendingSupplierOperations({required String baseUrl, String authToken = '', required String userName, http.Client? client}) async => 0;
+
+  @override
+  Future<int> pushPendingFinancialOperations({required String baseUrl, String authToken = '', required String userName, http.Client? client}) async => 0;
+
+  @override
+  Future<int> pushPendingPaymentCorrections({required String baseUrl, required String authToken, required String userName, required http.Client client, String? supplierId}) async => 1;
+
+  @override
+  Future<int> pushPendingInvoiceCorrections({required String baseUrl, required String authToken, required String userName, required http.Client client, String? supplierId}) async => 1;
+
+  @override
+  Future<void> cacheSuppliers(String userName, List<Supplier> suppliers) async {}
+
+  @override
+  Future<void> cachePaymentRecords(String supplierId, List<Map<String, dynamic>> payments, {required String userName}) async {}
+
+  @override
+  Future<void> cacheInvoiceRecords(String supplierId, List<Map<String, dynamic>> invoices, {required String userName}) async {}
+
+  @override
+  Future<void> queueInvoiceCorrection({required String supplierId, required String invoiceId, required String expectedVersion,
+      required String invoiceNumber, required List<Map<String, dynamic>> lines, required String reason,
+      required String userName, String? reference, String? notes}) async {
+    invoiceVersion = expectedVersion;
+    invoiceReason = reason;
+    invoiceLines = lines;
+  }
+
+  @override
+  Future<void> queuePaymentCorrection({required String supplierId, required String paymentId, required String expectedVersion,
+      required double amount, required String reason, required String userName, String? reference, String? notes}) async {
+    this.amount = amount;
+    version = expectedVersion;
+    this.reason = reason;
+  }
 }
 
 class _FakeClient extends http.BaseClient {

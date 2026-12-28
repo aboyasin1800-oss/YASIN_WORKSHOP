@@ -64,6 +64,93 @@ class CustomerPaymentOfflineService {
 
   final LocalSqliteStore _store;
 
+  Future<void> cacheOfficialPayments(String customerId, String userName, List<Map<String, dynamic>> payments) =>
+      _store.saveAppSetting('customer_payment_records:$userName:$customerId', jsonEncode(payments));
+
+  Future<List<Map<String, dynamic>>> getCachedOfficialPayments(String customerId, String userName) async {
+    final value = await _store.readAppSetting('customer_payment_records:$userName:$customerId');
+    if (value == null || value.isEmpty) return [];
+    final decoded = jsonDecode(value);
+    return decoded is List ? decoded.whereType<Map<String, dynamic>>().toList() : [];
+  }
+
+  Future<void> queuePaymentCorrection({
+    required String customerId, required String paymentId, required String expectedVersion,
+    required double amount, required String reason, required String userName,
+    String? paymentMethod, String? reference, String? notes,
+  }) async {
+    if (paymentId.isEmpty || expectedVersion.isEmpty || !amount.isFinite || amount <= 0 ||
+        reason.trim().isEmpty || userName.trim().isEmpty) {
+      throw StateError('بيانات تصحيح الدفعة غير مكتملة.');
+    }
+    final pending = await _store.getPendingOperations();
+    for (final operation in pending) {
+      if (operation.entityType != 'customer_payment_correction' || operation.entityId != customerId) continue;
+      final payload = jsonDecode(operation.payload) as Map<String, dynamic>;
+      if (payload['paymentId'] == paymentId) throw StateError('يوجد تصحيح لهذه الدفعة بانتظار المزامنة.');
+    }
+    final key = _newGuid();
+    await _store.saveOutboxOperation(SyncOutboxOperation(
+      operationId: key, entityType: 'customer_payment_correction', entityId: customerId,
+      operationType: SyncOperationType.update, createdAt: DateTime.now().toUtc(), attemptCount: 0,
+      syncState: SyncState.pending, idempotencyKey: key,
+      payload: jsonEncode({
+        'paymentId': paymentId, 'expectedVersion': expectedVersion, 'amount': amount,
+        'paymentMethod': paymentMethod, 'reference': reference, 'notes': notes,
+        'reason': reason.trim(), 'userName': userName,
+      }),
+    ));
+  }
+
+  Future<int> pushPendingPaymentCorrections({
+    required String customerId, required String baseUrl, required String authToken,
+    required String userName, required http.Client client,
+  }) async {
+    final pending = await _store.getPendingOperations();
+    var pushed = 0;
+    for (final operation in pending) {
+      if (operation.entityType != 'customer_payment_correction' || operation.entityId != customerId) continue;
+      final payload = jsonDecode(operation.payload) as Map<String, dynamic>;
+      if (payload['userName'] != userName) continue;
+      if (authToken.isEmpty) throw StateError('يلزم تسجيل الدخول لمزامنة التصحيح.');
+      final response = await client.patch(
+        Uri.parse('$baseUrl/api/customers/$customerId/payments/${payload['paymentId']}'),
+        headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer $authToken'},
+        body: jsonEncode({
+          'expectedVersion': payload['expectedVersion'], 'amount': payload['amount'],
+          'paymentMethod': payload['paymentMethod'], 'reference': payload['reference'],
+          'notes': payload['notes'], 'reason': payload['reason'], 'idempotencyKey': operation.idempotencyKey,
+        }),
+      ).timeout(const Duration(seconds: 8));
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        final result = jsonDecode(response.body);
+        if (result is! Map<String, dynamic> || (result['id'] ?? result['Id']) != payload['paymentId'] ||
+            (result['version'] ?? result['Version']) is! String || ((result['version'] ?? result['Version']) as String).isEmpty) {
+          throw const FormatException('استجابة تصحيح الدفعة غير صالحة.');
+        }
+        final cached = await getCachedOfficialPayments(customerId, userName);
+        for (final payment in cached) {
+          if ((payment['id'] ?? payment['Id']) == payload['paymentId']) {
+            payment.removeWhere((key, _) => {'Amount', 'PaymentMethod', 'Reference', 'Notes', 'Version'}.contains(key));
+            payment.addAll(result);
+          }
+        }
+        await cacheOfficialPayments(customerId, userName, cached);
+        await _store.updateOutboxOperationState(operation.operationId, SyncState.synced);
+        pushed++;
+      } else if (response.statusCode == 409) {
+        await _store.updateOutboxOperationState(operation.operationId, SyncState.conflict, lastError: response.body);
+        throw StateError('تعارض التصحيح مع بيانات أحدث. حدّث الدفعات وأعد المحاولة.');
+      } else if (response.statusCode >= 400 && response.statusCode < 500) {
+        await _store.updateOutboxOperationState(operation.operationId, SyncState.failed, lastError: response.body);
+        throw StateError('رُفض التصحيح. تحقق من الصلاحية والبيانات.');
+      } else {
+        throw StateError('تعذر اعتماد التصحيح؛ سيبقى بانتظار المزامنة.');
+      }
+    }
+    return pushed;
+  }
+
   Future<LocalCustomerPaymentRecord> savePaymentOffline({
     required String customerId,
     required DateTime operationDate,

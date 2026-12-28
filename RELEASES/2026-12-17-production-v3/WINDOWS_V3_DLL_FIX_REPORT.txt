@@ -1,0 +1,54 @@
+YASIN WORKSHOP — WINDOWS V3 DLL FIX REPORT
+التاريخ: 2026-12-17
+الإصدار: 1.0.2+3
+
+السبب الجذري
+استخدم سكربت Inno wildcard generic Source: {#SourceDir}\*_plugin.dll. لم يكن ضمن Setup manifest قائمة صريحة لكل plugin DLL، لذلك تعذر إثبات تضمين file_selector_windows_plugin.dll بإسماعيل ثابت عند التثبيت.
+
+الإصلاح المنفذ
+تم تعديل سكربت Inno V3 فقط واستبدال wildcard بقائمة صريحة:
+- dartjni.dll
+- flutter_windows.dll
+- sqlite3.dll
+- file_selector_windows_plugin.dll
+- share_plus_plugin.dll
+- speech_to_text_windows_plugin.dll
+- url_launcher_windows_plugin.dll
+
+لم يتغير كود Flutter أو أي منطق تطبيق أو Backend أو قاعدة بيانات أو إعدادات عملاء.
+
+بناء المثبت
+تم تجميع Setup V3 بنجاح بواسطة Inno Setup 6.7.4.
+المسار: D:\YASIN_WORKSHOP\RELEASES\2026-12-17-production-v3\windows\Yasin_Workshop_Windows_1.0.2_Production_Setup.exe
+الحجم: 12512885 بايت
+SHA-256: 813622387A6CCF5CED09832D2E2CB3A36D54D27EE64A11C52AD4716FB6A954A3
+ProductVersion: 1.0.2+3
+حالة التوقيع: NotSigned
+
+اختبار التثبيت المستقل
+تم التثبيت إلى: D:\YASIN_WORKSHOP\RELEASES\2026-12-17-production-v3\install-test
+رمز التثبيت: 0
+اختبار المحتوى:
+- dartjni.dll موجودة
+- flutter_windows.dll موجودة
+- sqlite3.dll موجودة
+- file_selector_windows_plugin.dll موجودة
+- share_plus_plugin.dll موجودة
+- speech_to_text_windows_plugin.dll موجودة
+- url_launcher_windows_plugin.dll موجودة
+
+تشغيل التطبيق
+تم تشغيل exe فعليًا من مجلد التثبيت المستقل وأكمل Process Running قبل إيقافه بعد الاختبار.
+لم تظهر شاشة مكتبة DLL مفقودة.
+
+عملاء
+فحص جلسة read-only وجد جلسة محفوظة، لكن /api/auth/session أعاد 403 و/api/customers أعاد 403 لنفس الجلسة.
+تعذر اعتماد نجاح تحميل العملاء؛ لم يُسجل أي عميل جديد ولم تُنفذ كتابة.
+
+المقارنة V2/V3
+V2 SHA-256: 729CC885D7251BBB2E3D1D21EA2137006F0ADC775D088CE98536BCAEAB9126B9
+V3 SHA-256: 813622387A6CCF5CED09832D2E2CB3A36D54D27EE64A11C52AD4716FB6A954A3
+الملفان مختلفان فعليًا.
+
+الحكم
+B — YASIN WORKSHOP V3 DLL PACKAGE VERIFIED, CUSTOMER LIVE LOAD NOT VERIFIED

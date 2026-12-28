@@ -1,0 +1,54 @@
+تقرير الإصدار الإنتاجي — معمل ياسين
+التاريخ: 2026-12-17
+
+Android
+- اسم الملف: Yasin_Workshop_1.0.0.apk
+- المسار: D:\YASIN_WORKSHOP\RELEASES\2026-12-17-final-production\android\Yasin_Workshop_1.0.0.apk
+- الحجم: 63069420 بايت (60.1 MiB تقريبا)
+- SHA256: 2C4DE76C7BD28ED5AA8F1A8E63F985785DF3DBBAA892FE597DE33D532E60996E
+- نتيجة البناء: نجح في 673.1 ثانية
+- applicationId: com.yasinworkshop.yasin_workshop_mobile
+- versionName: 1.0.0
+- versionCode: 1
+- التوقيع: تم التحقق من APK Signature Scheme v2؛ الشهادة هي Android Debug Certificate وليس production keystore.
+- بصمة شهادة debug القديمة والجديدة: 167d113fb6785bcae2d76ef7c48ab0f8634a86b1d3a980d9b1cc62e8c39cdfd5
+- بصمة التوقيع مطابقة لآرتيفكت app-release السابق، لذلك التوافق مع ذلك الآرتيفكت مثبت. لم تثبت توافقه مع تطبيق مثبّت سابق دون الحصول على certifacte الخاص به.
+- الأيقونة: Manifest يشير إلى android:icon=@0x7f0a0000. الموارد المضمّنة أعادت تسميتها بواسطة Android resource shrinking إلى 9w، yn، FS، RJ، o- وقدمت الأحجام 48 و72 و96 و144 و192 بكسل.
+- عنوان API: رابط البناء الصريح https://workshop.yasin-systems.com؛ الفحص الثنائي لـ libapp.so وجد النطاق الرسمي ولم يجد 127.0.0.1 أو 5200.
+- اختبار التثبيت: لم يُنفذ على هاتف للاحتفاظ بأي نسخة مثبتة وبياناتها.
+
+Windows
+- اسم EXE: Yasin_Workshop_1.0.0.exe
+- مسار EXE: D:\YASIN_WORKSHOP\RELEASES\2026-12-17-final-production\windows\Yasin_Workshop_1.0.0.exe
+- حجم EXE: 239104 بايت
+- SHA256 للـ EXE: 8F55EAEBCA1A92F547886EC4ABC404160C933BFFF51026AF4424B3278CCA9E8A
+- نتيجة بناء Windows: نجح في 185.4 ثانية
+- اسم Installer: Yasin_Workshop_Windows_1.0.0_Setup.exe
+- مسار Installer: D:\YASIN_WORKSHOP\RELEASES\2026-12-17-final-production\windows\Yasin_Workshop_Windows_1.0.0_Setup.exe
+- حجم Installer: 12513566 بايت (11.9 MiB تقريبا)
+- SHA256 للـ Installer: 7B9720E5266078778B70BFD6D4D43F99E0D7C86F46771CDEA2B57EF6903B169B
+- سكربت Inno Setup: D:\YASIN_WORKSHOP\RELEASES\2026-12-17-final-production\windows\Yasin_Workshop_Setup.iss
+- التثبيت المحدد: C:\Program Files\Yasin Workshop
+- الاختصارات: Start Menu وDesktop
+- الإزالة: Inno Setup Uninstaller ولا يحذف مجلدات AppData أو قواعد المستخدم.
+- الأيقونة: أيقونات الإطار 32x32 المستخرجة من ICO وEXE وSetup لها بصمة واحدة C8884DEB5B00DAC82C25019D14188A0E386AB1B97279E4733420A99004B43E56.
+- اختبار التثبيت: لم يُنفذ لتفادي طلب صلاحيات النظام والاستبدال فوق نسخة مستخدم دون موافقة ملكية مباشرة؛ لم تُشغّل أي قاعدة بيانات أو طابور مزامنة.
+
+النسخ القديمة
+- نسختا Android القديمتان محفوظتان داخل: D:\YASIN_WORKSHOP\RELEASES\2026-12-17-final-production\previous\android
+- إصدار Windows السابق محفوظ داخل: D:\YASIN_WORKSHOP\RELEASES\2026-12-17-final-production\previous\windows
+- لم ينفذ reset أو checkout أو clean أو حذف جماعي.
+
+السلامة والقيود
+- لم يتم تعديل Backend أو قاعدة البيانات السحابية أو Cloudflare أو Hetzner أو منطق التطبيق.
+- لم يتغير applicationId أو versionName أو versionCode أو إعدادات الربط السحابي.
+- لم يُنشأ مفتاح توقيع Android جديد.
+- لم تُحذف بيانات مستخدم أو قاعدة SQLite أو طابور مزامنة.
+- لم تُغلف قاعدة بيانات من build في Windows Installer؛ سكربت Inno يستثني .dart_tool ويغلف فقط EXE وDLL وnative_assets وdata assets.
+
+الحكم: B — PRODUCTION INSTALLERS BUILT — INSTALLATION NOT VERIFIED
+سبب الحكم: البناء والتغليف اكتملا، لكن التوقيع الإنتاجي غير متوفر، وAndroid APK موقّع بشهادة debug، ولم تُثبت التثبيت الآمن على جهاز أو Windows.
+
+توصية المالك: استبدال التوقيع بـ keystore إنتاجي معتمد قبل التوزيع، ثم إجراء اختبار تثبيت/تحديث آمن على نسخة أو جهاز معزول قبل تعميم الإصدار.
+
+كتب هذا التقرير المطور سعد — مدة تنفيذ هذا الأمر غير قابلة للقياس بشكل موثوق في الجلسة الحالية

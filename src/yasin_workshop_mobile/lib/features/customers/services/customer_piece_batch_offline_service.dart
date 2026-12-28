@@ -129,8 +129,8 @@ class CustomerPieceBatchOfflineService {
     );
     final normalizedPieces = pieces
         .map((piece) => LocalCustomerPieceRecord(
-              pieceId: piece['pieceId']?.toString().trim().isNotEmpty == true
-                  ? piece['pieceId'].toString().trim()
+                pieceId: (piece['pieceId'] ?? piece['id'] ?? piece['Id'])?.toString().trim().isNotEmpty == true
+                  ? (piece['pieceId'] ?? piece['id'] ?? piece['Id']).toString().trim()
                   : _newGuid(),
               batchId: batchId,
               customerId: customerId,
@@ -143,9 +143,11 @@ class CustomerPieceBatchOfflineService {
               isDelivered: piece['isDelivered'] == true || piece['IsDelivered'] == true,
               deliveredAt: DateTime.tryParse(piece['deliveredAt']?.toString() ?? piece['DeliveredAt']?.toString() ?? ''),
               deliveredBy: piece['deliveredBy']?.toString() ?? piece['DeliveredBy']?.toString(),
-              deliverySyncState: SyncState.synced,
+                deliverySyncState: piece['deliverySyncState'] == SyncState.pending.name
+                  ? SyncState.pending
+                  : SyncState.synced,
               deliveryIdempotencyKey: piece['deliveryIdempotencyKey']?.toString() ?? piece['DeliveryIdempotencyKey']?.toString(),
-              createdAt: now,
+              createdAt: DateTime.tryParse(piece['createdAt']?.toString() ?? piece['CreatedAt']?.toString() ?? '') ?? now,
             ))
         .where((piece) =>
             piece.pieceName.isNotEmpty && piece.pageNumber.isNotEmpty)
@@ -185,6 +187,134 @@ class CustomerPieceBatchOfflineService {
     return batches
         .expand((batch) => batch.pieces)
         .toList(growable: false);
+  }
+
+  Future<String?> getPieceVersion(String pieceId) =>
+      _store.readAppSetting('customer_piece_version:$pieceId');
+
+  Future<void> cachePieceVersions(List<Map<String, dynamic>> pieces) async {
+    for (final piece in pieces) {
+      final id = (piece['Id'] ?? piece['id'])?.toString();
+      final version = (piece['Version'] ?? piece['version'])?.toString();
+      if (id != null && id.isNotEmpty && version != null && version.isNotEmpty) {
+        await _store.saveAppSetting('customer_piece_version:$id', version);
+      }
+    }
+  }
+
+  Future<void> queuePieceCorrection({
+    required String customerId,
+    required String pieceId,
+    required String originalPieceName,
+    required String originalPageNumber,
+    required String expectedVersion,
+    required String pieceName,
+    required String pageNumber,
+    required String reason,
+    required String userName,
+  }) async {
+    final pending = await _store.getPendingOperations();
+    for (final operation in pending) {
+      if (operation.entityType != 'customer_piece_correction' ||
+          operation.entityId != customerId) {
+        continue;
+      }
+      final payload = jsonDecode(operation.payload) as Map<String, dynamic>;
+      if (payload['pieceId'] == pieceId) {
+        throw StateError('يوجد تصحيح لهذه القطعة بانتظار المزامنة.');
+      }
+    }
+    final operationId = _newGuid();
+    await _store.saveOutboxOperation(SyncOutboxOperation(
+      operationId: operationId,
+      entityType: 'customer_piece_correction',
+      entityId: customerId,
+      operationType: SyncOperationType.update,
+      payload: jsonEncode({
+        'pieceId': pieceId,
+        'originalPieceName': originalPieceName,
+        'originalPageNumber': originalPageNumber,
+        'expectedVersion': expectedVersion,
+        'pieceName': pieceName,
+        'pageNumber': pageNumber,
+        'reason': reason,
+        'userName': userName,
+      }),
+      createdAt: DateTime.now().toUtc(),
+      attemptCount: 0,
+      syncState: SyncState.pending,
+      idempotencyKey: operationId,
+    ));
+  }
+
+  Future<int> pushPendingPieceCorrections({
+    required String customerId,
+    required String baseUrl,
+    required String authToken,
+    required String userName,
+    required http.Client client,
+  }) async {
+    final pending = await _store.getPendingOperations();
+    var pushed = 0;
+    for (final operation in pending) {
+      if (operation.entityType != 'customer_piece_correction' ||
+          operation.entityId != customerId) {
+        continue;
+      }
+      final payload = jsonDecode(operation.payload) as Map<String, dynamic>;
+      if (payload['userName'] != userName) continue;
+      final response = await client.patch(
+        Uri.parse('$baseUrl/api/customers/$customerId/pieces/${payload['pieceId']}'),
+        headers: {
+          'Content-Type': 'application/json',
+          if (authToken.isNotEmpty)
+            'Authorization': 'Bearer $authToken'
+          else
+            'X-User-Name': userName,
+        },
+        body: jsonEncode({
+          'originalPieceName': payload['originalPieceName'],
+          'originalPageNumber': payload['originalPageNumber'],
+          'expectedVersion': payload['expectedVersion'],
+          'pieceName': payload['pieceName'],
+          'pageNumber': payload['pageNumber'],
+          'reason': payload['reason'],
+          'idempotencyKey': operation.idempotencyKey,
+        }),
+      ).timeout(const Duration(seconds: 8));
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        final decoded = jsonDecode(response.body);
+        if (decoded is! Map<String, dynamic>) {
+          throw const FormatException('استجابة تصحيح القطعة غير صالحة.');
+        }
+        final resultPiece = decoded['piece'] ?? decoded['Piece'];
+        final version = (decoded['version'] ?? decoded['Version'])?.toString();
+        if (resultPiece is! Map<String, dynamic>) {
+          throw const FormatException('استجابة تصحيح القطعة غير صالحة.');
+        }
+        final resultId = (resultPiece['id'] ?? resultPiece['Id'])?.toString();
+        final resultName = (resultPiece['pieceName'] ?? resultPiece['PieceName'])?.toString();
+        final resultPage = (resultPiece['pageNumber'] ?? resultPiece['PageNumber'])?.toString();
+        if (resultId != payload['pieceId'] || resultName == null || resultPage == null || version == null || version.isEmpty) {
+          throw const FormatException('استجابة تصحيح القطعة غير صالحة.');
+        }
+        await _store.updateLocalCustomerPieceDetails(
+          resultId!, pieceName: resultName, pageNumber: resultPage,
+        );
+        await _store.saveAppSetting('customer_piece_version:$resultId', version);
+        await _store.updateOutboxOperationState(operation.operationId, SyncState.synced);
+        pushed++;
+      } else if (response.statusCode == 409) {
+        await _store.updateOutboxOperationState(operation.operationId, SyncState.conflict, lastError: response.body);
+        throw StateError('تعارض التصحيح مع بيانات أحدث. حدّث القطع وأعد المحاولة.');
+      } else if (response.statusCode >= 400 && response.statusCode < 500) {
+        await _store.updateOutboxOperationState(operation.operationId, SyncState.failed, lastError: response.body);
+        throw StateError('رُفض التصحيح. تحقق من الصلاحية والبيانات.');
+      } else {
+        throw StateError('تعذر اعتماد التصحيح؛ سيبقى بانتظار المزامنة.');
+      }
+    }
+    return pushed;
   }
 
   Future<List<LocalCustomerPieceRecord>> markPiecesDeliveredOffline({
@@ -586,6 +716,28 @@ class CustomerPieceBatchOfflineService {
           ? piecesPayload.whereType<Map<String, dynamic>>().toList(growable: false)
           : const <Map<String, dynamic>>[];
 
+      final localBatches = await getLocalPieceBatches(customerId);
+      final pendingDeliveries = <String, LocalCustomerPieceRecord>{
+        for (final batch in localBatches)
+          for (final piece in batch.pieces)
+            if (piece.deliverySyncState == SyncState.pending ||
+                piece.deliverySyncState == SyncState.syncing)
+              piece.pieceId: piece,
+      };
+      final mergedPieces = pieces.map((piece) {
+        final id = (piece['id'] ?? piece['Id'] ?? piece['pieceId'])?.toString();
+        final pending = pendingDeliveries[id];
+        if (pending == null) return piece;
+        return <String, dynamic>{
+          ...piece,
+          'isDelivered': pending.isDelivered,
+          'deliveredAt': pending.deliveredAt?.toIso8601String(),
+          'deliveredBy': pending.deliveredBy,
+          'deliverySyncState': SyncState.pending.name,
+          'deliveryIdempotencyKey': pending.deliveryIdempotencyKey,
+        };
+      }).toList(growable: false);
+
       await savePieceBatchSynced(
         batchId: batchId,
         customerId: customerId,
@@ -593,11 +745,18 @@ class CustomerPieceBatchOfflineService {
         operationDate: operationDate,
         appliedUnitPrice: appliedUnitPrice,
         currency: currency,
-        pieces: pieces,
+        pieces: mergedPieces,
         monthlyPriceId: payload['monthlyPriceId']?.toString(),
         notes: notes,
         createdBy: 'server',
       );
+      final version = item['version']?.toString();
+      if (version != null && version.isNotEmpty) {
+        await cachePieceVersions(pieces.map((piece) => {
+          ...piece,
+          'version': version.endsWith('Z') ? version.substring(0, version.length - 1) : version,
+        }).toList(growable: false));
+      }
       pulled += 1;
     }
 

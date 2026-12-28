@@ -504,6 +504,7 @@ public static class CustomerOperationalEndpoints
             foreach (var payment in payments)
             {
                 var currency = await ResolveCustomerCurrencyAsync(dbContext, id, payment.OperationDate, cancellationToken);
+                var correction = await service.ReadCorrectionStateAsync(payment, cancellationToken);
                 response.Add(new
                 {
                     payment.Id,
@@ -511,10 +512,11 @@ public static class CustomerOperationalEndpoints
                     payment.OperationDate,
                     payment.Year,
                     payment.Month,
-                    payment.Amount,
-                    payment.PaymentMethod,
-                    payment.Reference,
-                    payment.Notes,
+                    correction.Amount,
+                    correction.PaymentMethod,
+                    correction.Reference,
+                    correction.Notes,
+                    correction.Version,
                     payment.Status,
                     Currency = currency,
                     payment.CreatedBy,
@@ -523,6 +525,31 @@ public static class CustomerOperationalEndpoints
                 });
             }
             return Results.Ok(response);
+        });
+
+        app.MapPatch("/api/customers/{id:guid}/payments/{paymentId:guid}", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid id, Guid paymentId, CorrectCustomerPaymentInput input, CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "customers.write", cancellationToken);
+            var paymentAuth = await userSecurityService.AuthorizeAsync(httpContext, UserSecurityService.CustomerPaymentsCreatePermission, false, cancellationToken);
+            if (!auth.IsAuthorized || !paymentAuth.IsAuthorized) return Results.Forbid();
+            var service = new CustomerPaymentService(dbContext);
+            var result = await service.CorrectAsync(new CorrectCustomerPaymentRequest
+            {
+                CustomerId = id, PaymentId = paymentId, ExpectedVersion = input.ExpectedVersion, Amount = input.Amount,
+                PaymentMethod = input.PaymentMethod, Reference = input.Reference, Notes = input.Notes,
+                Reason = input.Reason, ActorUserName = auth.UserName, IdempotencyKey = input.IdempotencyKey
+            }, cancellationToken);
+            if (!result.IsSuccess)
+            {
+                return result.ResultCode switch
+                {
+                    "not-found" => Results.NotFound(new { result.ResultCode }),
+                    "conflict" => Results.Conflict(new { result.ResultCode }),
+                    _ => Results.BadRequest(new { result.ResultCode })
+                };
+            }
+            var state = await service.ReadCorrectionStateAsync(result.Payment!, cancellationToken);
+            return Results.Ok(new { result.ResultCode, result.Payment!.Id, state.Amount, state.PaymentMethod, state.Reference, state.Notes, state.Version });
         });
 
         app.MapGet("/api/revenue/piece-summary", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, CancellationToken cancellationToken) =>
@@ -581,8 +608,44 @@ public static class CustomerOperationalEndpoints
                 piece.IsDelivered,
                 piece.DeliveredAt,
                 piece.DeliveredBy,
-                piece.CreatedAt
+                piece.CreatedAt,
+                Version = CustomerPieceBatchService.GetPieceCorrectionVersion(piece.Batch)
             }));
+        });
+
+        app.MapPatch("/api/customers/{id:guid}/pieces/{pieceId:guid}", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, Guid id, Guid pieceId, CorrectCustomerPieceInput input, CancellationToken cancellationToken) =>
+        {
+            var auth = await AuthorizeAsync(httpContext, dbContext, userSecurityService, "customers.write", cancellationToken);
+            var actionAuth = await userSecurityService.AuthorizeAsync(httpContext, UserSecurityService.CustomerPieceBatchesCreatePermission, false, cancellationToken);
+            if (!auth.IsAuthorized || !actionAuth.IsAuthorized)
+            {
+                return Results.Forbid();
+            }
+
+            var result = await new CustomerPieceBatchService(dbContext).CorrectPieceAsync(new CorrectCustomerPieceRequest
+            {
+                CustomerId = id,
+                PieceId = pieceId,
+                OriginalPieceName = input.OriginalPieceName,
+                OriginalPageNumber = input.OriginalPageNumber,
+                ExpectedVersion = input.ExpectedVersion,
+                PieceName = input.PieceName,
+                PageNumber = input.PageNumber,
+                Reason = input.Reason,
+                IdempotencyKey = input.IdempotencyKey,
+                ActorUserName = auth.UserName
+            }, cancellationToken);
+
+            if (!result.IsSuccess)
+            {
+                return result.ResultCode switch
+                {
+                    "not-found" => Results.NotFound(new { result.ResultCode }),
+                    "conflict" => Results.Conflict(new { result.ResultCode }),
+                    _ => Results.BadRequest(new { result.ResultCode })
+                };
+            }
+            return Results.Ok(new { result.ResultCode, Version = CustomerPieceBatchService.GetPieceCorrectionVersion(result.Piece!.Batch), Piece = new { result.Piece.Id, result.Piece.PieceName, result.Piece.PageNumber } });
         });
 
         app.MapPost("/api/customers/{id:guid}/pieces/deliver", async (HttpContext httpContext, YasinWorkshopDbContext dbContext, UserSecurityService userSecurityService, MessagingAutomationService messagingAutomation, Guid id, DeliverCustomerPiecesInput input, CancellationToken cancellationToken) =>
@@ -892,6 +955,17 @@ public static class CustomerOperationalEndpoints
         public string? IdempotencyKey { get; init; }
     }
 
+    public sealed record CorrectCustomerPieceInput
+    {
+        public string OriginalPieceName { get; init; } = string.Empty;
+        public string OriginalPageNumber { get; init; } = string.Empty;
+        public string ExpectedVersion { get; init; } = string.Empty;
+        public string PieceName { get; init; } = string.Empty;
+        public string PageNumber { get; init; } = string.Empty;
+        public string Reason { get; init; } = string.Empty;
+        public string IdempotencyKey { get; init; } = string.Empty;
+    }
+
     public sealed record DeliverCustomerPiecesInput
     {
         public List<Guid> PieceIds { get; init; } = new();
@@ -906,6 +980,17 @@ public static class CustomerOperationalEndpoints
         public string? Reference { get; init; }
         public string? Notes { get; init; }
         public string? IdempotencyKey { get; init; }
+    }
+
+    public sealed record CorrectCustomerPaymentInput
+    {
+        public string ExpectedVersion { get; init; } = string.Empty;
+        public decimal Amount { get; init; }
+        public string? PaymentMethod { get; init; }
+        public string? Reference { get; init; }
+        public string? Notes { get; init; }
+        public string Reason { get; init; } = string.Empty;
+        public string IdempotencyKey { get; init; } = string.Empty;
     }
 
     public sealed record CreateCustomerPieceBatchInput

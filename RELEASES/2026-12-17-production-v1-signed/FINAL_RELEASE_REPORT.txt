@@ -1,0 +1,77 @@
+تقرير الإصدار النهائي — المهمة 17
+التاريخ: 2026-12-17
+
+ANDROID
+- إصدار التطبيق: 1.0.0+1
+- applicationId: com.yasinworkshop.yasin_workshop_mobile
+- ملف APK: D:\YASIN_WORKSHOP\RELEASES\2026-12-17-production-v1-signed\android\Yasin_Workshop_1.0.0_ProductionSigned_v1.apk
+- الحجم: 63069420 بايت (تقريبا 60.1 MiB)
+- SHA256: DF581770D37F46C3A3BE63EE17989AEB2427FE2145510B8F521B2B6C700D09C3
+- حالة البناء: نجح في 101.9 ثانية
+- حالة التوقيع: Production keystore، RSA 4096، APK Signature Scheme v2
+- DN الشهادة: CN=Yasin Workshop, OU=Production, O=Yasin Workshop, L=Riyadh, C=SA
+- بصمة شهادة Android SHA-256: 7E44CBED652A3BA90A195C2220455DD17B6EAD1595EEB0DA6A2D3E3BA3440B16
+- بصمة شهادة Android SHA-1: F839D71A4AD0125F52DF20E46E6960AF20A4A401
+- تم التحقق من APK بصير apksigner؛ لا توجد شهادة Debug في APK الجديد.
+- الأيقونة: Manifest يشير إلى android:icon=@0x7f0a0000؛ الموارد المضمّنة في الأحجام 48 و72 و96 و144 و192 بكسل.
+- عنوان API المدمج: https://workshop.yasin-systems.com
+- لا توجد سلسلة فعالة 127.0.0.1 أو 5200 داخل libapp.so arm64-v8a.
+- Min SDK: 24؛ Target SDK: 36.
+- لم يُشغل التطبيق ولم يُنفذ تثبيت على هاتف.
+
+توقيع Android والترقية
+- المفتاح السابق في الإصدار السابق كان شهادة Android Debug بصمة SHA-256 167D113FB6785BCAE2D76EF7C48AB0F8634A86B1D3A980D9B1CC62E8C39CDFD5.
+- APK الجديد يشهد بمفتاح إنتاجي مختلف، بصمة الشهادة 7E44CBED652A3BA90A195C2220455DD17B6EAD1595EEB0DA6A2D3E3BA3440B16.
+- Android لن يسمح بالترقية المباشرة فوق تطبيق مثبّت بمفتاح مختلف.
+- المسار الآمن: لا تحذف التطبيق أو بياناته؛ انتظر تأمين مزامنة سحابية كاملة، اعمل نسخة مستقلة عن مسار البيانات المحلية إذا كان متاحًا، واسأل المالك قبل إزالة التثبيت القديم أو استخدام قناة تحديث جديدة.
+
+ANDROID KEY STORAGE
+- Keystore: D:\YASIN_WORKSHOP_SIGNING\android\yasin-workshop-release.keystore
+- Backup: D:\YASIN_WORKSHOP_SIGNING\android\backup\yasin-workshop-release-2026-12-17.keystore
+- Keystore SHA-256: 420F96B5987C2447F7AEDEB2D2890591763794A4DD6D00155C54A6D2A1EB0A3B
+- كلمة المرور مشفرة DPAPI لمستخدم Windows الحالي ولا توجد في المشروع أو المستودع أو تقرير الإصدار.
+- Manifest: D:\YASIN_WORKSHOP_SIGNING\android\signing-manifest.txt
+
+WINDOWS
+- EXE: D:\YASIN_WORKSHOP\RELEASES\2026-12-17-production-v1-signed\windows\Yasin_Workshop_1.0.0_ProductionWindows.exe
+- حجم EXE: 239104 بايت
+- SHA256 EXE: 8F55EAEBCA1A92F547886EC4ABC404160C933BFFF51026AF4424B3278CCA9E8A
+- Setup: D:\YASIN_WORKSHOP\RELEASES\2026-12-17-production-v1-signed\windows\Yasin_Workshop_Windows_1.0.0_Production_Setup.exe
+- حجم Setup: 12513585 بايت
+- SHA256 Setup: 8699146044E9C630752BD03F1AA4E897215633C297B749FE6A3468C75ABB41CD
+- سكربت Inno: D:\YASIN_WORKSHOP\RELEASES\2026-12-17-production-v1-signed\windows\Yasin_Workshop_Production_Setup.iss
+- Inno Setup: 6.7.4
+- مسار التثبيت الافتراضي: C:\Program Files\Yasin Workshop
+- الاختصارات: Start Menu وDesktop
+- الإزالة: Inno Setup Uninstaller؛ السكربت لا يطلب حذف AppData أو قواعد SQLite المحلية.
+- حالة توقيع Windows: NotSigned للـ EXE وللمثبت.
+- سبب عدم التوقيع: لا توجد شهادة Code Signing موثوقة تملكها «معمل ياسين» ولا شهادة مناسبة خارج self-signed/local services.
+- لم تُنشأ شهادة ذاتية ولم تُضاف أي شهادة إلى جذور الثقة ولم تُعطل حماية Windows أو SmartScreen.
+- الأيقونة مطابقة لبكسل إطار 32×32: عدد الاختلافات مع المصدر 0 في EXE ومع Setup 0.
+
+STATIC VERIFICATION
+- Flutter analyze: اكتمل بـ 0 أخطاء و0 تحذيرات و18 معلومات تعليمية مرتبطة بـ Flutter 3.50 وواجهات Material الحالية.
+- Flutter build Android: نجح.
+- Flutter build Windows: نجح.
+- Inno Setup compile: نجح.
+- APK signature: الإنتاجي الجديد صالح بـ APK v2.
+- applicationId ورقم الإصدار: صالحان.
+- النطاق: https://workshop.yasin-systems.com.
+- Windows EXE وSetup ليسا موقّعين موثوقًا.
+- لم تُغلف قواعد بيانات المستخدمين؛ سكربت Inno يستثني .dart_tool ويغلف فقط EXE وDLL وnative assets وبيانات data اللازمة.
+
+PROTECTION AND LIVE STATUS
+- التعديل المصدر الوحيد داخل المشروع هو إعداد التوقيع في android/app/build.gradle.kts؛ لم تتغير واجهات Flutter أو Backend أو قواعد البيانات أو عقود الاتصال.
+- لم يُعدل Backend أو قاعدة البيانات أو Cloudflare أو Hetzner أو وظائف التطبيق.
+- لم يتغير applicationId أو رقم الإصدار أو إعداد النطاق أو منطق Offline First أو المزامنة.
+- لم تُحذف النسخ السابقة أو بيانات المستخدمين.
+- لم تُنشأ مفاتيح أو حذف مفاتيح دون موافقة؛ أُنشئ مفتاح إنتاجي بعد إثبات عدم وجود مفتاح إنتاجي معروف سابقا.
+- لم يُنفذ تثبيت Android ولا Windows ولم تُشغل التطبيق.
+- الاختبار الحي وآلية الترقية عبر الجهاز المالك والكمبيوتر بقيان بانتظار ياسين.
+
+FINAL VERDICT
+A — YASIN WORKSHOP FINAL INSTALLERS BUILT AND STATIC VERIFIED — LIVE INSTALL PENDING
+
+توصية مهنية: استخدم APK الجديد كسوق توزيع مدرج بمفتاح الإنتاج، ولا تحاول تثبيته فوق نسخة Debug القديمة قبل تأكيد مسار البيانات والنسخة المستقبلة. Windows مناسب للتسليم كملف اختبار وسيظهر تحذير ناشر غير معروف حتى توفر شهادة Code Signing موثوقة ومعتمدة.
+
+كتب هذا التقرير المطور سعد — مدة تنفيذ هذا الأمر غير قابلة للقياس بشكل موثوق في الجلسة الحالية

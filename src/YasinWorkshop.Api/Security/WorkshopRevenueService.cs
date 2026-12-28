@@ -44,14 +44,14 @@ public sealed class WorkshopRevenueService
 
         var payments = await _dbContext.FinancialPostings
             .AsNoTracking()
-            .Where(x => x.PostingType == "CustomerPayment" && x.Status == "Posted")
+            .Where(x => (x.PostingType == "CustomerPayment" || x.PostingType == "CustomerPaymentCorrection") && x.Status == "Posted")
             .ToListAsync(cancellationToken);
 
         var totalPieces = pieces.Count;
         var deliveredPieces = pieces.Count(x => x.IsDelivered);
         var remainingUndeliveredPieces = pieces.Count(x => !x.IsDelivered);
         var totalPieceValue = Round(pieces.Sum(x => x.AppliedUnitPrice));
-        var totalPaid = Round(payments.Sum(x => x.Amount));
+        var totalPaid = Round(payments.Sum(PaymentAmount));
 
         var pieceMonths = pieces
             .GroupBy(x => new { x.OperationDate.Year, x.OperationDate.Month })
@@ -62,7 +62,7 @@ public sealed class WorkshopRevenueService
                 var pieceValue = Round(group.Sum(x => x.AppliedUnitPrice));
                 var paid = Round(payments
                     .Where(x => x.Year == year && x.Month == month)
-                    .Sum(x => x.Amount));
+                    .Sum(PaymentAmount));
                 var prices = group.Select(x => x.AppliedUnitPrice).Distinct().OrderBy(x => x).ToList();
 
                 return new WorkshopRevenueMonthSummary
@@ -88,7 +88,7 @@ public sealed class WorkshopRevenueService
         {
             var paid = Round(payments
                 .Where(x => x.Year == paymentMonth.Year && x.Month == paymentMonth.Month)
-                .Sum(x => x.Amount));
+                .Sum(PaymentAmount));
             pieceMonths.Add(new WorkshopRevenueMonthSummary
             {
                 Year = paymentMonth.Year,
@@ -116,6 +116,10 @@ public sealed class WorkshopRevenueService
                 .ToList()
         };
     }
+
+    private static decimal PaymentAmount(FinancialPosting posting) =>
+        posting.PostingType == "CustomerPaymentCorrection" && string.Equals(posting.Direction, "Debit", StringComparison.OrdinalIgnoreCase)
+            ? -posting.Amount : posting.Amount;
 
     private static decimal Round(decimal value)
     {

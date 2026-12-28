@@ -116,8 +116,8 @@ class EmployeeOfflineService {
         'employeeType': employee.employeeType,
         'status': employee.status,
         'isArchived': employee.isArchived,
-        'startDate': employee.startDate?.toUtc().toIso8601String(),
-        'endDate': employee.endDate?.toUtc().toIso8601String(),
+        'startDate': employeeDateOnly(employee.startDate),
+        'endDate': employeeDateOnly(employee.endDate),
         'notes': employee.notes,
         'pieceUnitRate': draft.pieceUnitRate,
         'createdAt': employee.createdAt?.toUtc().toIso8601String(),
@@ -143,8 +143,8 @@ class EmployeeOfflineService {
         'employeeType': employee.employeeType,
         'status': employee.status,
         'isArchived': employee.isArchived,
-        'startDate': employee.startDate?.toUtc().toIso8601String(),
-        'endDate': employee.endDate?.toUtc().toIso8601String(),
+        'startDate': employeeDateOnly(employee.startDate),
+        'endDate': employeeDateOnly(employee.endDate),
         'notes': employee.notes,
         'pieceUnitRate': draft.pieceUnitRate,
       },
@@ -186,8 +186,8 @@ class EmployeeOfflineService {
       'employeeType': draft.employeeType,
       'status': draft.status,
       'isArchived': draft.isArchived,
-      'startDate': draft.startDate?.toUtc().toIso8601String(),
-      'endDate': draft.endDate?.toUtc().toIso8601String(),
+      'startDate': employeeDateOnly(draft.startDate),
+      'endDate': employeeDateOnly(draft.endDate),
       'notes': draft.notes,
       'pieceUnitRate': draft.pieceUnitRate,
       'updatedAt': now.toIso8601String(),
@@ -239,8 +239,11 @@ class EmployeeOfflineService {
     final clientToUse = client ?? http.Client();
     final operations = await _foundation.getPendingOperations(entityType: 'employee');
     var syncCount = 0;
+    final blockedEmployeeIds = <String>{};
 
     for (final operation in operations) {
+      if (blockedEmployeeIds.contains(operation.entityId)) continue;
+      if (await _store.hasEarlierUnresolvedOperation(operation)) continue;
       final payloadMap = jsonDecode(operation.payload) as Map<String, dynamic>;
       final requestBody = {
         'operationId': _newGuid(),
@@ -269,14 +272,17 @@ class EmployeeOfflineService {
 
       if (response.statusCode >= 200 && response.statusCode < 300) {
         await _store.deleteOutboxOperation(operation.operationId);
-        final employeeCode = payloadMap['employeeCode']?.toString() ?? '';
-        await _store.saveLocalEntity(
-          'employee',
-          employeeCode,
-          payloadMap,
-          id: operation.entityId,
-          syncState: SyncState.synced,
-        );
+        final remaining = await _foundation.getPendingOperations(entityType: 'employee');
+        if (!remaining.any((item) => item.entityId == operation.entityId)) {
+          final employeeCode = payloadMap['employeeCode']?.toString() ?? '';
+          await _store.saveLocalEntity(
+            'employee',
+            employeeCode,
+            payloadMap,
+            id: operation.entityId,
+            syncState: SyncState.synced,
+          );
+        }
         syncCount += 1;
       } else {
         await _foundation.updateOperationState(
@@ -284,6 +290,7 @@ class EmployeeOfflineService {
           response.statusCode == 409 ? SyncState.conflict : SyncState.failed,
           lastError: response.body,
         );
+        blockedEmployeeIds.add(operation.entityId);
       }
     }
 

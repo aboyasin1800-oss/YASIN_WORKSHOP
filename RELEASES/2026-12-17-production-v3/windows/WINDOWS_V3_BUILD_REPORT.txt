@@ -1,0 +1,38 @@
+YASIN WORKSHOP — WINDOWS V3 BUILD REPORT
+التاريخ: 2026-12-17
+الإصدار: 1.0.2+3
+مسار الكود: D:\YASIN_WORKSHOP\src\yasin_workshop_mobile
+النطاق: https://workshop.yasin-systems.com
+
+نتيجة البناء
+- Flutter Windows Release نجح برمز خروج 0.
+- exe المنتج يحمل ProductVersion/FileVersion: 1.0.2+3.
+- exe حجم: 239104 بايت.
+- exe SHA-256: AB1495D6E6ADD6D5EA221A58A47AB624F4672134C9CC87A2A7016FFE9FD7DF06.
+
+المثبت
+- المسار: D:\YASIN_WORKSHOP\RELEASES\2026-12-17-production-v3\windows\Yasin_Workshop_Windows_1.0.2_Production_Setup.exe
+- الحجم: 12512885 بايت.
+- SHA-256: 813622387A6CCF5CED09832D2E2CB3A36D54D27EE64A11C52AD4716FB6A954A3.
+- Setup ProductVersion: 1.0.2+3.
+- Inno Setup نجح ونتج ملف تثبيت حقيقيًا.
+- حالة التوقيع: NotSigned؛ لا توجد شهادة Code Signing موثوقة متاحة.
+
+اختلاف V2/V3
+- V2 Setup SHA-256: 729CC885D7251BBB2E3D1D21EA2137006F0ADC775D088CE98536BCAEAB9126B9.
+- V3 Setup SHA-256: 813622387A6CCF5CED09832D2E2CB3A36D54D27EE64A11C52AD4716FB6A954A3.
+- البصمتان مختلفتان والأحجام مختلفة؛ V3 ليس نسخة مكررة من V2.
+
+تشغيل وتحميل العملاء
+- تم تشغيل exe V3 مباشرةً دون تثبيت أو حذف بيانات.
+- فحص read-only للجلسة المحفوظة وجد session token موجودًا.
+- /api/auth/session أعاد 403.
+- /api/customers أعاد 403 لنفس الجلسة.
+- لذلك لم يُعتمد تحميل قائمة العملاء بنجاح ولم يُعلن إصلاح المشكلة.
+
+الحماية والتغييرات
+- لم يُعدل Backend أو Hetzner أو قاعدة البيانات أو تطبيق Android أو الصلاحيات أو القوالب أو GitHub.
+- تم تغيير pubspec إلى 1.0.2+3 فقط لسجل إصدار Windows، ولم تُنفذ إعادة بناء Android.
+
+الحكم
+B — YASIN WORKSHOP WINDOWS V3 BUILT AND PACKAGED; CUSTOMER LIVE LOAD NOT VERIFIED

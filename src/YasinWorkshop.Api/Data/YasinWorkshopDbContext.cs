@@ -18,6 +18,7 @@ public sealed class YasinWorkshopDbContext : DbContext
     public DbSet<FinancialPosting> FinancialPostings => Set<FinancialPosting>();
     public DbSet<Customer> Customers => Set<Customer>();
     public DbSet<Employee> Employees => Set<Employee>();
+    public DbSet<EmployeeEmploymentPeriod> EmployeeEmploymentPeriods => Set<EmployeeEmploymentPeriod>();
     public DbSet<EmployeeMonthlyCompensation> EmployeeMonthlyCompensations => Set<EmployeeMonthlyCompensation>();
     public DbSet<EmployeeProductionEntry> EmployeeProductionEntries => Set<EmployeeProductionEntry>();
     public DbSet<EmployeeExpense> EmployeeExpenses => Set<EmployeeExpense>();
@@ -25,6 +26,7 @@ public sealed class YasinWorkshopDbContext : DbContext
     public DbSet<EmployeeSettlementAllocation> EmployeeSettlementAllocations => Set<EmployeeSettlementAllocation>();
     public DbSet<EmployeeDebt> EmployeeDebts => Set<EmployeeDebt>();
     public DbSet<EmployeeDebtRecovery> EmployeeDebtRecoveries => Set<EmployeeDebtRecovery>();
+    public DbSet<EmployeeDebtRecoveryReversal> EmployeeDebtRecoveryReversals => Set<EmployeeDebtRecoveryReversal>();
     public DbSet<Supplier> Suppliers => Set<Supplier>();
     public DbSet<SupplierInvoice> SupplierInvoices => Set<SupplierInvoice>();
     public DbSet<SupplierInvoiceLine> SupplierInvoiceLines => Set<SupplierInvoiceLine>();
@@ -255,6 +257,21 @@ public sealed class YasinWorkshopDbContext : DbContext
             entity.HasIndex(x => x.EmployeeType);
         });
 
+        modelBuilder.Entity<EmployeeEmploymentPeriod>(entity =>
+        {
+            entity.ToTable("employee_employment_periods", table =>
+            {
+                table.HasCheckConstraint("CK_employee_employment_periods_Dates", "[EndDate] IS NULL OR [EndDate] >= [StartDate]");
+                table.UseSqlOutputClause(false);
+            });
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.StartDate).HasColumnType("date").IsRequired();
+            entity.Property(x => x.EndDate).HasColumnType("date");
+            entity.HasOne(x => x.Employee).WithMany().HasForeignKey(x => x.EmployeeId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(x => new { x.EmployeeId, x.StartDate }).IsUnique();
+            entity.HasIndex(x => x.EmployeeId).IsUnique().HasFilter("[EndDate] IS NULL");
+        });
+
         modelBuilder.Entity<EmployeeMonthlyCompensation>(entity =>
         {
             entity.ToTable("employee_monthly_compensations");
@@ -345,7 +362,7 @@ public sealed class YasinWorkshopDbContext : DbContext
             entity.Property(x => x.CreatedBy).HasMaxLength(128).IsRequired();
             entity.Property(x => x.Notes).HasColumnType("nvarchar(max)");
             entity.HasIndex(x => x.SettlementId);
-            entity.HasIndex(x => new { x.EmployeeId, x.SourceType, x.SourceReference }).IsUnique();
+            entity.HasIndex(x => new { x.EmployeeId, x.SourceType, x.SourceReference, x.SettlementId }).IsUnique();
             entity.HasOne(x => x.Settlement)
                 .WithMany(x => x.Allocations)
                 .HasForeignKey(x => x.SettlementId)
@@ -395,6 +412,18 @@ public sealed class YasinWorkshopDbContext : DbContext
                 .WithMany(x => x.DebtRecoveries)
                 .HasForeignKey(x => x.EmployeeId)
                 .OnDelete(DeleteBehavior.NoAction);
+        });
+
+        modelBuilder.Entity<EmployeeDebtRecoveryReversal>(entity =>
+        {
+            entity.ToTable("employee_debt_recovery_reversals", table => table.HasCheckConstraint("CK_employee_debt_recovery_reversals_Amount", "[Amount] > 0"));
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Amount).HasColumnType("decimal(18,4)").IsRequired();
+            entity.Property(x => x.Reason).HasMaxLength(512).IsRequired();
+            entity.Property(x => x.CreatedBy).HasMaxLength(128).IsRequired();
+            entity.Property(x => x.CreatedAt).HasColumnType("datetime2").IsRequired();
+            entity.HasIndex(x => x.RecoveryId).IsUnique();
+            entity.HasOne(x => x.Recovery).WithMany().HasForeignKey(x => x.RecoveryId).OnDelete(DeleteBehavior.NoAction);
         });
 
         modelBuilder.Entity<Supplier>(entity =>
@@ -833,6 +862,15 @@ public sealed class Employee
     public ICollection<EmployeeDebtRecovery> DebtRecoveries { get; set; } = new List<EmployeeDebtRecovery>();
 }
 
+public sealed class EmployeeEmploymentPeriod
+{
+    public Guid Id { get; set; }
+    public Guid EmployeeId { get; set; }
+    public DateTime StartDate { get; set; }
+    public DateTime? EndDate { get; set; }
+    public Employee Employee { get; set; } = null!;
+}
+
 public sealed class EmployeeMonthlyCompensation
 {
     public Guid Id { get; set; }
@@ -942,6 +980,17 @@ public sealed class EmployeeDebtRecovery
     public string? Notes { get; set; }
     public Employee Employee { get; set; } = null!;
     public EmployeeDebt Debt { get; set; } = null!;
+}
+
+public sealed class EmployeeDebtRecoveryReversal
+{
+    public Guid Id { get; set; }
+    public Guid RecoveryId { get; set; }
+    public decimal Amount { get; set; }
+    public string Reason { get; set; } = string.Empty;
+    public string CreatedBy { get; set; } = string.Empty;
+    public DateTime CreatedAt { get; set; }
+    public EmployeeDebtRecovery Recovery { get; set; } = null!;
 }
 
 public sealed class Supplier

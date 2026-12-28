@@ -8,6 +8,7 @@ import 'package:yasin_workshop_mobile/core/offline/sync_models.dart';
 import 'package:yasin_workshop_mobile/features/customers/services/customer_offline_service.dart';
 import 'package:yasin_workshop_mobile/features/customers/services/customer_monthly_price_offline_service.dart';
 import 'package:yasin_workshop_mobile/features/customers/services/customer_piece_batch_offline_service.dart';
+import 'package:yasin_workshop_mobile/features/customers/services/customer_payment_offline_service.dart';
 
 class _FakeClient extends http.BaseClient {
   _FakeClient(this._responseBody);
@@ -21,8 +22,172 @@ class _FakeClient extends http.BaseClient {
   }
 }
 
+class _ConflictClient extends http.BaseClient {
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    return http.StreamedResponse(Stream.value(utf8.encode('conflict')), 409);
+  }
+}
+
 void main() {
   group('offline-first customer store', () {
+    test('customer payment correction queues and syncs once after restart', () async {
+      final path = await LocalSqliteStore.createTestDatabasePath();
+      final store = LocalSqliteStore(databasePath: path);
+      final service = CustomerPaymentOfflineService(store: store);
+      await service.cacheOfficialPayments('customer-1', 'owner', [
+        {'Id': 'payment-1', 'Amount': 100, 'Version': 'version-1'},
+      ]);
+      await service.queuePaymentCorrection(
+        customerId: 'customer-1', paymentId: 'payment-1', expectedVersion: 'version-1',
+        amount: 70, reason: 'wrong amount', userName: 'owner',
+      );
+      expect((await service.getCachedOfficialPayments('customer-1', 'owner')).single['Amount'], 100);
+      expect(await service.getCachedOfficialPayments('customer-1', 'other'), isEmpty);
+      await store.close();
+      final reopenedStore = LocalSqliteStore(databasePath: path);
+      final reopened = CustomerPaymentOfflineService(store: reopenedStore);
+      final client = _FakeClient(jsonEncode({'id': 'payment-1', 'amount': 70, 'version': 'version-2'}));
+      Future<int> push(String user) => reopened.pushPendingPaymentCorrections(
+        customerId: 'customer-1', baseUrl: 'http://127.0.0.1:5200', authToken: 'token', userName: user, client: client,
+      );
+      expect(await push('other'), 0);
+      expect(await push('owner'), 1);
+      expect(await push('owner'), 0);
+      expect((await reopened.getCachedOfficialPayments('customer-1', 'owner')).single['amount'], 70);
+      expect((await reopened.getCachedOfficialPayments('customer-1', 'owner')).single['version'], 'version-2');
+      await reopenedStore.close();
+    });
+
+    test('customer payment correction conflict preserves official amount and stops retrying', () async {
+      final path = await LocalSqliteStore.createTestDatabasePath();
+      final store = LocalSqliteStore(databasePath: path);
+      final service = CustomerPaymentOfflineService(store: store);
+      await service.cacheOfficialPayments('customer-1', 'owner', [
+        {'id': 'payment-1', 'amount': 100, 'version': 'version-1'},
+      ]);
+      await service.queuePaymentCorrection(
+        customerId: 'customer-1', paymentId: 'payment-1', expectedVersion: 'version-1',
+        amount: 70, reason: 'wrong amount', userName: 'owner',
+      );
+      Future<int> push() => service.pushPendingPaymentCorrections(
+        customerId: 'customer-1', baseUrl: 'http://127.0.0.1:5200', authToken: 'token',
+        userName: 'owner', client: _ConflictClient(),
+      );
+      await expectLater(push(), throwsStateError);
+      expect(await push(), 0);
+      expect((await service.getCachedOfficialPayments('customer-1', 'owner')).single['amount'], 100);
+      await store.close();
+    });
+
+    test('piece correction remains queued across restart and syncs once', () async {
+      final dbPath = await LocalSqliteStore.createTestDatabasePath();
+      final service = CustomerPieceBatchOfflineService(databasePath: dbPath);
+      await service.savePieceBatchSynced(
+        batchId: 'batch-1', customerId: 'customer-1', idempotencyKey: 'batch-key',
+        operationDate: DateTime.utc(2026, 12, 1), appliedUnitPrice: 100,
+        currency: 'YER', pieces: [
+          {'id': 'piece-1', 'pieceName': 'old', 'pageNumber': '1', 'isDelivered': true},
+        ],
+      );
+      await service.queuePieceCorrection(
+        customerId: 'customer-1', pieceId: 'piece-1',
+        originalPieceName: 'old', originalPageNumber: '1',
+        expectedVersion: 'version-1',
+        pieceName: 'new', pageNumber: '2', reason: 'correction', userName: 'owner',
+      );
+      await expectLater(
+        service.queuePieceCorrection(
+          customerId: 'customer-1', pieceId: 'piece-1',
+          originalPieceName: 'old', originalPageNumber: '1',
+          expectedVersion: 'version-1',
+          pieceName: 'new', pageNumber: '2', reason: 'correction', userName: 'owner',
+        ),
+        throwsStateError,
+      );
+      await service.close();
+
+      final reopened = CustomerPieceBatchOfflineService(databasePath: dbPath);
+      final client = _FakeClient(jsonEncode({
+        'version': 'version-2',
+        'piece': {'id': 'piece-1', 'pieceName': 'new', 'pageNumber': '2'},
+      }));
+      Future<int> push(String user) => reopened.pushPendingPieceCorrections(
+        customerId: 'customer-1', baseUrl: 'http://127.0.0.1:5200',
+        authToken: '', userName: user, client: client,
+      );
+      expect(await push('different-user'), 0);
+      expect(await push('owner'), 1);
+      expect(await push('owner'), 0);
+      final pieces = await reopened.getLocalPieces('customer-1');
+      expect(pieces.single.pieceId, 'piece-1');
+      expect(pieces.single.pieceName, 'new');
+      expect(pieces.single.pageNumber, '2');
+      expect(pieces.single.isDelivered, isTrue);
+      expect(pieces.single.appliedUnitPrice, 100);
+      expect(pieces.single.operationDate, DateTime.utc(2026, 12, 1));
+      expect(await reopened.getPieceVersion('piece-1'), 'version-2');
+      await reopened.close();
+    });
+
+    test('piece correction conflict is not silently retried', () async {
+      final dbPath = await LocalSqliteStore.createTestDatabasePath();
+      final service = CustomerPieceBatchOfflineService(databasePath: dbPath);
+      await service.queuePieceCorrection(
+        customerId: 'customer-1', pieceId: 'piece-1',
+        originalPieceName: 'old', originalPageNumber: '1',
+        expectedVersion: 'version-1',
+        pieceName: 'new', pageNumber: '2', reason: 'correction', userName: 'owner',
+      );
+      Future<int> push() => service.pushPendingPieceCorrections(
+        customerId: 'customer-1', baseUrl: 'http://127.0.0.1:5200',
+        authToken: '', userName: 'owner', client: _ConflictClient(),
+      );
+      await expectLater(push(), throwsStateError);
+      expect(await push(), 0);
+      await service.close();
+    });
+
+    test('piece correction pull preserves pending local delivery', () async {
+      final dbPath = await LocalSqliteStore.createTestDatabasePath();
+      final service = CustomerPieceBatchOfflineService(databasePath: dbPath);
+      final operationDate = DateTime.utc(2026, 12, 1);
+      await service.savePieceBatchSynced(
+        batchId: 'batch-1', customerId: 'customer-1', idempotencyKey: 'batch-key',
+        operationDate: operationDate, appliedUnitPrice: 100, currency: 'YER',
+        pieces: [{'id': 'piece-1', 'pieceName': 'old', 'pageNumber': '1'}],
+      );
+      await service.markPiecesDeliveredOffline(
+        pieceIds: ['piece-1'], customerId: 'customer-1',
+        idempotencyKey: 'delivery-1', deliveredBy: 'owner',
+      );
+      final payload = {
+        'id': 'batch-1', 'customerId': 'customer-1',
+        'operationDate': operationDate.toIso8601String(),
+        'appliedUnitPrice': 100, 'currency': 'YER', 'idempotencyKey': 'batch-key',
+        'pieces': [
+          {'id': 'piece-1', 'pieceName': 'new', 'pageNumber': '2', 'isDelivered': false},
+        ],
+      };
+      final client = _FakeClient(jsonEncode({
+        'items': [
+          {'entityType': 'customer_piece_batch', 'entityId': 'batch-1',
+            'version': 'version-2', 'payload': jsonEncode(payload)},
+        ],
+        'nextVersion': 'version-2',
+      }));
+      expect(await service.pullPieceBatches(
+        baseUrl: 'http://127.0.0.1:5200', userName: 'owner', client: client,
+      ), 1);
+      final piece = (await service.getLocalPieces('customer-1')).single;
+      expect(piece.pieceId, 'piece-1');
+      expect(piece.pieceName, 'new');
+      expect(piece.isDelivered, isTrue);
+      expect(piece.deliverySyncState, SyncState.pending);
+      expect(await service.getPieceVersion('piece-1'), 'version-2');
+      await service.close();
+    });
+
     test('persists outbox operations and keeps state after reopen', () async {
       final dbPath = await LocalSqliteStore.createTestDatabasePath();
       final store = LocalSqliteStore(databasePath: dbPath);

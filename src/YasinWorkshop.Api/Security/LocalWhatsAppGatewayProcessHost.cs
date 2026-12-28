@@ -11,6 +11,7 @@ public sealed class LocalWhatsAppGatewayProcessHost : IHostedService
     private readonly ILogger<LocalWhatsAppGatewayProcessHost> _logger;
     private readonly SemaphoreSlim _startLock = new(1, 1);
     private readonly Uri _baseUri;
+    private readonly LocalWhatsAppGatewayMode _mode;
     private readonly string _gatewayDirectory;
     private readonly string? _nodeExecutable;
     private Process? _process;
@@ -24,23 +25,21 @@ public sealed class LocalWhatsAppGatewayProcessHost : IHostedService
         _httpClientFactory = httpClientFactory;
         _logger = logger;
 
-        var baseUrl = configuration["Messaging:LocalWhatsApp:BaseUrl"]?.Trim()
-            ?? "http://127.0.0.1:5201";
-        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var baseUri)
-            || baseUri.Scheme != Uri.UriSchemeHttp
-            || baseUri.Host != "127.0.0.1")
-        {
-            throw new InvalidOperationException("Local WhatsApp Gateway must use loopback HTTP only.");
-        }
-
-        _baseUri = baseUri;
+        var options = configuration
+            .GetSection(LocalWhatsAppGatewayOptions.SectionName)
+            .Get<LocalWhatsAppGatewayOptions>() ?? new LocalWhatsAppGatewayOptions();
+        _mode = options.ResolveMode();
+        _baseUri = _mode == LocalWhatsAppGatewayMode.Disabled
+            ? new Uri("http://127.0.0.1:5201/")
+            : options.ResolveBaseUri();
         _gatewayDirectory = ResolveGatewayDirectory(configuration["Messaging:LocalWhatsApp:GatewayDirectory"]);
         _nodeExecutable = ResolveNodeExecutable(configuration["Messaging:LocalWhatsApp:NodeExecutable"]);
     }
 
     public async Task StartAsync(CancellationToken cancellationToken)
     {
-        if (!_configuration.GetValue<bool>("Messaging:LocalWhatsApp:Enabled"))
+        if (_mode != LocalWhatsAppGatewayMode.Embedded
+            || !_configuration.GetValue<bool>("Messaging:LocalWhatsApp:Enabled"))
         {
             return;
         }
@@ -84,6 +83,11 @@ public sealed class LocalWhatsAppGatewayProcessHost : IHostedService
 
     public async Task EnsureStartedAsync(CancellationToken cancellationToken)
     {
+        if (_mode != LocalWhatsAppGatewayMode.Embedded)
+        {
+            return;
+        }
+
         if (await ProbeHealthAsync(cancellationToken))
         {
             return;

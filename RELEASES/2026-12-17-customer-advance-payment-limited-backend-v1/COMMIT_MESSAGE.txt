@@ -1,0 +1,1 @@
+Fix customer advance payments and add balance text variable

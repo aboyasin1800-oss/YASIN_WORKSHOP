@@ -31,6 +31,27 @@ public sealed record CustomerPieceBatchResult
     public CustomerPieceBatch? Batch { get; init; }
 }
 
+public sealed record CorrectCustomerPieceRequest
+{
+    public Guid CustomerId { get; init; }
+    public Guid PieceId { get; init; }
+    public string OriginalPieceName { get; init; } = string.Empty;
+    public string OriginalPageNumber { get; init; } = string.Empty;
+    public string ExpectedVersion { get; init; } = string.Empty;
+    public string PieceName { get; init; } = string.Empty;
+    public string PageNumber { get; init; } = string.Empty;
+    public string Reason { get; init; } = string.Empty;
+    public string IdempotencyKey { get; init; } = string.Empty;
+    public string ActorUserName { get; init; } = string.Empty;
+}
+
+public sealed record CustomerPieceCorrectionResult
+{
+    public bool IsSuccess { get; init; }
+    public string ResultCode { get; init; } = string.Empty;
+    public CustomerPiece? Piece { get; init; }
+}
+
 public sealed class CustomerPieceBatchService
 {
     public const string OperationScope = "customer-piece-batch";
@@ -39,6 +60,90 @@ public sealed class CustomerPieceBatchService
     public CustomerPieceBatchService(YasinWorkshopDbContext dbContext)
     {
         _dbContext = dbContext;
+    }
+
+    public async Task<CustomerPieceCorrectionResult> CorrectPieceAsync(
+        CorrectCustomerPieceRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        const string scope = "customer-piece-correction";
+        var key = request.IdempotencyKey?.Trim() ?? string.Empty;
+        var name = request.PieceName?.Trim() ?? string.Empty;
+        var page = request.PageNumber?.Trim() ?? string.Empty;
+        var reason = request.Reason?.Trim() ?? string.Empty;
+        if (key.Length is 0 or > 128 || name.Length is 0 or > 512 ||
+            page.Length is 0 or > 128 || reason.Length is 0 or > 512 ||
+            string.IsNullOrWhiteSpace(request.ActorUserName) || string.IsNullOrWhiteSpace(request.ExpectedVersion))
+        {
+            return new CustomerPieceCorrectionResult { ResultCode = "invalid-request" };
+        }
+
+        var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+        {
+            request.CustomerId, request.PieceId, request.OriginalPieceName,
+            request.OriginalPageNumber, request.ExpectedVersion, name, page, reason, request.ActorUserName
+        }))));
+        var strategy = _dbContext.Database.CreateExecutionStrategy();
+        return await strategy.ExecuteAsync(async () =>
+        {
+            _dbContext.ChangeTracker.Clear();
+            await using var transaction = _dbContext.Database.IsRelational()
+                ? await _dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken)
+                : null;
+
+            var replay = await _dbContext.IdempotencyKeys.FirstOrDefaultAsync(
+                item => item.OperationScope == scope && item.IdempotencyKeyValue == key, cancellationToken);
+            if (replay is not null)
+            {
+                if (!string.Equals(replay.RequestHash, fingerprint, StringComparison.Ordinal))
+                {
+                    return new CustomerPieceCorrectionResult { ResultCode = "conflict" };
+                }
+
+                var existing = await _dbContext.CustomerPieces.AsNoTracking().Include(item => item.Batch).FirstOrDefaultAsync(
+                    item => item.Id == request.PieceId && item.CustomerId == request.CustomerId, cancellationToken);
+                return new CustomerPieceCorrectionResult { IsSuccess = existing is not null, ResultCode = "idempotent-replay", Piece = existing };
+            }
+
+            var piece = await _dbContext.CustomerPieces.Include(item => item.Batch).FirstOrDefaultAsync(
+                item => item.Id == request.PieceId && item.CustomerId == request.CustomerId, cancellationToken);
+            if (piece is null)
+            {
+                return new CustomerPieceCorrectionResult { ResultCode = "not-found" };
+            }
+            if (!string.Equals(GetPieceCorrectionVersion(piece.Batch), request.ExpectedVersion, StringComparison.Ordinal) ||
+                !string.Equals(piece.PieceName, request.OriginalPieceName, StringComparison.Ordinal) ||
+                !string.Equals(piece.PageNumber, request.OriginalPageNumber, StringComparison.Ordinal))
+            {
+                return new CustomerPieceCorrectionResult { ResultCode = "conflict" };
+            }
+
+            var before = JsonSerializer.Serialize(new { piece.PieceName, piece.PageNumber });
+            piece.PieceName = name;
+            piece.PageNumber = page;
+            var previousVersion = piece.Batch.UpdatedAt ?? piece.Batch.CreatedAt;
+            var now = DateTime.UtcNow;
+            piece.Batch.UpdatedAt = now > previousVersion ? now : previousVersion.AddTicks(1);
+            _dbContext.AuditLogs.Add(new AuditLog
+            {
+                Id = Guid.NewGuid(), EntityName = "customer_pieces", EntityId = piece.Id.ToString("D"),
+                Action = "correct", ActorUserName = request.ActorUserName, Reason = reason,
+                BeforeJson = before, AfterJson = JsonSerializer.Serialize(new { piece.PieceName, piece.PageNumber }),
+                OperationTime = DateTime.UtcNow
+            });
+            _dbContext.IdempotencyKeys.Add(new IdempotencyKey
+            {
+                Id = Guid.NewGuid(), OperationScope = scope, IdempotencyKeyValue = key,
+                RequestHash = fingerprint, Status = "Completed", ResponsePayload = piece.Id.ToString("D"),
+                CreatedAt = DateTime.UtcNow
+            });
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
+            return new CustomerPieceCorrectionResult { IsSuccess = true, ResultCode = "corrected", Piece = piece };
+        });
     }
 
     public async Task<CustomerPieceBatchResult> CreateAsync(
@@ -298,6 +403,11 @@ public sealed class CustomerPieceBatchService
     public static string GetBatchVersion(CustomerPieceBatch batch)
     {
         return (batch.UpdatedAt ?? batch.CreatedAt).ToString("O");
+    }
+
+    public static string GetPieceCorrectionVersion(CustomerPieceBatch batch)
+    {
+        return (batch.UpdatedAt ?? batch.CreatedAt).ToString("yyyy-MM-ddTHH:mm:ss.fffffff", System.Globalization.CultureInfo.InvariantCulture);
     }
 
     private async Task<CustomerPieceBatch?> TryResolveReplayBatchAsync(string? responsePayload, CancellationToken cancellationToken)

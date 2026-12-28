@@ -1,0 +1,7 @@
+src/YasinWorkshop.Api/Security/CustomerPaymentService.cs
+src/YasinWorkshop.Api/Security/MessagingAutomationService.cs
+src/YasinWorkshop.Api/Api/CustomerOperationalEndpoints.cs
+src/YasinWorkshop.Tests/CustomerOperationalFoundationTests.cs
+src/YasinWorkshop.Tests/MessagingAutomationFoundationTests.cs
+src/yasin_workshop_mobile/lib/features/customers/customer_add_payment_screen.dart
+src/yasin_workshop_mobile/test/widget_test.dart

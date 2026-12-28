@@ -366,6 +366,18 @@ class LocalSqliteStore {
     return rows.map(SyncOutboxOperation.fromMap).toList(growable: false);
   }
 
+  Future<bool> hasEarlierUnresolvedOperation(SyncOutboxOperation operation) async {
+    final db = await _open();
+    final rows = await db.query(
+      'sync_outbox',
+      columns: ['operation_id'],
+      where: 'entity_type = ? AND entity_id = ? AND sync_state IN (?, ?) AND created_at <= ?',
+      whereArgs: [operation.entityType, operation.entityId, SyncState.failed.name, SyncState.conflict.name, operation.createdAt.toUtc().toIso8601String()],
+      limit: 1,
+    );
+    return rows.isNotEmpty;
+  }
+
   Future<void> updateOutboxOperationState(
     String operationId,
     SyncState state, {
@@ -547,6 +559,19 @@ class LocalSqliteStore {
     );
   }
 
+  Future<bool> insertAppSettingIfAbsent(String key, String value) async {
+    final db = await _open();
+    return db.transaction((transaction) async {
+      await transaction.insert(
+        'app_settings',
+        {'key': key, 'value': value, 'updated_at': DateTime.now().toUtc().toIso8601String()},
+        conflictAlgorithm: ConflictAlgorithm.ignore,
+      );
+      final result = await transaction.rawQuery('SELECT changes() AS count');
+      return result.first['count'] == 1;
+    });
+  }
+
   Future<String?> readAppSetting(String key) async {
     final db = await _open();
     final rows = await db.query(
@@ -568,6 +593,11 @@ class LocalSqliteStore {
       where: 'key = ?',
       whereArgs: [key],
     );
+  }
+
+  Future<bool> deleteAppSettingIfValue(String key, String value) async {
+    final db = await _open();
+    return await db.delete('app_settings', where: 'key = ? AND value = ?', whereArgs: [key, value]) == 1;
   }
 
   Future<void> saveLocalCustomerPieceBatch(LocalCustomerPieceBatchRecord batch) async {
@@ -652,6 +682,20 @@ class LocalSqliteStore {
         'delivery_sync_state': syncState.name,
         'delivery_idempotency_key': idempotencyKey,
       },
+      where: 'piece_id = ?',
+      whereArgs: [pieceId],
+    );
+  }
+
+  Future<void> updateLocalCustomerPieceDetails(
+    String pieceId, {
+    required String pieceName,
+    required String pageNumber,
+  }) async {
+    final db = await _open();
+    await db.update(
+      'local_customer_pieces',
+      {'piece_name': pieceName, 'page_number': pageNumber},
       where: 'piece_id = ?',
       whereArgs: [pieceId],
     );

@@ -43,7 +43,7 @@ class EmployeeApiService implements EmployeeApiServiceContract {
     final uri = query.isEmpty ? Uri.parse(config.employeesUrl) : Uri.parse(config.employeesUrl).replace(queryParameters: query);
     final response = await client.get(uri, headers: _headers).timeout(const Duration(seconds: 6));
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw Exception(_errorMessage(response));
+      throw operationalApiError(response);
     }
 
     final decoded = jsonDecode(response.body);
@@ -61,7 +61,7 @@ class EmployeeApiService implements EmployeeApiServiceContract {
   Future<Employee> fetchEmployee(String id) async {
     final response = await client.get(Uri.parse(config.employeeUrl(id)), headers: _headers).timeout(const Duration(seconds: 6));
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw Exception(_errorMessage(response));
+      throw operationalApiError(response);
     }
 
     final decoded = jsonDecode(response.body);
@@ -83,7 +83,7 @@ class EmployeeApiService implements EmployeeApiServiceContract {
         .timeout(const Duration(seconds: 6));
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw Exception(_errorMessage(response));
+      throw operationalApiError(response);
     }
 
     final decoded = jsonDecode(response.body);
@@ -105,7 +105,7 @@ class EmployeeApiService implements EmployeeApiServiceContract {
         .timeout(const Duration(seconds: 6));
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw Exception(_errorMessage(response));
+      throw operationalApiError(response);
     }
 
     final decoded = jsonDecode(response.body);
@@ -116,19 +116,4 @@ class EmployeeApiService implements EmployeeApiServiceContract {
     return Employee.fromJson(decoded);
   }
 
-  String _errorMessage(http.Response response) {
-    try {
-      final decoded = jsonDecode(response.body);
-      if (decoded is Map<String, dynamic>) {
-        final message = decoded['message'];
-        if (message != null && message.toString().isNotEmpty) {
-          return arabicContractMessage(message.toString());
-        }
-      }
-    } catch (_) {
-      // Ignore decode errors and return the status code fallback.
-    }
-
-    return 'تعذر تنفيذ الطلب من الخادم.';
-  }
 }

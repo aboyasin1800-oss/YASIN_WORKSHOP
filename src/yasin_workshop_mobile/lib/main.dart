@@ -1,12 +1,15 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:http/http.dart' as http;
 import 'package:share_plus/share_plus.dart';
 
 import 'core/app_config.dart';
 import 'core/auth/auth_session.dart';
 import 'core/offline/local_sync_store.dart';
+import 'core/operational_api_error.dart';
 import 'core/operational_currency.dart';
 import 'core/operational_pdf_file_name.dart';
 import 'core/offline/sync_models.dart';
@@ -859,7 +862,7 @@ class EmployeeModuleView extends StatefulWidget {
     required this.apiService,
     this.financialApiService,
     this.offlineService,
-    this.baseUrl = 'http://127.0.0.1:5200',
+    this.baseUrl = AppConfig.defaultBackendUrl,
     this.userName = 'customer-sync-proof-user',
     this.authToken = '',
   });
@@ -922,6 +925,21 @@ class EmployeeModuleViewState extends State<EmployeeModuleView> {
         authToken: widget.authToken,
         userName: widget.userName,
       );
+      final financialApiService = widget.financialApiService;
+      if (financialApiService != null) {
+        try {
+          await _financialOfflineService.pushPendingProductionCorrections(
+            baseUrl: financialApiService.config.baseUrl,
+            authToken: financialApiService.config.authToken,
+            userName: financialApiService.userName,
+            client: financialApiService.client,
+          );
+        } on StateError catch (error) {
+          if (mounted) ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(error.message.toString())));
+        } on SocketException catch (_) {
+        } on TimeoutException catch (_) {
+        } on http.ClientException catch (_) {}
+      }
       await _financialOfflineService.pushPendingExpenses(
         baseUrl: widget.baseUrl,
         authToken: widget.authToken,
@@ -998,6 +1016,11 @@ class EmployeeModuleViewState extends State<EmployeeModuleView> {
         SnackBar(content: Text('تمت إضافة الموظف: ${created.name}')),
       );
     } catch (error) {
+      if (!isNetworkSaveError(error)) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error is OperationalApiException ? error.message : 'تعذر حفظ الموظف حالياً.')));
+        return;
+      }
       try {
         final localEmployee =
             await _offlineService.saveEmployeeOffline(result);
@@ -1097,6 +1120,7 @@ class EmployeeModuleViewState extends State<EmployeeModuleView> {
       builder: (_) => EmployeeSettlementDialog(
         employee: employee,
         apiService: financialApiService,
+        offlineService: _financialOfflineService,
       ),
     );
     if (saved == true && mounted) {
@@ -1125,6 +1149,7 @@ class EmployeeModuleViewState extends State<EmployeeModuleView> {
           employee: employee,
           apiService: widget.apiService,
           financialApiService: widget.financialApiService,
+          financialOfflineService: _financialOfflineService,
           onEdit: () => _showEditEmployeeDialog(employee),
           onProduction: () => _showProductionDialog(employee),
           onExpense: () => _showExpenseDialog(employee),
@@ -1187,6 +1212,11 @@ class EmployeeModuleViewState extends State<EmployeeModuleView> {
         SnackBar(content: Text('تم تحديث الموظف: ${updated.name}')),
       );
     } catch (error) {
+      if (!isNetworkSaveError(error)) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error is OperationalApiException ? error.message : 'تعذر تحديث بيانات الموظف.')));
+        return;
+      }
       try {
         final local = await _offlineService.updateEmployeeOffline(employee, result);
         if (!mounted) return;
@@ -1671,11 +1701,16 @@ class _EmployeeEditorDialogState extends State<EmployeeEditorDialog> {
                         final picked = await showDatePicker(
                           context: context,
                           initialDate: _startDate ?? DateTime.now(),
-                          firstDate: DateTime(2020),
+                          firstDate: DateTime(1900),
                           lastDate: DateTime(2100),
                         );
                         if (picked != null) {
-                          setState(() => _startDate = picked);
+                          setState(() {
+                            _startDate = picked;
+                            if (_initialEndDate != null && picked.isAfter(_initialEndDate!)) {
+                              _endDate = null;
+                            }
+                          });
                         }
                       },
                       icon: const Icon(Icons.calendar_today_rounded),
@@ -1693,7 +1728,7 @@ class _EmployeeEditorDialogState extends State<EmployeeEditorDialog> {
                         final picked = await showDatePicker(
                           context: context,
                           initialDate: _endDate ?? DateTime.now(),
-                          firstDate: DateTime(2020),
+                          firstDate: DateTime(1900),
                           lastDate: DateTime(2100),
                         );
                         if (picked != null) {
@@ -2225,10 +2260,11 @@ class _CustomerStatementDialogState extends State<_CustomerStatementDialog> {
         final type = line['PostingType']?.toString() ?? line['postingType']?.toString() ?? '';
         final date = line['OperationDate']?.toString() ?? line['operationDate']?.toString() ?? '-';
         final amount = line['Amount']?.toString() ?? line['amount']?.toString() ?? '0';
-        if (type == 'CustomerPayment') {
+        if (type == 'CustomerPayment' || type == 'CustomerPaymentCorrection') {
+          final direction = line['Direction']?.toString() ?? line['direction']?.toString() ?? '';
           final details = <String>[
-            'دفعة مالية بتاريخ $date',
-            'المبلغ: $amount$suffix',
+            '${type == 'CustomerPaymentCorrection' ? 'تصحيح دفعة' : 'دفعة مالية'} بتاريخ $date',
+            'المبلغ: ${type == 'CustomerPaymentCorrection' && direction == 'Debit' ? '-' : ''}$amount$suffix',
             ..._optionalStatementDetails(line),
           ];
           lines.add(details.join(' - '));
@@ -2315,6 +2351,8 @@ class _CustomerStatementDialogState extends State<_CustomerStatementDialog> {
           : '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
       final label = type == 'CustomerPayment'
           ? 'دفعة مالية من العميل'
+          : type == 'CustomerPaymentCorrection'
+            ? 'تصحيح دفعة العميل'
           : type == 'CustomerPieceBatchCharge'
               ? 'استحقاق دفعة قطع'
               : type;
@@ -2333,7 +2371,7 @@ class _CustomerStatementDialogState extends State<_CustomerStatementDialog> {
         title: Text('$dateLabel - $label'),
         subtitle: Text([
           direction == 'Credit' ? 'تخفيض المستحق' : 'حركة مستحق',
-          if (type == 'CustomerPayment' && paymentMethod != null && paymentMethod.isNotEmpty)
+          if ((type == 'CustomerPayment' || type == 'CustomerPaymentCorrection') && paymentMethod != null && paymentMethod.isNotEmpty)
             'وسيلة الدفع: $paymentMethod',
           if (reference != null && reference.isNotEmpty) 'المرجع: $reference',
           if (notes != null && notes.isNotEmpty) 'ملاحظات: $notes',
@@ -2603,6 +2641,71 @@ class CustomerInfoCard extends StatelessWidget {
   }
 }
 
+class _CustomerPaymentCorrectionDialog extends StatefulWidget {
+  const _CustomerPaymentCorrectionDialog({required this.payment});
+
+  final Map<String, dynamic> payment;
+
+  @override
+  State<_CustomerPaymentCorrectionDialog> createState() => _CustomerPaymentCorrectionDialogState();
+}
+
+class _CustomerPaymentCorrectionDialogState extends State<_CustomerPaymentCorrectionDialog> {
+  late final TextEditingController _amount;
+  late final TextEditingController _method;
+  late final TextEditingController _reference;
+  late final TextEditingController _notes;
+  final _reason = TextEditingController();
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    String value(String lower, String upper) => (widget.payment[lower] ?? widget.payment[upper] ?? '').toString();
+    _amount = TextEditingController(text: value('amount', 'Amount'));
+    _method = TextEditingController(text: value('paymentMethod', 'PaymentMethod'));
+    _reference = TextEditingController(text: value('reference', 'Reference'));
+    _notes = TextEditingController(text: value('notes', 'Notes'));
+  }
+
+  @override
+  void dispose() {
+    _amount.dispose();
+    _method.dispose();
+    _reference.dispose();
+    _notes.dispose();
+    _reason.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('تصحيح دفعة العميل'),
+    content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+      TextField(controller: _amount, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'المبلغ')),
+      TextField(controller: _method, decoration: const InputDecoration(labelText: 'وسيلة الدفع')),
+      TextField(controller: _reference, decoration: const InputDecoration(labelText: 'المرجع')),
+      TextField(controller: _notes, decoration: const InputDecoration(labelText: 'ملاحظات')),
+      TextField(controller: _reason, decoration: const InputDecoration(labelText: 'سبب التصحيح')),
+      if (_error != null) Text(_error!),
+    ])),
+    actions: [
+      TextButton(onPressed: () => Navigator.pop(context), child: const Text('إلغاء')),
+      FilledButton(onPressed: () {
+        final amount = double.tryParse(_amount.text.trim());
+        if (amount == null || !amount.isFinite || amount <= 0 || _reason.text.trim().isEmpty) {
+          setState(() => _error = 'أدخل مبلغًا صحيحًا وسبب التصحيح.');
+          return;
+        }
+        Navigator.pop(context, {
+          'amount': amount, 'paymentMethod': _method.text.trim(), 'reference': _reference.text.trim(),
+          'notes': _notes.text.trim(), 'reason': _reason.text.trim(),
+        });
+      }, child: const Text('حفظ')),
+    ],
+  );
+}
+
 class CustomerDetailsScreen extends StatefulWidget {
   const CustomerDetailsScreen({
     super.key,
@@ -2663,6 +2766,7 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
     });
 
     try {
+      String? correctionError;
       await widget.offlineCustomerService.pushPendingCustomers(
         baseUrl: widget.apiService.config.baseUrl,
         authToken: widget.apiService.config.authToken,
@@ -2673,6 +2777,19 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
         authToken: widget.apiService.config.authToken,
         userName: widget.apiService.userName,
       );
+      if (widget.canAddPieceBatches) {
+        try {
+          await widget.offlinePieceBatchService.pushPendingPieceCorrections(
+            customerId: _customer.id,
+            baseUrl: widget.apiService.config.baseUrl,
+            authToken: widget.apiService.config.authToken,
+            userName: widget.apiService.userName,
+            client: widget.apiService.client,
+          );
+        } on StateError catch (error) {
+          correctionError = error.message.toString();
+        }
+      }
       await widget.offlinePieceBatchService.pullPieceBatches(
         baseUrl: widget.apiService.config.baseUrl,
         authToken: widget.apiService.config.authToken,
@@ -2684,6 +2801,17 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
           authToken: widget.apiService.config.authToken,
           userName: widget.apiService.userName,
         );
+      }
+      if (widget.canAddCustomerPayments) {
+        try {
+          await widget.offlinePaymentService.pushPendingPaymentCorrections(
+            customerId: _customer.id, baseUrl: widget.apiService.config.baseUrl,
+            authToken: widget.apiService.config.authToken, userName: widget.apiService.userName,
+            client: widget.apiService.client,
+          );
+        } on StateError catch (error) {
+          correctionError = error.message.toString();
+        }
       }
 
       final customer = await widget.apiService.fetchCustomer(_customer.id);
@@ -2698,6 +2826,7 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
         final payments = await widget.apiService.fetchPayments(
           customerId: _customer.id,
         );
+        await widget.offlinePaymentService.cacheOfficialPayments(_customer.id, widget.apiService.userName, payments);
         final localPayments = await widget.offlinePaymentService.getLocalPayments(_customer.id);
         mergedPayments.addAll(payments);
         final officialKeys = payments
@@ -2726,9 +2855,19 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
         _monthlyPrices = prices;
         _pieceBatches = batches;
         _payments = mergedPayments;
+        _errorMessage = correctionError;
         _isLoading = false;
       });
-    } catch (_) {
+    } catch (error) {
+      if (error is! SocketException && error is! TimeoutException && error is! http.ClientException) {
+        if (!mounted) return;
+        setState(() {
+          _payments = const [];
+          _isLoading = false;
+          _errorMessage = 'تعذر تحميل بيانات العميل؛ تحقق من الصلاحية والاتصال.';
+        });
+        return;
+      }
       try {
         final localCustomer = await widget.offlineCustomerService.getLocalCustomer(_customer.id);
         final localBatches = await widget.offlinePieceBatchService
@@ -2736,6 +2875,9 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
         final localPayments = widget.canViewCustomerFinancials
             ? await widget.offlinePaymentService.getLocalPayments(_customer.id)
             : const <LocalCustomerPaymentRecord>[];
+        final officialPayments = widget.canViewCustomerFinancials
+          ? await widget.offlinePaymentService.getCachedOfficialPayments(_customer.id, widget.apiService.userName)
+          : <Map<String, dynamic>>[];
         if (!mounted) return;
         setState(() {
           if (localCustomer != null) _customer = localCustomer;
@@ -2751,7 +2893,7 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
                   })
               .toList(growable: false);
           _payments = widget.canViewCustomerFinancials
-              ? localPayments
+              ? [...officialPayments, ...localPayments.where((payment) => payment.syncState != SyncState.synced)
               .map((payment) => <String, dynamic>{
                     'Id': payment.paymentId,
                     'OperationDate': payment.operationDate.toIso8601String(),
@@ -2762,7 +2904,7 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
                     'currency': payment.currency,
                     'syncState': payment.syncState.name,
                   })
-              .toList(growable: false)
+              ]
               : const <Map<String, dynamic>>[];
           _isLoading = false;
           _errorMessage = 'يعرض الشاشة آخر بيانات محلية موثوقة.';
@@ -2775,6 +2917,40 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
         });
       }
     }
+  }
+
+  Future<void> _correctPayment(Map<String, dynamic> payment) async {
+    final result = await showDialog<Map<String, dynamic>>(
+      context: context, builder: (_) => _CustomerPaymentCorrectionDialog(payment: payment),
+    );
+    if (result == null || !mounted) return;
+    String message;
+    try {
+      await widget.offlinePaymentService.queuePaymentCorrection(
+        customerId: _customer.id, paymentId: (payment['id'] ?? payment['Id']).toString(),
+        expectedVersion: (payment['version'] ?? payment['Version']).toString(),
+        amount: result['amount'] as double, paymentMethod: result['paymentMethod'] as String?,
+        reference: result['reference'] as String?, notes: result['notes'] as String?,
+        reason: result['reason'] as String, userName: widget.apiService.userName,
+      );
+      try {
+        final pushed = await widget.offlinePaymentService.pushPendingPaymentCorrections(
+          customerId: _customer.id, baseUrl: widget.apiService.config.baseUrl,
+          authToken: widget.apiService.config.authToken, userName: widget.apiService.userName,
+          client: widget.apiService.client,
+        );
+        message = pushed > 0 ? 'تم اعتماد التصحيح.' : 'التصحيح بانتظار المزامنة.';
+      } on StateError catch (error) {
+        message = error.message.toString();
+      } catch (_) {
+        message = 'التصحيح بانتظار المزامنة.';
+      }
+    } on StateError catch (error) {
+      message = error.message.toString();
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    await _load();
   }
 
   Map<String, dynamic>? get _currentMonthlyPrice {
@@ -3027,9 +3203,13 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
                                     if (notes != null && notes.isNotEmpty)
                                       'ملاحظة: $notes',
                                   ].join('  •  ')),
-                                  trailing: Text(sync == 'pending' || sync == 'syncing'
-                                      ? 'بانتظار المزامنة'
-                                      : sync),
+                                  trailing: widget.canAddCustomerPayments && sync == 'synced' &&
+                                          (payment['version'] ?? payment['Version']) != null
+                                      ? IconButton(
+                                          tooltip: 'تصحيح الدفعة', icon: const Icon(Icons.edit_outlined),
+                                          onPressed: () => _correctPayment(payment),
+                                        )
+                                      : Text(sync == 'pending' || sync == 'syncing' ? 'بانتظار المزامنة' : sync),
                                 );
                               }),
                             const SizedBox(height: 8),
@@ -3115,12 +3295,13 @@ class _CustomerDetailsScreenState extends State<CustomerDetailsScreen> {
   }
 }
 
-class EmployeeDetailsScreen extends StatelessWidget {
+class EmployeeDetailsScreen extends StatefulWidget {
   const EmployeeDetailsScreen({
     super.key,
     required this.employee,
     required this.apiService,
     required this.financialApiService,
+    this.financialOfflineService,
     required this.onEdit,
     required this.onProduction,
     required this.onExpense,
@@ -3133,16 +3314,32 @@ class EmployeeDetailsScreen extends StatelessWidget {
   final Employee employee;
   final EmployeeApiServiceContract apiService;
   final EmployeeFinancialApiService? financialApiService;
+  final EmployeeFinancialOfflineService? financialOfflineService;
   final VoidCallback onEdit;
-  final VoidCallback onProduction;
-  final VoidCallback onExpense;
-  final VoidCallback onCompensation;
-  final VoidCallback onCorrection;
-  final VoidCallback onSettlement;
-  final VoidCallback onStatement;
+  final FutureOr<void> Function() onProduction;
+  final FutureOr<void> Function() onExpense;
+  final FutureOr<void> Function() onCompensation;
+  final FutureOr<void> Function() onCorrection;
+  final FutureOr<void> Function() onSettlement;
+  final FutureOr<void> Function() onStatement;
+
+  @override
+  State<EmployeeDetailsScreen> createState() => _EmployeeDetailsScreenState();
+}
+
+class _EmployeeDetailsScreenState extends State<EmployeeDetailsScreen> {
+  int _summaryRevision = 0;
+
+  Future<void> _runOperation(FutureOr<void> Function() operation) async {
+    await operation();
+    if (mounted) setState(() => _summaryRevision++);
+  }
 
   @override
   Widget build(BuildContext context) {
+    final employee = widget.employee;
+    final financialApiService = widget.financialApiService;
+    final onEdit = widget.onEdit;
     final actionEnabled = financialApiService != null;
 
     return Scaffold(
@@ -3210,27 +3407,27 @@ class EmployeeDetailsScreen extends StatelessWidget {
                       runSpacing: 8,
                       children: [
                         FilledButton.tonalIcon(
-                          onPressed: actionEnabled ? onProduction : null,
+                          onPressed: actionEnabled ? () => _runOperation(widget.onProduction) : null,
                           icon: const Icon(Icons.engineering_outlined),
                           label: const Text('الإنتاج اليومي'),
                         ),
                         FilledButton.tonalIcon(
-                          onPressed: actionEnabled ? onExpense : null,
+                          onPressed: actionEnabled ? () => _runOperation(widget.onExpense) : null,
                           icon: const Icon(Icons.money_off_csred_rounded),
                           label: const Text('المصروف / السحب'),
                         ),
                         FilledButton.tonalIcon(
-                          onPressed: actionEnabled ? onCompensation : null,
+                          onPressed: actionEnabled ? () => _runOperation(widget.onCompensation) : null,
                           icon: const Icon(Icons.payments_outlined),
                           label: const Text('تعويض شهري'),
                         ),
                         FilledButton.tonalIcon(
-                          onPressed: actionEnabled ? onCorrection : null,
+                          onPressed: actionEnabled ? () => _runOperation(widget.onCorrection) : null,
                           icon: const Icon(Icons.edit_calendar_outlined),
                           label: const Text('تصحيح المصروف'),
                         ),
                         FilledButton.tonalIcon(
-                          onPressed: actionEnabled ? onSettlement : null,
+                          onPressed: actionEnabled ? () => _runOperation(widget.onSettlement) : null,
                           icon: const Icon(Icons.account_balance_outlined),
                           label: const Text('تسوية الموظف'),
                         ),
@@ -3259,7 +3456,7 @@ class EmployeeDetailsScreen extends StatelessWidget {
                     const Text('عرض الإنتاج والمصروف والتعويض والتسويات والرصيد حسب الشهر.'),
                     const SizedBox(height: 12),
                     FilledButton.icon(
-                      onPressed: actionEnabled ? onStatement : null,
+                      onPressed: actionEnabled ? () => _runOperation(widget.onStatement) : null,
                       icon: const Icon(Icons.receipt_long_rounded),
                       label: const Text('فتح كشف الموظف'),
                     ),
@@ -3270,7 +3467,14 @@ class EmployeeDetailsScreen extends StatelessWidget {
 
             return SingleChildScrollView(
               padding: const EdgeInsets.all(16),
-              child: constraints.maxWidth >= 900
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (financialApiService != null) ...[
+                    EmployeeAccountSummary(key: ValueKey(_summaryRevision), employee: employee, apiService: financialApiService, offlineService: widget.financialOfflineService),
+                    const SizedBox(height: 12),
+                  ],
+                  constraints.maxWidth >= 900
                   ? Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -3288,6 +3492,8 @@ class EmployeeDetailsScreen extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [basicCard, const SizedBox(height: 12), operationsCard, const SizedBox(height: 12), statementCard],
                     ),
+                ],
+              ),
             );
           },
         ),

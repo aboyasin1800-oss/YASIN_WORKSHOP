@@ -8,6 +8,69 @@ namespace YasinWorkshop.Tests;
 public sealed class CustomerOperationalFoundationTests
 {
     [Fact]
+    public async Task CorrectDeliveredPiece_PreservesChargeHistoryAndRejectsConflicts()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        var customer = new Customer { Id = Guid.NewGuid(), Name = "Correction", Status = "Active" };
+        var batch = new CustomerPieceBatch
+        {
+            Id = Guid.NewGuid(), CustomerId = customer.Id, OperationDate = new DateTime(2026, 12, 1),
+            CreatedAt = DateTime.UtcNow, IdempotencyKey = "batch", TotalAmount = 100m, PieceCount = 1
+        };
+        var piece = new CustomerPiece
+        {
+            Id = Guid.NewGuid(), BatchId = batch.Id, CustomerId = customer.Id,
+            OperationDate = batch.OperationDate, PieceName = "old", PageNumber = "1",
+            AppliedUnitPrice = 100m, IsDelivered = true, CreatedAt = DateTime.UtcNow
+        };
+        dbContext.Customers.Add(customer);
+        dbContext.CustomerPieceBatches.Add(batch);
+        dbContext.CustomerPieces.Add(piece);
+        dbContext.FinancialPostings.Add(new FinancialPosting
+        {
+            Id = Guid.NewGuid(), SourceType = "Customer", SourceReference = customer.Id.ToString("D"),
+            PostingType = "CustomerPieceBatchCharge", Amount = 100m, Direction = "Debit", CreatedAt = DateTime.UtcNow
+        });
+        await dbContext.SaveChangesAsync();
+        var request = new CorrectCustomerPieceRequest
+        {
+            CustomerId = customer.Id, PieceId = piece.Id, OriginalPieceName = "old", OriginalPageNumber = "1",
+            ExpectedVersion = CustomerPieceBatchService.GetPieceCorrectionVersion(batch),
+            PieceName = "new", PageNumber = "2", Reason = "correction", ActorUserName = "owner", IdempotencyKey = "correct-1"
+        };
+        var service = new CustomerPieceBatchService(dbContext);
+        var result = await service.CorrectPieceAsync(request);
+        var replay = await service.CorrectPieceAsync(request);
+        var conflict = await service.CorrectPieceAsync(request with { IdempotencyKey = "correct-2" });
+        var staleVersion = await service.CorrectPieceAsync(request with
+        {
+            IdempotencyKey = "correct-3", OriginalPieceName = "new", OriginalPageNumber = "2"
+        });
+        var reusedKey = await service.CorrectPieceAsync(request with { PieceName = "different" });
+
+        Assert.True(result.IsSuccess);
+        Assert.True(replay.IsSuccess);
+        Assert.Equal("idempotent-replay", replay.ResultCode);
+        Assert.Equal("conflict", conflict.ResultCode);
+        Assert.Equal("conflict", staleVersion.ResultCode);
+        Assert.Equal("conflict", reusedKey.ResultCode);
+        var saved = await dbContext.CustomerPieces.SingleAsync();
+        Assert.Equal(piece.Id, saved.Id);
+        Assert.Equal("new", saved.PieceName);
+        Assert.True(saved.IsDelivered);
+        Assert.Equal(batch.OperationDate, saved.OperationDate);
+        Assert.Equal(100m, saved.AppliedUnitPrice);
+        Assert.Equal(100m, (await dbContext.FinancialPostings.SingleAsync()).Amount);
+        var audit = await dbContext.AuditLogs.SingleAsync();
+        Assert.Contains("old", audit.BeforeJson);
+        Assert.Contains("new", audit.AfterJson);
+        Assert.Equal("owner", audit.ActorUserName);
+        Assert.Equal("correction", audit.Reason);
+    }
+
+    [Fact]
     public async Task CreateCustomer_StoresCustomerAndRejectsDuplicateName()
     {
         var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>()
@@ -647,6 +710,65 @@ public sealed class CustomerOperationalFoundationTests
         Assert.Equal(3, statement.EntryCount);
         Assert.Contains(statement.Lines, line => line.PostingType == "CustomerPayment" && line.Amount == 20000m && line.Direction == "Credit");
         Assert.Equal(50000m, statement.PieceBatchTotal);
+    }
+
+    [Fact]
+    public async Task CorrectCustomerPayment_PreservesPostingAndBalancesAndReplaysOnce()
+    {
+        var options = new DbContextOptionsBuilder<YasinWorkshopDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        await using var dbContext = new YasinWorkshopDbContext(options);
+        var customer = new Customer { Id = Guid.NewGuid(), Name = "Correction customer", Status = "Active", CreatedAt = DateTime.UtcNow };
+        dbContext.Customers.Add(customer);
+        await dbContext.SaveChangesAsync();
+        var service = new CustomerPaymentService(dbContext);
+        var date = DateTime.UtcNow.Date;
+        var created = await service.CreateAsync(new CreateCustomerPaymentRequest
+        {
+            CustomerId = customer.Id, OperationDate = date, Amount = 100m, PaymentMethod = "Cash",
+            IdempotencyKey = "customer-payment-before-correction", CreatedBy = "manager"
+        });
+        Assert.True(created.IsSuccess);
+        var paymentId = created.Payment!.Id;
+        var state = await service.ReadCorrectionStateAsync(created.Payment);
+        var request = new CorrectCustomerPaymentRequest
+        {
+            CustomerId = customer.Id, PaymentId = paymentId, ExpectedVersion = state.Version,
+            Amount = 70m, PaymentMethod = "Cash", Reason = "wrong amount", ActorUserName = "manager", IdempotencyKey = "customer-payment-correct"
+        };
+        var corrected = await service.CorrectAsync(request);
+        var replay = await service.CorrectAsync(request);
+        var changed = await service.CorrectAsync(request with { Amount = 60m });
+        var stale = await service.CorrectAsync(request with { IdempotencyKey = "customer-payment-stale" });
+        Assert.True(corrected.IsSuccess);
+        Assert.True(replay.IsSuccess);
+        Assert.Equal("idempotent-replay", replay.ResultCode);
+        Assert.Equal("conflict", changed.ResultCode);
+        Assert.Equal("conflict", stale.ResultCode);
+        var original = await dbContext.FinancialPostings.SingleAsync(item => item.Id == paymentId);
+        Assert.Equal(100m, original.Amount);
+        var difference = await dbContext.FinancialPostings.SingleAsync(item => item.PostingType == "CustomerPaymentCorrection");
+        Assert.Equal(30m, difference.Amount);
+        Assert.Equal("Debit", difference.Direction);
+        Assert.Equal(paymentId.ToString("D"), difference.ReversalReference);
+        var audit = await dbContext.AuditLogs.SingleAsync(item => item.EntityName == "customer_payments" && item.Action == "correct");
+        Assert.Contains("\"Amount\":100", audit.BeforeJson);
+        Assert.Contains("\"Amount\":70", audit.AfterJson);
+        Assert.Equal("manager", audit.ActorUserName);
+        Assert.Equal("wrong amount", audit.Reason);
+        var current = await service.ReadCorrectionStateAsync(original);
+        Assert.Equal(70m, current.Amount);
+        var statement = await new StatementOperationalService(dbContext).GetCustomerStatementAsync(customer.Id, date.Year, date.Month);
+        Assert.Equal(-70m, statement!.DerivedBalance);
+        var pdfHtml = (string)typeof(StatementPdfService)
+            .GetMethod("BuildCustomerStatementHtml", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+            .Invoke(null, new object[] { customer.Name, "period", statement })!;
+        var summaryHtml = pdfHtml.Split("</table>")[0];
+        Assert.Contains("<td>70.00 ", summaryHtml);
+        Assert.DoesNotContain("<td>100.00 ", summaryHtml);
+        Assert.Contains("-30.00 ", pdfHtml);
+        var revenue = await new WorkshopRevenueService(dbContext).GetSummaryAsync();
+        Assert.Equal(70m, revenue.TotalPaid);
+        Assert.Equal(70m, revenue.Monthly.Single(item => item.Year == date.Year && item.Month == date.Month).Paid);
     }
 
     [Fact]
